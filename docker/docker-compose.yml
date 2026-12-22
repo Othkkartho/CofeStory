@@ -1,0 +1,14 @@
+services:
+  cofestory:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    container_name: cofestory-server
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      COFESTORY_BIND: "0.0.0.0:3000"
+      COFESTORY_DB_PATH: "/data/cofestory.db"
+    volumes:
+      - ./data:/data
