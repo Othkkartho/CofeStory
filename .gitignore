@@ -1,0 +1,26 @@
+# Rust build artifacts
+/target/
+**/target/
+
+# Local SQLite databases & server data
+/data/
+*.db
+*.db-shm
+*.db-wal
+
+# Built WASM UI assets (keep .gitkeep for rust-embed / tauri-build)
+crates/cofestory-ui/dist/*
+!crates/cofestory-ui/dist/.gitkeep
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*.swo

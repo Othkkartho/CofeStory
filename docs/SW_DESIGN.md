@@ -1,0 +1,216 @@
+# CofeStory 소프트웨어 설계서 (SW Design Document)
+
+## 1. 프로젝트 개요
+
+### 1.1 목적
+
+**CofeStory**는 홈브루잉(핸드드립) 커피 애호가가 자신만의 고정 레시피를 체계적으로 관리하고, 추출 시 변동 변수(분쇄도, 물 온도 등)와 실제 추출량 오차를 기록하여 커핑 노트(Cupping Note)를 통해 최적의 레시피를 찾아가는 크로스 플랫폼 애플리케이션입니다.
+
+### 1.2 핵심 요구사항
+
+1. **100% Rust 기반 풀스택 아키텍처**: 코어 로직, 스토리지, 웹 서버, UI까지 Rust 생태계 중심으로 구성하여 성능과 타입 안정성을 확보합니다.
+2. **듀얼 실행 모드 지원**:
+   * **스탠드얼론 앱 모드**: 로컬 디바이스(데스크톱/모바일)에서 독립적으로 실행. 설정에서 원격 NAS 서버 주소를 입력하면 HTTP 클라이언트 모드로 런타임 전환 가능.
+   * **셀프호스팅 웹 서버 모드**: NAS(Synology, QNAP 등)나 홈 서버에 Docker/바이너리 형태로 띄워 웹 브라우저로 접속.
+3. **유연한 데이터 저장소**: 로컬 SQLite(Local-First)뿐만 아니라 Apache OpenDAL을 통해 개인 클라우드(Local FS, WebDAV, Google Drive, OneDrive, Dropbox) 백업 및 동기화를 지원.
+4. **멀티 플랫폼 지원**:
+   * Desktop: macOS (Universal Binary: Apple Silicon + Intel), Windows (`x86_64`)
+   * Mobile: Android, iOS
+   * Server: Linux (`x86_64`, `aarch64` - Docker 지원)
+
+---
+
+## 2. 시스템 아키텍처
+
+### 2.1 Cargo Workspace 구조
+
+단일 코드베이스에서 앱과 웹 서버를 모두 빌드할 수 있도록 **Rust Cargo Workspace** 기반의 모듈형 아키텍처를 채택합니다.
+
+```text
+CofeStoryProject/
+├── Cargo.toml                 # Workspace 정의
+├── .agents/GEMINI.md          # AI 개발 어시스턴트 가이드
+├── .github/
+│   ├── ISSUE_TEMPLATE/        # 버그 리포트/기능 요청 템플릿
+│   ├── pull_request_template.md
+│   └── workflows/             # CI & Release 워크플로우
+├── docs/
+│   └── SW_DESIGN.md           # 본 설계서
+├── crates/
+│   ├── cofestory-core/        # 도메인 모델, 비율/오차 계산, 브루잉 스케줄, LWW 병합 로직
+│   ├── cofestory-storage/     # SQLite(sqlx) & 클라우드 동기화(OpenDAL) 어댑터
+│   ├── cofestory-ui/          # 공통 프론트엔드 UI (Leptos CSR -> WASM + Trunk)
+│   ├── cofestory-server/      # NAS/웹 배포용 HTTP 서버 (Axum + rust-embed WASM 서빙)
+│   └── cofestory-app/         # Tauri v2 기반 데스크톱/모바일 네이티브 앱 래퍼
+└── docker/
+    ├── Dockerfile             # NAS 배포용 멀티스테이지 컨테이너 이미지
+    └── docker-compose.yml     # NAS 배포 예시 Compose 설정
+```
+
+### 2.2 실행 모드별 동작 방식 및 `ApiClient`
+
+공통 UI(`cofestory-ui`)는 데이터 통신을 `ApiClient` 추상화로 처리하며, 컴파일 타임 피처 플래그(`web` / `tauri`)로 기본 백엔드를 결정합니다.
+
+1. **웹 서버 모드 (`--features web`, 기본값)**
+   * 웹 브라우저(WASM) → `HttpApiClient` (상대 경로 `/api/*` Fetch) → `cofestory-server` (Axum) → `cofestory-core` & `cofestory-storage`.
+   * `cofestory-server`는 빌드된 `cofestory-ui/dist` 정적 파일(HTML/JS/WASM/CSS)을 `rust-embed`로 바이너리에 임베딩하여 단일 실행 파일 또는 경량 Docker 이미지로 배포합니다.
+2. **스탠드얼론 앱 모드 (`--features tauri`)**
+   * UI(WebView 내 WASM) → `TauriApiClient` (`window.__TAURI_INTERNALS__.invoke`) → `cofestory-app` IPC 커맨드 → `cofestory-core` & `cofestory-storage`.
+   * 사용자가 설정 화면에서 원격 NAS 서버 URL(예: `http://192.168.0.10:3000`)을 저장(`localStorage["cofestory-remote-url"]`)하면 런타임에 `HttpApiClient`로 전환되어 동일한 UI로 원격 서버 데이터를 관리할 수 있습니다.
+
+---
+
+## 3. 도메인 모델 및 데이터 설계
+
+### 3.1 레시피 (`Recipe`) - 고정 변수
+
+추출의 기준이 되는 고정 레시피 정보입니다.
+
+| 필드명 | 타입 | 설명 | 비고 |
+| :--- | :--- | :--- | :--- |
+| `id` | `Uuid` | 레시피 고유 식별자 | PK |
+| `name` | `String` | 레시피명 (예: V60 4:6 20g) | 필수 |
+| `grinder` | `String` | 그라인더 모델명 | 고정 변수, 필수 |
+| `dripper` | `String` | 드리퍼 모델명 | 고정 변수, 필수 |
+| `ref_coffee_g` | `f64` | 기준 커피 양 (g) | 고정 변수, `> 0` |
+| `pours` | `Vec<PourStep>` | 차수별 물량 및 간격 리스트 | 1~N차 유연 지원, 최소 1개 |
+| `memo` | `Option<String>` | 레시피 메모 | 선택 |
+| `created_at` | `DateTime<Utc>` | 생성 일시 | 동기화 기준 |
+| `updated_at` | `DateTime<Utc>` | 수정 일시 | 동기화 기준 |
+| `is_deleted` | `bool` | 소프트 삭제 여부 | 클라우드 동기화용 Tombstone |
+
+**`PourStep` 구조체:**
+
+* `step_order: u8` (차수: 1부터 순차 증가)
+* `water_g: f64` (해당 차수에 붓는 물의 양, g, `> 0`)
+* `interval_sec: u32` (이전 차수와의 시간 간격/대기 시간, 초)
+  * **1차(뜸들이기/블룸)**는 항상 `interval_sec = 0`입니다.
+  * **2~N차**는 직전 차수 시작 시점으로부터의 경과/대기 시간을 기록합니다.
+  * 따라서 4차 추출 레시피는 물량 4개(`45-60-60-75g`)와 간격 3개(`45-45-45초`)로 표현됩니다.
+
+**자동 계산 파생 필드 (Core 로직, DB 비저장):**
+
+* `ref_total_water_g`: $\sum \text{pours.water\_g}$
+* `ref_ratio`: `ref_total_water_g / ref_coffee_g` (표시 형식: `1 : 15.0`)
+* `pour_summary`: 예) `4차 | 물: 45-60-60-75g | 간격: 45-45-45초` (1차 단일 추출 시 `간격: -`)
+* `cumulative_water_schedule`: 브루잉 타이머용 차수별 시작 시각(`start_sec`), 차수 물량(`water_g`), 누적 목표 물량(`cumulative_water_g`) 리스트
+
+### 3.2 커핑 노트 (`CuppingNote`) - 변동 변수 및 평가
+
+특정 레시피를 선택하여 실제 추출한 기록과 맛 평가 데이터입니다.
+
+| 필드명 | 타입 | 설명 | 비고 |
+| :--- | :--- | :--- | :--- |
+| `id` | `Uuid` | 노트 고유 식별자 | PK |
+| `recipe_id` | `Uuid` | 참조하는 고정 레시피 ID | FK (`recipes.id`) |
+| `brewed_at` | `DateTime<Utc>` | 추출 일시 |  |
+| `bean_name` | `String` | 원두명 | 필수 |
+| `roastery` | `Option<String>` | 로스터리 | 선택 |
+| `roast_level` | `RoastLevel` | 배전도 (`Light`, `MediumLight`, `Medium`, `MediumDark`, `Dark`) |  |
+| `grinder_setting` | `String` | **그라인더 단계** (예: "24 클릭", "4.5") | **변동 변수**, 필수 |
+| `water_temp_c` | `f64` | **물 온도 (°C)** | **변동 변수**, `0.0..=100.0` |
+| `total_time_sec` | `Option<u32>` | 총 추출 시간 (초) | 브루잉 타이머 연동 가능 |
+| `actual_coffee_g` | `f64` | 실제 사용된 커피 양 (g) | 오차 계산용, `> 0` |
+| `actual_water_g` | `f64` | 실제 부은 총 물량 (g) | 오차 계산용, `> 0` |
+| `scores` | `CuppingScores` | 항목별 점수 (`1.0..=5.0`, UI 0.5점 단위) | 향, 산미, 단맛, 쓴맛, 바디, 밸런스, 종합 |
+| `tasting_notes` | `Option<String>` | 향미 노트 | 선택 |
+| `next_adjustment` | `Option<String>` | 다음 추출 시 조절할 메모 | 선택 |
+| `created_at` | `DateTime<Utc>` | 생성 일시 | 동기화/감사 기준 |
+| `updated_at` | `DateTime<Utc>` | 수정 일시 | 동기화 기준 |
+| `is_deleted` | `bool` | 소프트 삭제 여부 | 클라우드 동기화용 Tombstone |
+
+**`CuppingScores` 구조체 (각 필드 `f64`, 유효 범위 `1.0..=5.0`):**
+
+* `aroma` (향), `acidity` (산미), `sweetness` (단맛), `bitterness` (쓴맛), `body` (바디), `balance` (밸런스), `overall` (종합)
+* 파생 계산: `total()` (7개 합계), `average()` (7개 평균), `as_labeled_axes()` (레이더 차트용 좌표 배열)
+
+**자동 계산 파생 필드 (Core 로직, DB 비저장):**
+
+* `coffee_diff_g`: `actual_coffee_g - recipe.ref_coffee_g`
+* `water_diff_g`: `actual_water_g - recipe.ref_total_water_g`
+* `actual_ratio`: `actual_water_g / actual_coffee_g` (표시 형식: `1 : 15.0`)
+
+### 3.3 브루잉 타이머 (Brew Timer)
+
+* 선택한 `Recipe`의 `cumulative_water_schedule()`을 기반으로 차수별 시작 시간과 누적 목표 물량을 실시간 안내합니다.
+* 진행률(`<progress>`), 현재/다음 차수 하이라이트, 시작/일시정지/초기화 제어, **"이 추출로 커핑 노트 작성"** 액션(선택된 `recipe_id`와 측정된 `total_time_sec`, 기준 커피/물량 프리필)을 제공합니다.
+
+---
+
+## 4. API 및 IPC 인터페이스
+
+### 4.1 REST API (`cofestory-server`)
+
+| 메서드 | 경로 | 설명 |
+| :--- | :--- | :--- |
+| `GET` | `/api/health` | 서버 상태 및 버전 조회 |
+| `GET` | `/api/recipes` | 활성 레시피 목록 조회 (`is_deleted = false`) |
+| `POST` | `/api/recipes` | 레시피 생성 (유효성 실패 시 `400`) |
+| `GET` | `/api/recipes/{id}` | 레시피 단건 조회 |
+| `PUT` | `/api/recipes/{id}` | 레시피 수정 |
+| `DELETE` | `/api/recipes/{id}` | 레시피 소프트 삭제 |
+| `GET` | `/api/notes` | 커핑 노트 목록 조회 (`?recipe_id=&roast_level=&q=`) |
+| `POST` | `/api/notes` | 커핑 노트 생성 |
+| `GET` | `/api/notes/{id}` | 커핑 노트 단건 조회 |
+| `PUT` | `/api/notes/{id}` | 커핑 노트 수정 |
+| `DELETE` | `/api/notes/{id}` | 커핑 노트 소프트 삭제 |
+| `GET` | `/api/sync/export` | 동기화 스냅샷(JSON, Tombstone 포함) 내보내기 |
+| `POST` | `/api/sync/run` | 지정된 `CloudBackendConfig`로 OpenDAL 양방향 LWW 동기화 실행 |
+
+### 4.2 Tauri v2 IPC 커맨드 (`cofestory-app`)
+
+`health_check`, `list_recipes`, `get_recipe`, `create_recipe`, `update_recipe`, `delete_recipe`, `list_cupping_notes`, `get_cupping_note`, `create_cupping_note`, `update_cupping_note`, `delete_cupping_note`, `export_sync_snapshot`, `run_cloud_sync`.
+
+---
+
+## 5. 스토리지 및 클라우드 동기화 설계
+
+### 5.1 Local-First 아키텍처
+
+오프라인 환경(모바일, 데스크톱)에서도 즉각적인 응답성을 보장하기 위해 **Local-First** 방식을 채택합니다.
+
+* **로컬 저장소**: `SQLite` (`sqlx` 런타임 쿼리 + 마이그레이션 자동 실행, `PRAGMA foreign_keys = ON`).
+* **테이블**: `recipes`, `cupping_notes`, `app_settings` (`is_deleted` 및 `updated_at` 인덱스 포함).
+* **클라우드 동기화**: **Apache OpenDAL** (`opendal`)을 활용하여 단일 인터페이스로 스토리지 백엔드를 추상화합니다.
+  * 지원 대상: `LocalFs`, `WebDav` (NAS 연동용), `GoogleDrive`, `OneDrive`, `Dropbox`.
+
+### 5.2 동기화 전략
+
+* **데이터 직렬화**: 레시피와 커핑 노드를 `SyncSnapshot` JSON(`/CofeStoryData/snapshot.json`, Tombstone 포함)으로 직렬화하여 업로드/다운로드합니다.
+* **충돌 해결 (LWW)**: 레코드별 `updated_at` 타임스탬프 기반의 **Last-Write-Wins** 전략을 사용합니다. 동일 타임스탬프 충돌 시에는 결정론적으로 `is_deleted = true`(Tombstone)를 우선 유지하여 삭제 누락을 방지합니다.
+* **인증 (향후 확장)**: 데스크톱/모바일 환경의 OAuth2 PKCE + OS 보안 저장소(Keychain, Windows Credential Manager, Android Keystore) 토큰 관리를 후속 마일스톤에서 통합합니다. 현재 MVP는 사용자가 제공한 토큰/엔드포인트 기반 OpenDAL 구성을 지원합니다.
+
+---
+
+## 6. UI/UX 설계
+
+* **프레임워크**: Leptos CSR (Rust WASM + Trunk) + 자체 완결형 Modern CSS (Node/외부 CDN 빌드 의존성 없음).
+* **테마**: 스페셜티 커피 감성의 라이트/다크 컬러 토큰 (`color-scheme: light dark`, `light-dark()` + `prefers-color-scheme` 폴백), 설정 화면에서 3상태 테마 전환(`시스템`, `라이트`, `다크`).
+* **반응형 레이아웃**: 데스크톱 좌측 사이드바 + 메인 워크스페이스, 모바일(`<= 768px`) 하단 고정 탭 내비게이션.
+* **접근성 및 모던 웹 표준**: 네이티브 `<dialog>`(`showModal()`), `<search>` 필터 폼, `<fieldset>`/`<legend>` 라디오 그룹, `:user-invalid` 지연 유효성 검증, 48px 최소 터치 타겟, 7축 SVG 커핑 레이더 차트.
+
+---
+
+## 7. 빌드 및 배포 전략 (CI/CD)
+
+GitHub Actions로 PR 검증(CI) 및 `main` 브랜치 병합 시 릴리즈 빌드(CD)를 자동화합니다.
+
+| 타겟 플랫폼 | 빌드 도구 / 타겟 트리플 | 산출물 |
+| :--- | :--- | :--- |
+| **macOS** | `cargo tauri build --target universal-apple-darwin` | `.dmg`, `.tar.gz` (Universal Binary) |
+| **Windows** | `cargo tauri build --target x86_64-pc-windows-msvc` | `.msi`, `.zip` |
+| **Android** | `cargo tauri android build` | `.apk` |
+| **iOS** | `cargo tauri ios build` | `.ipa` (macOS 러너 + 서명 필요) |
+| **NAS / Web** | `docker build -f docker/Dockerfile` (`linux/amd64`, `linux/arm64`) | Docker Image / Server 바이너리 |
+
+---
+
+## 8. 주요 기술 스택 요약
+
+* **언어**: Rust (2024 Edition)
+* **데스크톱/모바일 프레임워크**: Tauri v2
+* **프론트엔드 UI**: Leptos CSR (Rust WASM) + Trunk + Modern CSS
+* **웹 서버**: Axum + Tokio + `rust-embed`
+* **로컬 DB**: SQLite (`sqlx`)
+* **클라우드 스토리지 추상화**: Apache OpenDAL (`opendal`)
+* **직렬화 / 에러**: `serde`, `serde_json`, `thiserror`, `anyhow`

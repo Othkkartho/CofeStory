@@ -12,9 +12,9 @@ assignees: ''
 
 ## Environment
 <!-- Fill in your environment details below. -->
-- **Nodikle Version:** (e.g. `0.1.0`)
+- **CofeStory Version:** (e.g. `0.1.0`)
 - **OS & Architecture:** (e.g. `Windows 11 x86_64`, `macOS 15 arm64`, `Ubuntu 24.04 x86_64`, `Android 15 arm64`)
-- **Storage / Sync Backend:** (e.g. `Local Vault` / `Android App Storage` / `Android SAF` / `Google Drive`)
+- **Storage / Sync Backend:** (e.g. `Local SQLite` / `Local FS` / `WebDAV` / `Google Drive` / `OneDrive` / `Dropbox`)
 
 ## Steps to Reproduce
 <!-- List the steps to reproduce the behavior. -->
