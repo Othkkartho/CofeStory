@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="light dark" />
+  <script>
+    try {
+      var saved = localStorage.getItem("color-scheme");
+      if (saved === "light" || saved === "dark") {
+        document.querySelector('meta[name="color-scheme"]').content = saved;
+      }
+    } catch (_) {}
+  </script>
+  <title>CofeStory — 핸드드립 레시피 &amp; 커핑 노트</title>
+  <link data-trunk rel="css" href="style/main.css" />
+  <link data-trunk rel="rust" data-wasm-opt="0" />
+</head>
+<body>
+  <div id="app-loading" class="boot-screen">
+    <p>CofeStory를 불러오는 중입니다...</p>
+  </div>
+</body>
+</html>
