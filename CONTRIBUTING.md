@@ -1,18 +1,15 @@
-# Contributing to Nodikle
+# Contributing to CofeStory
 
-Thank you for your interest in contributing to **Nodikle**!  
-Whether you are reporting a bug, proposing an architectural improvement, refining documentation, or submitting a pull request, your contributions help make Nodikle a fast, reliable, local-first workspace across Desktop and Mobile.
+Thank you for your interest in contributing to **CofeStory**!  
+Whether you are reporting a bug, proposing an architectural improvement, refining documentation, or submitting a pull request, your contributions help make CofeStory a fast, reliable, local-first pour-over recipe and cupping note app across Desktop, Mobile, and self-hosted Web.
 
 Please take a moment to review these guidelines before making your first contribution.
 
 > **Key Reference Documents**
-> - [README.md](README.md) — Project overview, architecture summary, and roadmap
+> - [README.md](README.md) — Project overview, architecture summary, and usage
 > - [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) — Community standards
-> - [01. System Architecture & UI Strategy](docs/01-architecture.md)
-> - [02. Hybrid Data Model & Database Views](docs/02-data-model-and-views.md)
-> - [03. Extensible Storage & Cloud Sync](docs/03-storage-and-sync.md)
-> - [04. Implementation Roadmap](docs/04-roadmap.md)
-> - [CHANGELOG.md](CHANGELOG.md)
+> - [docs/SW_DESIGN.md](docs/SW_DESIGN.md) — Full software architecture and data model design
+> - [CHANGELOG.md](CHANGELOG.md) — Release history
 
 ---
 
@@ -20,8 +17,8 @@ Please take a moment to review these guidelines before making your first contrib
 
 1. [Code of Conduct](#1-code-of-conduct)
 2. [Reporting Issues & Security Concerns](#2-reporting-issues--security-concerns)
-3. [Planned Development Environment](#3-planned-development-environment)
-4. [Planned Workspace Structure](#4-planned-workspace-structure)
+3. [Development Environment](#3-development-environment)
+4. [Workspace Structure](#4-workspace-structure)
 5. [Code Style & Cross-Platform Guidelines](#5-code-style--cross-platform-guidelines)
 6. [Testing & Local Verification](#6-testing--local-verification)
 7. [Git Workflow, Commits & Pull Requests](#7-git-workflow-commits--pull-requests)
@@ -32,7 +29,7 @@ Please take a moment to review these guidelines before making your first contrib
 
 ## 1. Code of Conduct
 
-All contributors and maintainers are expected to abide by our [Code of Conduct](CODE_OF_CONDUCT.md) across all project spaces. Please read it before participating in discussions, issues, or pull requests.
+All contributors and maintainers are expected to abide by our [Code of Conduct](CODE_OF_CONDUCT.md) across all project spaces.
 
 ---
 
@@ -41,98 +38,94 @@ All contributors and maintainers are expected to abide by our [Code of Conduct](
 Before opening a new issue, please search existing issues to check whether the problem or suggestion has already been reported.
 
 - **Bug Reports (`[BUG]`)**: Use the [Bug Report template](.github/ISSUE_TEMPLATE/bug_report.md).
-  - Include your OS/architecture (Windows / macOS / Linux / Android), Nodikle version, storage or sync backend (`Local Vault`, `Android App Storage`, `Android SAF`, `Google Drive`), reproduction steps, expected vs. actual behavior, and relevant logs.
-  - **Important**: Always redact OAuth tokens, refresh tokens, API secrets, and personal note contents before attaching logs or screenshots.
+  - Include your OS/architecture, CofeStory version, execution mode (`Tauri App` / `Axum Web Server`), and storage/sync backend.
+  - **Important**: Always redact OAuth tokens, passwords, API secrets, and personal notes before attaching logs or screenshots.
 - **Feature Requests (`[FEAT]`)**: Use the [Feature Request template](.github/ISSUE_TEMPLATE/feature_request.md).
-  - Clearly describe the motivation, proposed solution, alternatives considered, and acceptance criteria.
-- **Security Issues**: Please **do not** open public GitHub issues with exploit details for vulnerabilities affecting OAuth PKCE flows, token/secret storage, Android SAF permissions, or local vault integrity. Instead, report them privately to the repository maintainer (`@Othkkartho`) via GitHub.
+- **Security Issues**: Please **do not** open public GitHub issues with exploit details. Report vulnerabilities privately to `@Othkkartho` via GitHub.
 
 ---
 
-## 3. Planned Development Environment
+## 3. Development Environment
 
-Nodikle is currently in **Phase 0 (Architecture & Documentation)**. Once the Rust workspace and frontend scaffold are introduced in Phase 1+, the target toolchain will be:
-
-| Tool | Minimum Version | Purpose |
-|---|---|---|
-| **Rust** (`rustup`, `cargo`) | `1.80+` | Core workspace crates, SQLite indexer, sync engine, and unit tests |
-| **Node.js** (`npm`) | `22+` | Frontend (`frontend/`) build and tooling |
-| **Android SDK / NDK** | API 26+ (Android 8.0+) | Android MVP builds via Tauri v2 Mobile |
+| Tool | Purpose |
+| :--- | :--- |
+| **Rust** (`rustup`, `cargo`, 2024 edition) | Workspace crates, SQLite storage, Axum server, Tauri app, and tests |
+| **`wasm32-unknown-unknown` target** | Compiling `cofestory-core` and `cofestory-ui` to WebAssembly |
+| **Trunk** (`trunk`) | Building and bundling the Leptos CSR frontend (`crates/cofestory-ui`) |
+| **Docker** (optional) | Building and running the self-hosted NAS container |
 
 **OS-Specific Tauri v2 Dependencies:**
 - **Windows**: Microsoft Edge WebView2 Runtime, Visual Studio Build Tools (Desktop development with C++)
 - **macOS**: Xcode Command Line Tools (`xcode-select --install`)
-- **Linux (Ubuntu/Debian)**: `build-essential`, `pkg-config`, `libssl-dev`, `libgtk-3-dev`, `libwebkit2gtk-4.1-dev`, `libayatana-appindicator3-dev`, `librsvg2-dev`, `libsecret-1-dev`
+- **Linux (Ubuntu/Debian)**: `build-essential`, `pkg-config`, `libssl-dev`, `libgtk-3-dev`, `libwebkit2gtk-4.1-dev`, `libayatana-appindicator3-dev`, `librsvg2-dev`
 
 ---
 
-## 4. Planned Workspace Structure
+## 4. Workspace Structure
 
 ```text
-nodikle/
-├── Cargo.toml                  # Cargo workspace root (planned in Phase 1)
+CofeStoryProject/
+├── Cargo.toml                  # Cargo workspace root
 ├── .github/
 │   ├── ISSUE_TEMPLATE/         # Bug report and feature request templates
-│   └── pull_request_template.md
+│   ├── pull_request_template.md
+│   └── workflows/              # CI and Release workflows
 ├── crates/
-│   ├── nodikle-model/          # Shared domain models and DTOs
-│   ├── nodikle-core/           # Markdown/Frontmatter parser, links, tags, templates
-│   ├── nodikle-index/          # SQLite + FTS5 indexer and query/aggregation engine
-│   ├── nodikle-storage/        # LocalFileStore & SecretStore traits + platform adapters
-│   └── nodikle-sync/           # CloudStorageProvider trait, OAuth PKCE, Google Drive sync
-├── apps/
-│   └── app/                    # Tauri v2 Desktop + Android/iOS host & native bridges
-├── frontend/                   # TypeScript + React + ProseMirror/TipTap + CodeMirror 6 UI
-└── docs/                       # Architecture, data model, storage/sync & roadmap docs
+│   ├── cofestory-core/         # Pure Rust domain models, brew calculations, LWW merge
+│   ├── cofestory-storage/      # SQLite (sqlx) repository & OpenDAL cloud sync
+│   ├── cofestory-ui/           # Leptos CSR WASM frontend + Modern CSS
+│   ├── cofestory-server/       # Axum REST API server with embedded UI assets
+│   └── cofestory-app/          # Tauri v2 native desktop/mobile wrapper
+├── docker/                     # Dockerfile & docker-compose.yml for NAS deployment
+└── docs/
+    └── SW_DESIGN.md            # Software design document
 ```
 
 ---
 
 ## 5. Code Style & Cross-Platform Guidelines
 
-- **Google Style Guides**: Follow the [Google Style Guides](https://google.github.io/styleguide/) conventions for Rust, TypeScript/JavaScript, HTML/CSS, and Kotlin/Swift.
-- **Formatting & Linting**:
-  - Run `cargo fmt --all -- --check` and `cargo clippy --workspace --all-targets` before submitting Rust changes.
-  - Keep `crates/nodikle-*` strictly platform-independent unless isolated behind trait implementations or `cfg` boundaries in `nodikle-storage` / `apps/app`.
-- **Documentation Integrity**: Preserve existing comments and docstrings unless your changes directly affect them, and keep `docs/` and `CHANGELOG.md` updated when behavior or schemas change.
+- **Google Style Guides**: Follow the [Google Style Guides](https://google.github.io/styleguide/) conventions.
+- **Error Handling**: Use `thiserror` in library crates (`core`, `storage`) and `anyhow` or structured JSON/IPC errors in binary crates (`server`, `app`). Avoid `.unwrap()` and `.expect()` in production code.
+- **Crate Boundaries**: Keep `crates/cofestory-core` free of platform-specific APIs so it compiles on Native, Server, and WASM targets.
 
 ---
 
 ## 6. Testing & Local Verification
 
-Every new feature or bug fix should include corresponding unit tests. Before opening a Pull Request, verify all applicable checks locally:
+Every new feature or bug fix should include corresponding unit tests. Before opening a Pull Request, run:
 
 ```bash
-# Rust workspace checks and tests (Phase 1+)
-cargo check --workspace
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
+cargo check -p cofestory-core --target wasm32-unknown-unknown
+cargo check -p cofestory-ui --target wasm32-unknown-unknown --no-default-features --features web
+cargo check -p cofestory-ui --target wasm32-unknown-unknown --no-default-features --features tauri
+```
 
-# Frontend type-check and production build (Phase 2+)
-npm --prefix frontend run build
+To rebuild the embedded UI bundle:
+
+```bash
+cd crates/cofestory-ui && trunk build --release
 ```
 
 ---
 
 ## 7. Git Workflow, Commits & Pull Requests
 
-- **Default Branch (`master`)**: Direct pushes to `master` are not permitted after initial repository setup. Always branch from `master` for new work (e.g., `feat/core-frontmatter-parser`, `fix/sync-conflict-copy`, `docs/update-roadmap`).
-- **Commit Messages**: Follow [Conventional Commits 1.0.0](https://www.conventionalcommits.org/en/v1.0.0/) (e.g., `feat: add YAML frontmatter round-trip updater`, `fix: handle unresolved wikilinks in backlink index`, `docs: clarify Android SAF streaming limits`, `test: add FTS5 trigram search unit tests`).
-- **Push Cadence**: Group logical changes into clean commits locally and push the completed branch once, rather than pushing every individual commit immediately.
-- **Pull Requests**:
-  - Target `master`.
-  - Write the PR **Title** and **Description** in **English**, strictly following [.github/pull_request_template.md](.github/pull_request_template.md).
+- **Default Branch (`main`)**: Direct pushes to `main` are prohibited. Create a feature/fix branch from `main`.
+- **Commit Messages**: Follow [Conventional Commits 1.0.0](https://www.conventionalcommits.org/en/v1.0.0/).
+- **Pull Requests**: Target `main` and write PR titles/descriptions in English using [.github/pull_request_template.md](.github/pull_request_template.md).
 
 ---
 
 ## 8. Versioning Policy
 
-Nodikle follows [Semantic Versioning 2.0.0](https://semver.org/) (`MAJOR.MINOR.PATCH`):
-- **MAJOR**: Incremented only when explicitly requested by the maintainer/user for breaking changes.
-- **MINOR**: Incremented for backward-compatible feature additions.
-- **PATCH**: Incremented for backward-compatible bug fixes, refactoring, or documentation updates.
+CofeStory follows [Semantic Versioning 2.0.0](https://semver.org/) (`MAJOR.MINOR.PATCH`).
 
 ---
 
 ## 9. License
 
-By contributing to Nodikle, you agree that your contributions will be licensed under the [MIT License](LICENSE).
+By contributing to CofeStory, you agree that your contributions will be licensed under the [MIT License](LICENSE).

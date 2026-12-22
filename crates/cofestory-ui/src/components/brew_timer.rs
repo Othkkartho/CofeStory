@@ -1,0 +1,214 @@
+use cofestory_core::{Recipe, format_duration_mmss};
+use leptos::prelude::*;
+use uuid::Uuid;
+
+/// Interactive pour-by-pour brew timer driven by [`Recipe::cumulative_water_schedule`].
+#[component]
+pub fn BrewTimerView(
+    recipes: RwSignal<Vec<Recipe>>,
+    selected_recipe_id: RwSignal<Option<Uuid>>,
+    on_create_note_from_brew: Callback<(Uuid, u32)>,
+) -> impl IntoView {
+    let elapsed_sec = RwSignal::new(0u32);
+    let running = RwSignal::new(false);
+
+    // 1-second tick loop on WASM.
+    #[cfg(target_arch = "wasm32")]
+    {
+        Effect::new(move |_| {
+            if running.get() {
+                leptos::task::spawn_local(async move {
+                    loop {
+                        gloo_timers::future::TimeoutFuture::new(1000).await;
+                        if !running.get_untracked() {
+                            break;
+                        }
+                        elapsed_sec.update(|s| *s = s.saturating_add(1));
+                    }
+                });
+            }
+        });
+    }
+
+    let active_recipe = Memo::new(move |_| {
+        let list = recipes.get();
+        let selected = selected_recipe_id.get();
+        selected
+            .and_then(|id| list.iter().find(|r| r.id == id).cloned())
+            .or_else(|| list.first().cloned())
+    });
+
+    let schedule = Memo::new(move |_| {
+        active_recipe
+            .get()
+            .map(|r| r.cumulative_water_schedule())
+            .unwrap_or_default()
+    });
+
+    let total_guide_sec = Memo::new(move |_| {
+        schedule
+            .get()
+            .last()
+            .map(|p| p.start_sec.saturating_add(45))
+            .unwrap_or(180)
+    });
+
+    let active_step_idx = Memo::new(move |_| {
+        let t = elapsed_sec.get();
+        let pts = schedule.get();
+        let mut current = 0usize;
+        for (idx, pt) in pts.iter().enumerate() {
+            if t >= pt.start_sec {
+                current = idx;
+            }
+        }
+        current
+    });
+
+    view! {
+        <section>
+            <div class="page-header">
+                <div>
+                    <h1>"브루잉 타이머"</h1>
+                    <p>"레시피의 차수별 시간과 누적 목표 물량을 실시간으로 안내합니다."</p>
+                </div>
+            </div>
+
+            {move || {
+                let list = recipes.get();
+                if list.is_empty() {
+                    return view! {
+                        <div class="empty-state">
+                            <p>"먼저 '레시피' 탭에서 고정 레시피를 등록해 주세요."</p>
+                        </div>
+                    }
+                    .into_any();
+                }
+
+                let recipe = match active_recipe.get() {
+                    Some(r) => r,
+                    None => return view! { <div></div> }.into_any(),
+                };
+                let recipe_id = recipe.id;
+                let pts = schedule.get();
+                let current_idx = active_step_idx.get();
+                let current_pt = pts.get(current_idx).cloned();
+                let guide_total = total_guide_sec.get().max(1);
+                let elapsed = elapsed_sec.get();
+
+                view! {
+                    <div class="stack">
+                        <div class="card stack">
+                            <div class="field">
+                                <label for="timer-recipe-select">"사용할 레시피"</label>
+                                <select
+                                    id="timer-recipe-select"
+                                    on:change=move |ev| {
+                                        let raw = event_target_value(&ev);
+                                        if let Ok(id) = Uuid::parse_str(&raw) {
+                                            selected_recipe_id.set(Some(id));
+                                            running.set(false);
+                                            elapsed_sec.set(0);
+                                        }
+                                    }
+                                >
+                                    {list
+                                        .into_iter()
+                                        .map(|r| {
+                                            let is_selected = r.id == recipe_id;
+                                            let label = format!("{} ({})", r.name, r.ref_ratio_formatted());
+                                            view! {
+                                                <option value=r.id.to_string() selected=is_selected>
+                                                    {label}
+                                                </option>
+                                            }
+                                        })
+                                        .collect_view()}
+                                </select>
+                            </div>
+
+                            <div class="timer-display">
+                                <div class="timer-clock" aria-live="off">
+                                    {format_duration_mmss(elapsed)}
+                                </div>
+                                {current_pt.map(|pt| view! {
+                                    <div class="timer-target">
+                                        {format!(
+                                            "{}차 푸어 · 이번 +{:.0}g · 누적 목표 {:.0}g",
+                                            pt.step_order, pt.water_g, pt.cumulative_water_g
+                                        )}
+                                    </div>
+                                })}
+                                <progress
+                                    class="timer-progress"
+                                    max=guide_total.to_string()
+                                    value=elapsed.min(guide_total).to_string()
+                                >
+                                    {format!("{elapsed} / {guide_total}초")}
+                                </progress>
+                            </div>
+
+                            <div class="row" style="justify-content: center;">
+                                <button
+                                    type="button"
+                                    class="btn btn-primary"
+                                    on:click=move |_| running.update(|v| *v = !*v)
+                                >
+                                    {move || if running.get() { "일시정지" } else if elapsed_sec.get() > 0 { "계속하기" } else { "시작" }}
+                                </button>
+                                <button
+                                    type="button"
+                                    class="btn"
+                                    on:click=move |_| {
+                                        running.set(false);
+                                        elapsed_sec.set(0);
+                                    }
+                                >
+                                    "초기화"
+                                </button>
+                                <button
+                                    type="button"
+                                    class="btn"
+                                    on:click=move |_| {
+                                        running.set(false);
+                                        on_create_note_from_brew.run((recipe_id, elapsed_sec.get_untracked()));
+                                    }
+                                >
+                                    "이 추출로 커핑 노트 작성 →"
+                                </button>
+                            </div>
+                        </div>
+
+                        <div class="card stack">
+                            <h2 class="card-title">"차수별 가이드"</h2>
+                            <ol class="step-list">
+                                {pts.into_iter().enumerate().map(|(idx, pt)| {
+                                    let is_active = idx == current_idx && elapsed > 0;
+                                    let is_done = idx < current_idx;
+                                    let cls = if is_active {
+                                        "step-item active"
+                                    } else if is_done {
+                                        "step-item done"
+                                    } else {
+                                        "step-item"
+                                    };
+                                    view! {
+                                        <li class=cls>
+                                            <span>
+                                                {format!("{}차 · 시작 {}", pt.step_order, format_duration_mmss(pt.start_sec))}
+                                            </span>
+                                            <span>
+                                                {format!("+{:.1}g → 누적 {:.1}g", pt.water_g, pt.cumulative_water_g)}
+                                            </span>
+                                        </li>
+                                    }
+                                }).collect_view()}
+                            </ol>
+                        </div>
+                    </div>
+                }
+                .into_any()
+            }}
+        </section>
+    }
+}

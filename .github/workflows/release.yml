@@ -1,0 +1,200 @@
+name: Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  GIT_DEFAULT_HASH: sha256
+
+jobs:
+  prepare-release:
+    name: Read Version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v6
+      - id: meta
+        run: |
+          VERSION=$(grep '^version = ' Cargo.toml | head -n1 | sed -E 's/version = "([^"]+)"/\1/')
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=v$VERSION" >> "$GITHUB_OUTPUT"
+
+  build-desktop:
+    name: Build Desktop (${{ matrix.label }})
+    needs: prepare-release
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: windows-x86_64
+            os: windows-latest
+            tauri_args: --target x86_64-pc-windows-msvc
+            ui_features: tauri
+          - label: macos-universal
+            os: macos-latest
+            tauri_args: --target universal-apple-darwin
+            ui_features: tauri
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown,aarch64-apple-darwin,x86_64-apple-darwin,x86_64-pc-windows-msvc
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install Trunk
+        uses: jetli/trunk-action@v0.4.0
+
+      - name: Install Tauri CLI
+        run: cargo install tauri-cli --version "^2" --locked
+
+      - name: Build UI bundle (Tauri mode)
+        working-directory: crates/cofestory-ui
+        run: trunk build --release --no-default-features --features ${{ matrix.ui_features }}
+
+      - name: Build Tauri bundles
+        working-directory: crates/cofestory-app
+        run: cargo tauri build ${{ matrix.tauri_args }}
+
+      - name: Package Windows assets (.msi, .zip)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist-assets | Out-Null
+          Copy-Item "target/x86_64-pc-windows-msvc/release/bundle/msi/*.msi" dist-assets/
+          Compress-Archive -Path "target/x86_64-pc-windows-msvc/release/cofestory-app.exe" -DestinationPath "dist-assets/CofeStory-windows-x86_64.zip" -Force
+
+      - name: Package macOS assets (.dmg, .tar.gz)
+        if: runner.os == 'macOS'
+        run: |
+          mkdir -p dist-assets
+          cp target/universal-apple-darwin/release/bundle/dmg/*.dmg dist-assets/
+          tar -czf dist-assets/CofeStory-macos-universal.tar.gz -C target/universal-apple-darwin/release/bundle/macos .
+
+      - name: Upload desktop artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ matrix.label }}
+          path: dist-assets/*
+
+  build-server:
+    name: Build Linux Server
+    needs: prepare-release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install Trunk
+        uses: jetli/trunk-action@v0.4.0
+
+      - name: Build UI bundle (Web mode)
+        working-directory: crates/cofestory-ui
+        run: trunk build --release --no-default-features --features web
+
+      - name: Build cofestory-server
+        run: cargo build --release -p cofestory-server
+
+      - name: Package server archive
+        run: |
+          mkdir -p dist-assets
+          tar -czf dist-assets/cofestory-server-linux-x86_64.tar.gz -C target/release cofestory-server
+
+      - name: Upload server artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: server-linux-x86_64
+          path: dist-assets/*
+
+  build-android:
+    name: Build Android APK
+    needs: prepare-release
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android NDK
+        run: sdkmanager "ndk;27.2.12479018"
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown,aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android,i686-linux-android
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install Trunk & Tauri CLI
+        run: |
+          cargo install trunk --locked
+          cargo install tauri-cli --version "^2" --locked
+
+      - name: Build UI bundle (Tauri mode)
+        working-directory: crates/cofestory-ui
+        run: trunk build --release --no-default-features --features tauri
+
+      - name: Build Android APK
+        working-directory: crates/cofestory-app
+        env:
+          NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/27.2.12479018
+        run: |
+          cargo tauri android init --ci
+          cargo tauri android build --apk
+
+      - name: Collect APK
+        run: |
+          mkdir -p dist-assets
+          find src-tauri/gen/android/app/build/outputs/apk -name "*.apk" -exec cp {} dist-assets/ \; 2>/dev/null || \
+          find gen/android/app/build/outputs/apk -name "*.apk" -exec cp {} dist-assets/ \;
+
+      - name: Upload Android APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-apk
+          path: dist-assets/*.apk
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [prepare-release, build-desktop, build-server, build-android]
+    if: always() && needs.build-desktop.result == 'success' && needs.build-server.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Create or update GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.prepare-release.outputs.tag }}
+          name: CofeStory ${{ needs.prepare-release.outputs.tag }}
+          generate_release_notes: true
+          files: release-assets/*

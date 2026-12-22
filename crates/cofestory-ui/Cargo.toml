@@ -1,0 +1,41 @@
+[package]
+name = "cofestory-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Leptos CSR WebAssembly UI shared by CofeStory web server and Tauri v2 app modes."
+
+[features]
+default = ["web"]
+web = []
+tauri = []
+
+[dependencies]
+cofestory-core.workspace = true
+leptos.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+uuid.workspace = true
+console_error_panic_hook = "0.1"
+gloo-net = "0.6"
+gloo-timers = { version = "0.3", features = ["futures"] }
+js-sys = "0.3"
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = [
+    "Window",
+    "Document",
+    "Element",
+    "HtmlElement",
+    "HtmlDialogElement",
+    "HtmlInputElement",
+    "HtmlSelectElement",
+    "HtmlTextAreaElement",
+    "Storage",
+    "MediaQueryList",
+    "Location",
+    "Event",
+    "SubmitEvent",
+] }

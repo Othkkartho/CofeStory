@@ -24,9 +24,10 @@
 
 ## Testing & Verification
 <!-- Describe how you verified that the changes work as expected. -->
-- [ ] `npm --prefix frontend run build` (`tsc --noEmit && vite build`) passes locally
+- [ ] `cargo fmt --all -- --check` passes locally
+- [ ] `cargo clippy --workspace --all-targets -- -D warnings` passes locally
 - [ ] `cargo test --workspace` passes locally
-- [ ] `cargo check --workspace` passes without new warnings/errors
+- [ ] `trunk build --release` (in `crates/cofestory-ui`) passes locally
 - [ ] Added or updated unit tests for new/modified logic
 - [ ] Updated docs / `CHANGELOG.md` if applicable
 
