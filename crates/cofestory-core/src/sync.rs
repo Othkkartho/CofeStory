@@ -1,0 +1,187 @@
+use std::collections::BTreeMap;
+
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::cupping_note::CuppingNote;
+use crate::recipe::Recipe;
+
+/// Serializable full snapshot of recipes and cupping notes (including tombstones)
+/// exchanged during cloud synchronization.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SyncSnapshot {
+    pub schema_version: u32,
+    pub exported_at: DateTime<Utc>,
+    pub recipes: Vec<Recipe>,
+    pub cupping_notes: Vec<CuppingNote>,
+}
+
+impl SyncSnapshot {
+    pub const CURRENT_SCHEMA_VERSION: u32 = 1;
+
+    /// Creates an empty snapshot stamped at `now`.
+    pub fn empty(now: DateTime<Utc>) -> Self {
+        Self {
+            schema_version: Self::CURRENT_SCHEMA_VERSION,
+            exported_at: now,
+            recipes: Vec::new(),
+            cupping_notes: Vec::new(),
+        }
+    }
+}
+
+/// Summary statistics returned by [`merge_lww`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncMergeReport {
+    pub recipes_total: usize,
+    pub recipes_updated_from_remote: usize,
+    pub recipes_updated_from_local: usize,
+    pub notes_total: usize,
+    pub notes_updated_from_remote: usize,
+    pub notes_updated_from_local: usize,
+}
+
+/// Supported cloud/remote synchronization backends backed by Apache OpenDAL.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "provider", rename_all = "snake_case")]
+pub enum CloudBackendConfig {
+    LocalFs {
+        root: String,
+    },
+    WebDav {
+        endpoint: String,
+        root: String,
+        username: Option<String>,
+        password: Option<String>,
+    },
+    GoogleDrive {
+        root: String,
+        access_token: String,
+    },
+    OneDrive {
+        root: String,
+        access_token: String,
+    },
+    Dropbox {
+        root: String,
+        access_token: String,
+    },
+}
+
+/// Result DTO returned after a bidirectional sync completes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncResultDto {
+    pub synced_at: DateTime<Utc>,
+    pub remote_path: String,
+    pub report: SyncMergeReport,
+}
+
+/// Health status response shared by server and Tauri backends.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HealthStatus {
+    pub status: String,
+    pub service: String,
+    pub version: String,
+    pub mode: String,
+}
+
+/// Deterministically merges two [`SyncSnapshot`] instances using Last-Write-Wins (LWW).
+///
+/// Tombstones (`is_deleted = true`) are preserved. If `local` and `remote` share
+/// the exact same `updated_at` timestamp, a tombstone wins so deletions are not lost.
+pub fn merge_lww(local: &SyncSnapshot, remote: &SyncSnapshot) -> (SyncSnapshot, SyncMergeReport) {
+    let mut report = SyncMergeReport::default();
+
+    let (recipes, r_remote, r_local) = merge_records(
+        &local.recipes,
+        &remote.recipes,
+        |r| r.id,
+        |r| r.updated_at,
+        |r| r.is_deleted,
+    );
+    report.recipes_total = recipes.len();
+    report.recipes_updated_from_remote = r_remote;
+    report.recipes_updated_from_local = r_local;
+
+    let (cupping_notes, n_remote, n_local) = merge_records(
+        &local.cupping_notes,
+        &remote.cupping_notes,
+        |n| n.id,
+        |n| n.updated_at,
+        |n| n.is_deleted,
+    );
+    report.notes_total = cupping_notes.len();
+    report.notes_updated_from_remote = n_remote;
+    report.notes_updated_from_local = n_local;
+
+    let exported_at = local.exported_at.max(remote.exported_at);
+    let merged = SyncSnapshot {
+        schema_version: SyncSnapshot::CURRENT_SCHEMA_VERSION,
+        exported_at,
+        recipes,
+        cupping_notes,
+    };
+
+    (merged, report)
+}
+
+fn merge_records<T: Clone>(
+    local: &[T],
+    remote: &[T],
+    id_fn: impl Fn(&T) -> Uuid,
+    updated_fn: impl Fn(&T) -> DateTime<Utc>,
+    deleted_fn: impl Fn(&T) -> bool,
+) -> (Vec<T>, usize, usize) {
+    let mut map: BTreeMap<Uuid, (T, RecordOrigin)> = BTreeMap::new();
+
+    for item in local {
+        map.insert(id_fn(item), (item.clone(), RecordOrigin::Local));
+    }
+
+    let mut from_remote = 0usize;
+    let mut from_local = 0usize;
+
+    for rem in remote {
+        let id = id_fn(rem);
+        match map.get(&id) {
+            None => {
+                map.insert(id, (rem.clone(), RecordOrigin::Remote));
+                from_remote += 1;
+            }
+            Some((loc, _)) => {
+                let loc_ts = updated_fn(loc);
+                let rem_ts = updated_fn(rem);
+                let remote_wins = match rem_ts.cmp(&loc_ts) {
+                    std::cmp::Ordering::Greater => true,
+                    std::cmp::Ordering::Less => false,
+                    std::cmp::Ordering::Equal => deleted_fn(rem) && !deleted_fn(loc),
+                };
+
+                if remote_wins {
+                    map.insert(id, (rem.clone(), RecordOrigin::Remote));
+                    from_remote += 1;
+                } else if loc_ts > rem_ts || (deleted_fn(loc) && !deleted_fn(rem)) {
+                    from_local += 1;
+                }
+            }
+        }
+    }
+
+    // Also count records present only locally that will be pushed to remote.
+    let remote_ids: std::collections::BTreeSet<Uuid> = remote.iter().map(&id_fn).collect();
+    for item in local {
+        if !remote_ids.contains(&id_fn(item)) {
+            from_local += 1;
+        }
+    }
+
+    let merged = map.into_values().map(|(val, _)| val).collect();
+    (merged, from_remote, from_local)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RecordOrigin {
+    Local,
+    Remote,
+}

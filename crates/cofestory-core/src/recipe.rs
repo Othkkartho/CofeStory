@@ -1,0 +1,258 @@
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::error::CoreError;
+
+/// A single pour step within a fixed pour-over recipe.
+///
+/// Step 1 (bloom) always has `interval_sec = 0`. Subsequent steps record the
+/// wait/interval seconds since the start of the previous pour step.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PourStep {
+    pub step_order: u8,
+    pub water_g: f64,
+    pub interval_sec: u32,
+}
+
+/// Derived point in a cumulative pour schedule used by the brew timer.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PourSchedulePoint {
+    pub step_order: u8,
+    pub start_sec: u32,
+    pub interval_sec: u32,
+    pub water_g: f64,
+    pub cumulative_water_g: f64,
+}
+
+/// Fixed pour-over brewing recipe.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Recipe {
+    pub id: Uuid,
+    pub name: String,
+    pub grinder: String,
+    pub dripper: String,
+    pub ref_coffee_g: f64,
+    pub pours: Vec<PourStep>,
+    pub memo: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+    pub is_deleted: bool,
+}
+
+/// Payload for creating a new [`Recipe`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CreateRecipeRequest {
+    pub name: String,
+    pub grinder: String,
+    pub dripper: String,
+    pub ref_coffee_g: f64,
+    pub pours: Vec<PourStep>,
+    pub memo: Option<String>,
+}
+
+/// Payload for updating an existing [`Recipe`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UpdateRecipeRequest {
+    pub name: String,
+    pub grinder: String,
+    pub dripper: String,
+    pub ref_coffee_g: f64,
+    pub pours: Vec<PourStep>,
+    pub memo: Option<String>,
+}
+
+impl Recipe {
+    /// Builds a validated new recipe with generated UUID and UTC timestamps.
+    pub fn from_create_request(
+        req: CreateRecipeRequest,
+        now: DateTime<Utc>,
+    ) -> Result<Self, CoreError> {
+        let recipe = Self {
+            id: Uuid::new_v4(),
+            name: req.name.trim().to_string(),
+            grinder: req.grinder.trim().to_string(),
+            dripper: req.dripper.trim().to_string(),
+            ref_coffee_g: req.ref_coffee_g,
+            pours: req.pours,
+            memo: normalize_optional(req.memo),
+            created_at: now,
+            updated_at: now,
+            is_deleted: false,
+        };
+        recipe.validate()?;
+        Ok(recipe)
+    }
+
+    /// Applies an update payload and validates the resulting recipe.
+    pub fn apply_update(
+        &mut self,
+        req: UpdateRecipeRequest,
+        now: DateTime<Utc>,
+    ) -> Result<(), CoreError> {
+        let mut candidate = self.clone();
+        candidate.name = req.name.trim().to_string();
+        candidate.grinder = req.grinder.trim().to_string();
+        candidate.dripper = req.dripper.trim().to_string();
+        candidate.ref_coffee_g = req.ref_coffee_g;
+        candidate.pours = req.pours;
+        candidate.memo = normalize_optional(req.memo);
+        candidate.updated_at = now;
+        candidate.validate()?;
+        *self = candidate;
+        Ok(())
+    }
+
+    /// Validates all domain invariants for this recipe.
+    pub fn validate(&self) -> Result<(), CoreError> {
+        validate_non_empty("name", &self.name)?;
+        validate_non_empty("grinder", &self.grinder)?;
+        validate_non_empty("dripper", &self.dripper)?;
+        validate_positive("ref_coffee_g", self.ref_coffee_g)?;
+
+        if self.pours.is_empty() {
+            return Err(CoreError::EmptyPours);
+        }
+
+        for (idx, step) in self.pours.iter().enumerate() {
+            let expected_order =
+                u8::try_from(idx + 1).map_err(|_| CoreError::InvalidPourOrder {
+                    expected: u8::MAX,
+                    actual: step.step_order,
+                })?;
+            if step.step_order != expected_order {
+                return Err(CoreError::InvalidPourOrder {
+                    expected: expected_order,
+                    actual: step.step_order,
+                });
+            }
+            if idx == 0 && step.interval_sec != 0 {
+                return Err(CoreError::InvalidFirstPourInterval {
+                    actual: step.interval_sec,
+                });
+            }
+            validate_positive("pours.water_g", step.water_g)?;
+        }
+
+        Ok(())
+    }
+
+    /// Total reference water weight across all pour steps (g).
+    pub fn ref_total_water_g(&self) -> f64 {
+        self.pours.iter().map(|step| step.water_g).sum()
+    }
+
+    /// Reference water-to-coffee brew ratio (`ref_total_water_g / ref_coffee_g`).
+    pub fn ref_ratio(&self) -> Option<f64> {
+        if self.ref_coffee_g > 0.0 && self.ref_coffee_g.is_finite() {
+            Some(self.ref_total_water_g() / self.ref_coffee_g)
+        } else {
+            None
+        }
+    }
+
+    /// Human-readable reference brew ratio, e.g. `"1 : 15.0"`.
+    pub fn ref_ratio_formatted(&self) -> String {
+        format_ratio(self.ref_ratio())
+    }
+
+    /// Summary string for the recipe pour sequence.
+    ///
+    /// Example: `"4차 | 물: 45-60-60-75g | 간격: 45-45-45초"`.
+    pub fn pour_summary(&self) -> String {
+        let count = self.pours.len();
+        let waters = self
+            .pours
+            .iter()
+            .map(|step| format_weight(step.water_g))
+            .collect::<Vec<_>>()
+            .join("-");
+
+        let intervals = if count <= 1 {
+            "-".to_string()
+        } else {
+            let joined = self
+                .pours
+                .iter()
+                .skip(1)
+                .map(|step| step.interval_sec.to_string())
+                .collect::<Vec<_>>()
+                .join("-");
+            format!("{joined}초")
+        };
+
+        format!("{count}차 | 물: {waters}g | 간격: {intervals}")
+    }
+
+    /// Builds the cumulative pour timing and weight schedule for the brew timer.
+    pub fn cumulative_water_schedule(&self) -> Vec<PourSchedulePoint> {
+        let mut elapsed_sec = 0u32;
+        let mut cumulative_water_g = 0.0;
+
+        self.pours
+            .iter()
+            .enumerate()
+            .map(|(idx, step)| {
+                if idx > 0 {
+                    elapsed_sec = elapsed_sec.saturating_add(step.interval_sec);
+                }
+                cumulative_water_g += step.water_g;
+                PourSchedulePoint {
+                    step_order: step.step_order,
+                    start_sec: elapsed_sec,
+                    interval_sec: step.interval_sec,
+                    water_g: step.water_g,
+                    cumulative_water_g,
+                }
+            })
+            .collect()
+    }
+
+    /// Marks the recipe as soft-deleted using the provided UTC timestamp.
+    pub fn soft_delete(&mut self, now: DateTime<Utc>) {
+        self.is_deleted = true;
+        self.updated_at = now;
+    }
+}
+
+pub(crate) fn validate_non_empty(field: &'static str, value: &str) -> Result<(), CoreError> {
+    if value.trim().is_empty() {
+        Err(CoreError::EmptyField { field })
+    } else {
+        Ok(())
+    }
+}
+
+pub(crate) fn validate_positive(field: &'static str, value: f64) -> Result<(), CoreError> {
+    if !value.is_finite() || value <= 0.0 {
+        Err(CoreError::NonPositiveValue { field, value })
+    } else {
+        Ok(())
+    }
+}
+
+pub(crate) fn normalize_optional(value: Option<String>) -> Option<String> {
+    value.and_then(|raw| {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_string())
+        }
+    })
+}
+
+pub(crate) fn format_weight(value: f64) -> String {
+    if (value - value.round()).abs() < 1e-6 {
+        format!("{:.0}", value.round())
+    } else {
+        format!("{value:.1}")
+    }
+}
+
+pub(crate) fn format_ratio(ratio: Option<f64>) -> String {
+    match ratio {
+        Some(r) if r.is_finite() => format!("1 : {r:.1}"),
+        _ => "-".to_string(),
+    }
+}
