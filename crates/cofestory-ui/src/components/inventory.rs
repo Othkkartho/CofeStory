@@ -1,7 +1,8 @@
 use chrono::NaiveDate;
 use cofestory_core::{
-    Bean, CreateBeanRequest, CreateEquipmentRequest, DripperShape, EquipmentItem, EquipmentKind,
-    FilterShape, RoastLevel, UpdateBeanRequest, UpdateEquipmentRequest,
+    Bean, BeanType, BlendComponent, CreateBeanRequest, CreateEquipmentRequest, DripperShape,
+    EquipmentItem, EquipmentKind, FilterShape, RoastLevel, UpdateBeanRequest,
+    UpdateEquipmentRequest,
 };
 use leptos::prelude::*;
 use uuid::Uuid;
@@ -20,6 +21,32 @@ enum BeanListFilter {
     Active,
     Archived,
     All,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BeanSearchField {
+    All,
+    Name,
+    Roastery,
+    Flavor,
+}
+
+impl BeanSearchField {
+    fn from_str_opt(s: &str) -> Self {
+        match s {
+            "name" => Self::Name,
+            "roastery" => Self::Roastery,
+            "flavor" => Self::Flavor,
+            _ => Self::All,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct BlendRowDraft {
+    key: u64,
+    origin_name: String,
+    percentage: String,
 }
 
 /// Returns today's calendar date in the user's local timezone (wasm32) or UTC (native tests).
@@ -67,6 +94,14 @@ fn safe_external_url(raw: &str) -> Option<String> {
     }
 }
 
+fn format_half_score(value: f64) -> String {
+    if (value - value.round()).abs() < 1e-6 {
+        format!("{:.0}", value.round())
+    } else {
+        format!("{value:.1}")
+    }
+}
+
 #[component]
 pub fn InventoryView(
     api: RwSignal<ApiClient>,
@@ -82,7 +117,7 @@ pub fn InventoryView(
             <div class="page-header">
                 <div>
                     <h1>"기물 / 원두 관리"</h1>
-                    <p>"드리퍼·필터 형태 호환 정보와 원두 디게싱·아카이빙·상세 산지 정보를 깔끔하게 관리합니다."</p>
+                    <p>"드리퍼·필터 형태 호환 정보와 싱글·블렌드 원두, 디게싱·소진·상세 산지 정보를 관리합니다."</p>
                 </div>
             </div>
 
@@ -131,8 +166,12 @@ fn EquipmentPanel(
 ) -> impl IntoView {
     let form_ref = NodeRef::<leptos::html::Form>::new();
     let filter_kind = RwSignal::new(Option::<EquipmentKind>::None);
+    let search_q = RwSignal::new(String::new());
+    let filter_dripper_shape = RwSignal::new(String::new());
+    let filter_filter_shape = RwSignal::new(String::new());
+
     let editing_id = RwSignal::new(Option::<Uuid>::None);
-    let kind = RwSignal::new(EquipmentKind::Dripper);
+    let kind = RwSignal::new(EquipmentKind::Grinder);
     let name = RwSignal::new(String::new());
     let is_switch = RwSignal::new(false);
     let dripper_shape = RwSignal::new(String::new());
@@ -147,6 +186,7 @@ fn EquipmentPanel(
 
     let reset_form = move || {
         editing_id.set(None);
+        kind.set(EquipmentKind::Grinder);
         name.set(String::new());
         is_switch.set(false);
         dripper_shape.set(String::new());
@@ -255,12 +295,70 @@ fn EquipmentPanel(
         set_confirm_open.set(false);
     });
 
+    let has_eq_filters = Memo::new(move |_| {
+        !search_q.get().trim().is_empty()
+            || !filter_dripper_shape.get().is_empty()
+            || !filter_filter_shape.get().is_empty()
+            || filter_kind.get().is_some()
+    });
+
     let filtered = Memo::new(move |_| {
-        let f = filter_kind.get();
+        let f_kind = filter_kind.get();
+        let q = search_q.get().trim().to_lowercase();
+        let d_filter = filter_dripper_shape.get();
+        let fl_filter = filter_filter_shape.get();
+
         equipment
             .get()
             .into_iter()
-            .filter(|e| f.is_none_or(|k| e.kind == k))
+            .filter(|e| {
+                if f_kind.is_some_and(|k| e.kind != k) {
+                    return false;
+                }
+                if !d_filter.is_empty() {
+                    if e.kind != EquipmentKind::Dripper {
+                        return false;
+                    }
+                    if d_filter == "none" {
+                        if e.dripper_shape.is_some() {
+                            return false;
+                        }
+                    } else if e.dripper_shape.map(|s| s.as_str()) != Some(d_filter.as_str()) {
+                        return false;
+                    }
+                }
+                if !fl_filter.is_empty() {
+                    if e.kind != EquipmentKind::Filter {
+                        return false;
+                    }
+                    if fl_filter == "none" {
+                        if e.filter_shape.is_some() {
+                            return false;
+                        }
+                    } else if e.filter_shape.map(|s| s.as_str()) != Some(fl_filter.as_str()) {
+                        return false;
+                    }
+                }
+                if !q.is_empty() {
+                    let shape_txt = e
+                        .dripper_shape
+                        .map(|s| s.label_ko())
+                        .or_else(|| e.filter_shape.map(|s| s.label_ko()))
+                        .unwrap_or("");
+                    let hay = [
+                        e.name.as_str(),
+                        e.memo.as_deref().unwrap_or(""),
+                        e.kind.label_ko(),
+                        shape_txt,
+                    ]
+                    .join(" ")
+                    .to_lowercase();
+                    if !hay.contains(&q) {
+                        return false;
+                    }
+                }
+                true
+            })
             .collect::<Vec<_>>()
     });
 
@@ -283,6 +381,7 @@ fn EquipmentPanel(
                         <label for="eq-kind">"종류 *"</label>
                         <select
                             id="eq-kind"
+                            prop:value=move || kind.get().as_str()
                             on:change=move |ev| {
                                 if let Ok(k) = event_target_value(&ev).parse::<EquipmentKind>() {
                                     kind.set(k);
@@ -317,6 +416,7 @@ fn EquipmentPanel(
                             <label for="eq-dripper-shape">"드리퍼 타입 (선택)"</label>
                             <select
                                 id="eq-dripper-shape"
+                                prop:value=move || dripper_shape.get()
                                 on:change=move |ev| dripper_shape.set(event_target_value(&ev))
                             >
                                 <option value="" prop:selected=move || dripper_shape.get().is_empty()>"선택 안 함"</option>
@@ -338,6 +438,7 @@ fn EquipmentPanel(
                             <label for="eq-filter-shape">"필터 타입 (선택)"</label>
                             <select
                                 id="eq-filter-shape"
+                                prop:value=move || filter_shape.get()
                                 on:change=move |ev| filter_shape.set(event_target_value(&ev))
                             >
                                 <option value="" prop:selected=move || filter_shape.get().is_empty()>"선택 안 함"</option>
@@ -386,36 +487,145 @@ fn EquipmentPanel(
                 </div>
             </form>
 
-            <div class="row">
-                <button
-                    type="button"
-                    class=move || if filter_kind.get().is_none() { "chip-btn active" } else { "chip-btn" }
-                    on:click=move |_| filter_kind.set(None)
-                >
-                    "전체"
-                </button>
-                {EquipmentKind::all()
-                    .into_iter()
-                    .map(|k| {
-                        view! {
+            // Equipment Search & Shape Filters
+            <search>
+                <div class="card filter-panel stack" style="gap: 0.75rem;">
+                    <div class="search-row">
+                        <div class="field grow">
+                            <label for="eq-search">"기물 검색 (이름 · 타입 · 메모)"</label>
+                            <input
+                                id="eq-search"
+                                type="search"
+                                placeholder="예: V60, 콘, 플랫바텀, C40..."
+                                prop:value=move || search_q.get()
+                                on:input=move |ev| search_q.set(event_target_value(&ev))
+                            />
+                        </div>
+                        <Show when=move || has_eq_filters.get()>
                             <button
                                 type="button"
-                                class=move || if filter_kind.get() == Some(k) { "chip-btn active" } else { "chip-btn" }
-                                on:click=move |_| filter_kind.set(Some(k))
+                                class="btn btn-sm"
+                                on:click=move |_| {
+                                    filter_kind.set(None);
+                                    search_q.set(String::new());
+                                    filter_dripper_shape.set(String::new());
+                                    filter_filter_shape.set(String::new());
+                                }
                             >
-                                {k.label_ko()}
+                                "필터 초기화"
                             </button>
-                        }
-                    })
-                    .collect_view()}
-            </div>
+                        </Show>
+                    </div>
+                    <div class="form-grid-2">
+                        <div class="field">
+                            <label for="eq-filter-dripper-shape">"드리퍼 타입 필터"</label>
+                            <select
+                                id="eq-filter-dripper-shape"
+                                prop:value=move || filter_dripper_shape.get()
+                                on:change=move |ev| {
+                                    let val = event_target_value(&ev);
+                                    filter_dripper_shape.set(val.clone());
+                                    if val.is_empty() {
+                                        if filter_kind.get_untracked() == Some(EquipmentKind::Dripper) {
+                                            filter_kind.set(None);
+                                        }
+                                    } else {
+                                        filter_kind.set(Some(EquipmentKind::Dripper));
+                                        filter_filter_shape.set(String::new());
+                                    }
+                                }
+                            >
+                                <option value="" prop:selected=move || filter_dripper_shape.get().is_empty()>"전체"</option>
+                                {DripperShape::all()
+                                    .into_iter()
+                                    .map(|s| view! {
+                                        <option value=s.as_str() prop:selected=move || filter_dripper_shape.get() == s.as_str()>
+                                            {s.label_ko()}
+                                        </option>
+                                    })
+                                    .collect_view()}
+                                <option value="none" prop:selected=move || filter_dripper_shape.get() == "none">"미지정"</option>
+                            </select>
+                        </div>
+                        <div class="field">
+                            <label for="eq-filter-filter-shape">"필터 타입 필터"</label>
+                            <select
+                                id="eq-filter-filter-shape"
+                                prop:value=move || filter_filter_shape.get()
+                                on:change=move |ev| {
+                                    let val = event_target_value(&ev);
+                                    filter_filter_shape.set(val.clone());
+                                    if val.is_empty() {
+                                        if filter_kind.get_untracked() == Some(EquipmentKind::Filter) {
+                                            filter_kind.set(None);
+                                        }
+                                    } else {
+                                        filter_kind.set(Some(EquipmentKind::Filter));
+                                        filter_dripper_shape.set(String::new());
+                                    }
+                                }
+                            >
+                                <option value="" prop:selected=move || filter_filter_shape.get().is_empty()>"전체"</option>
+                                {FilterShape::all()
+                                    .into_iter()
+                                    .map(|s| view! {
+                                        <option value=s.as_str() prop:selected=move || filter_filter_shape.get() == s.as_str()>
+                                            {s.label_ko()}
+                                        </option>
+                                    })
+                                    .collect_view()}
+                                <option value="none" prop:selected=move || filter_filter_shape.get() == "none">"미지정"</option>
+                            </select>
+                        </div>
+                    </div>
+                    <div class="row">
+                        <button
+                            type="button"
+                            class=move || if filter_kind.get().is_none() { "chip-btn active" } else { "chip-btn" }
+                            on:click=move |_| {
+                                filter_kind.set(None);
+                                filter_dripper_shape.set(String::new());
+                                filter_filter_shape.set(String::new());
+                            }
+                        >
+                            "전체"
+                        </button>
+                        {EquipmentKind::all()
+                            .into_iter()
+                            .map(|k| {
+                                view! {
+                                    <button
+                                        type="button"
+                                        class=move || if filter_kind.get() == Some(k) { "chip-btn active" } else { "chip-btn" }
+                                        on:click=move |_| {
+                                            filter_kind.set(Some(k));
+                                            if k != EquipmentKind::Dripper {
+                                                filter_dripper_shape.set(String::new());
+                                            }
+                                            if k != EquipmentKind::Filter {
+                                                filter_filter_shape.set(String::new());
+                                            }
+                                        }
+                                    >
+                                        {k.label_ko()}
+                                    </button>
+                                }
+                            })
+                            .collect_view()}
+                    </div>
+                </div>
+            </search>
 
             {move || {
                 let items = filtered.get();
                 if items.is_empty() {
                     view! {
                         <div class="empty-state">
-                            <p>"등록된 기물이 없습니다. 여기서 추가하거나 새 레시피 입력 시 자동으로 저장됩니다."</p>
+                            <p>{if equipment.get().is_empty() {
+                                "등록된 기물이 없습니다. 여기서 추가하거나 새 레시피 입력 시 자동으로 저장됩니다."
+                            } else {
+                                "검색/필터 조건에 일치하는 기물이 없습니다."
+                            }}</p>
                         </div>
                     }.into_any()
                 } else {
@@ -502,8 +712,21 @@ fn BeansPanel(
 ) -> impl IntoView {
     let bean_form_ref = NodeRef::<leptos::html::Form>::new();
     let list_filter = RwSignal::new(BeanListFilter::Active);
+
+    // Search & filter state
+    let search_field = RwSignal::new(BeanSearchField::All);
+    let search_q = RwSignal::new(String::new());
+    let filter_roast = RwSignal::new(String::new());
+    let filter_type = RwSignal::new(String::new());
+    let filter_roast_from = RwSignal::new(String::new());
+    let filter_roast_to = RwSignal::new(String::new());
+
+    // Form state
     let editing_id = RwSignal::new(Option::<Uuid>::None);
     let name = RwSignal::new(String::new());
+    let bean_type = RwSignal::new(BeanType::Single);
+    let blend_rows = RwSignal::new(Vec::<BlendRowDraft>::new());
+    let next_blend_key = RwSignal::new(1u64);
     let roastery = RwSignal::new(String::new());
     let roast_date = RwSignal::new(String::new());
     let recommended_degassing_date = RwSignal::new(String::new());
@@ -537,6 +760,9 @@ fn BeansPanel(
     let reset_form = move || {
         editing_id.set(None);
         name.set(String::new());
+        bean_type.set(BeanType::Single);
+        blend_rows.set(Vec::new());
+        next_blend_key.set(1);
         roastery.set(String::new());
         roast_date.set(String::new());
         recommended_degassing_date.set(String::new());
@@ -559,6 +785,26 @@ fn BeansPanel(
             form.reset();
         }
     };
+
+    let add_blend_row = move |_| {
+        let key = next_blend_key.get_untracked();
+        next_blend_key.set(key + 1);
+        blend_rows.update(|list| {
+            list.push(BlendRowDraft {
+                key,
+                origin_name: String::new(),
+                percentage: String::new(),
+            });
+        });
+    };
+
+    let blend_sum = Memo::new(move |_| {
+        blend_rows
+            .get()
+            .iter()
+            .map(|r| r.percentage.trim().parse::<f64>().unwrap_or(0.0))
+            .sum::<f64>()
+    });
 
     let open_detail = move |bean: Bean| {
         detail_bean.set(Some(bean));
@@ -635,9 +881,48 @@ fn BeansPanel(
         }
         let name_val = name.get_untracked();
         if name_val.trim().is_empty() {
-            on_notify.run(("원두 이름을 입력해 주세요.".to_string(), true));
+            on_notify.run(("제품 이름을 입력해 주세요.".to_string(), true));
             return;
         }
+
+        let b_type = bean_type.get_untracked();
+        let mut parsed_components = Vec::new();
+        if b_type == BeanType::Blend {
+            let rows = blend_rows.get_untracked();
+            if !rows.is_empty() {
+                let mut total = 0.0;
+                for (i, row) in rows.into_iter().enumerate() {
+                    if row.origin_name.trim().is_empty() {
+                        on_notify
+                            .run((format!("{}번 블렌드 원두명을 입력해 주세요.", i + 1), true));
+                        return;
+                    }
+                    let pct = match row.percentage.trim().parse::<f64>() {
+                        Ok(v) if v.is_finite() && v > 0.0 => v,
+                        _ => {
+                            on_notify.run((
+                                format!("{}번 블렌드 비율(%)은 0보다 큰 숫자여야 합니다.", i + 1),
+                                true,
+                            ));
+                            return;
+                        }
+                    };
+                    total += pct;
+                    parsed_components.push(BlendComponent {
+                        origin_name: row.origin_name.trim().to_string(),
+                        percentage: pct,
+                    });
+                }
+                if (total - 100.0).abs() > 0.01 {
+                    on_notify.run((
+                        format!("블렌드 비율의 총합은 100%여야 합니다. (현재 {total:.1}%)"),
+                        true,
+                    ));
+                    return;
+                }
+            }
+        }
+
         let req_roastery = non_empty(roastery.get_untracked());
         let req_roast_date = non_empty(roast_date.get_untracked());
         let req_degas_date = non_empty(recommended_degassing_date.get_untracked());
@@ -668,6 +953,8 @@ fn BeansPanel(
                 None => client
                     .create_bean(&CreateBeanRequest {
                         name: name_val,
+                        bean_type: b_type,
+                        blend_components: parsed_components,
                         roastery: req_roastery,
                         roast_date: req_roast_date,
                         roast_level: req_level,
@@ -693,6 +980,8 @@ fn BeansPanel(
                         id,
                         &UpdateBeanRequest {
                             name: name_val,
+                            bean_type: b_type,
+                            blend_components: parsed_components,
                             roastery: req_roastery,
                             roast_date: req_roast_date,
                             roast_level: req_level,
@@ -788,8 +1077,24 @@ fn BeansPanel(
         let _ = ev;
     };
 
+    let has_bean_filters = Memo::new(move |_| {
+        !search_q.get().trim().is_empty()
+            || !filter_roast.get().is_empty()
+            || !filter_type.get().is_empty()
+            || !filter_roast_from.get().is_empty()
+            || !filter_roast_to.get().is_empty()
+            || search_field.get() != BeanSearchField::All
+    });
+
     let filtered_beans = Memo::new(move |_| {
         let f = list_filter.get();
+        let field = search_field.get();
+        let q = search_q.get().trim().to_lowercase();
+        let roast_opt = filter_roast.get().trim().parse::<RoastLevel>().ok();
+        let type_opt = filter_type.get().trim().parse::<BeanType>().ok();
+        let r_from = filter_roast_from.get();
+        let r_to = filter_roast_to.get();
+
         beans
             .get()
             .into_iter()
@@ -797,6 +1102,69 @@ fn BeansPanel(
                 BeanListFilter::Active => !b.is_archived,
                 BeanListFilter::Archived => b.is_archived,
                 BeanListFilter::All => true,
+            })
+            .filter(|b| {
+                if let Some(rl) = roast_opt
+                    && b.roast_level != Some(rl)
+                {
+                    return false;
+                }
+                if let Some(bt) = type_opt
+                    && b.bean_type != bt
+                {
+                    return false;
+                }
+                if !r_from.is_empty() {
+                    match b.roast_date.as_deref() {
+                        Some(d) if d >= r_from.as_str() => {}
+                        _ => return false,
+                    }
+                }
+                if !r_to.is_empty() {
+                    match b.roast_date.as_deref() {
+                        Some(d) if d <= r_to.as_str() => {}
+                        _ => return false,
+                    }
+                }
+                if !q.is_empty() {
+                    let matched = match field {
+                        BeanSearchField::Name => b.name.to_lowercase().contains(&q),
+                        BeanSearchField::Roastery => b
+                            .roastery
+                            .as_deref()
+                            .unwrap_or("")
+                            .to_lowercase()
+                            .contains(&q),
+                        BeanSearchField::Flavor => b
+                            .flavor_notes
+                            .as_deref()
+                            .unwrap_or("")
+                            .to_lowercase()
+                            .contains(&q),
+                        BeanSearchField::All => {
+                            let blend_names = b
+                                .blend_components
+                                .iter()
+                                .map(|c| c.origin_name.as_str())
+                                .collect::<Vec<_>>()
+                                .join(" ");
+                            let hay = [
+                                b.name.as_str(),
+                                b.roastery.as_deref().unwrap_or(""),
+                                b.flavor_notes.as_deref().unwrap_or(""),
+                                b.memo.as_deref().unwrap_or(""),
+                                blend_names.as_str(),
+                            ]
+                            .join(" ")
+                            .to_lowercase();
+                            hay.contains(&q)
+                        }
+                    };
+                    if !matched {
+                        return false;
+                    }
+                }
+                true
             })
             .collect::<Vec<_>>()
     });
@@ -824,15 +1192,44 @@ fn BeansPanel(
 
                 <div class="form-grid-2">
                     <div class="field">
-                        <label for="bean-name">"원두 이름 *"</label>
+                        <label for="bean-name">"제품 이름 *"</label>
                         <input
                             id="bean-name"
                             type="text"
                             required
-                            placeholder="예: 에티오피아 예가체프 워카"
+                            placeholder="예: 에티오피아 예가체프 워카 / 하우스 블렌드"
                             prop:value=move || name.get()
                             on:input=move |ev| name.set(event_target_value(&ev))
                         />
+                    </div>
+                    <div class="field">
+                        <label for="bean-type">"원두 구분"</label>
+                        <select
+                            id="bean-type"
+                            prop:value=move || bean_type.get().as_str()
+                            on:change=move |ev| {
+                                if let Ok(bt) = event_target_value(&ev).parse::<BeanType>() {
+                                    bean_type.set(bt);
+                                    if bt == BeanType::Blend && blend_rows.get_untracked().is_empty() {
+                                        let k1 = next_blend_key.get_untracked();
+                                        next_blend_key.set(k1 + 2);
+                                        blend_rows.set(vec![
+                                            BlendRowDraft { key: k1, origin_name: String::new(), percentage: "50".to_string() },
+                                            BlendRowDraft { key: k1 + 1, origin_name: String::new(), percentage: "50".to_string() },
+                                        ]);
+                                    }
+                                }
+                            }
+                        >
+                            {BeanType::all()
+                                .into_iter()
+                                .map(|bt| view! {
+                                    <option value=bt.as_str() prop:selected=move || bean_type.get() == bt>
+                                        {bt.label_ko()}
+                                    </option>
+                                })
+                                .collect_view()}
+                        </select>
                     </div>
                     <div class="field">
                         <label for="bean-roastery">"로스팅 업체"</label>
@@ -845,27 +1242,10 @@ fn BeansPanel(
                         />
                     </div>
                     <div class="field">
-                        <label for="bean-roast-date">"로스팅 날짜"</label>
-                        <input
-                            id="bean-roast-date"
-                            type="date"
-                            prop:value=move || roast_date.get()
-                            on:input=move |ev| roast_date.set(event_target_value(&ev))
-                        />
-                    </div>
-                    <div class="field">
-                        <label for="bean-degassing-date">"권장 디게싱 날짜 (선택)"</label>
-                        <input
-                            id="bean-degassing-date"
-                            type="date"
-                            prop:value=move || recommended_degassing_date.get()
-                            on:input=move |ev| recommended_degassing_date.set(event_target_value(&ev))
-                        />
-                    </div>
-                    <div class="field">
                         <label for="bean-roast-level">"배전도"</label>
                         <select
                             id="bean-roast-level"
+                            prop:value=move || roast_level.get()
                             on:change=move |ev| roast_level.set(event_target_value(&ev))
                         >
                             <option value="" prop:selected=move || roast_level.get().is_empty()>"선택 안 함"</option>
@@ -885,6 +1265,24 @@ fn BeansPanel(
                         </select>
                     </div>
                     <div class="field">
+                        <label for="bean-roast-date">"로스팅 날짜"</label>
+                        <input
+                            id="bean-roast-date"
+                            type="date"
+                            prop:value=move || roast_date.get()
+                            on:input=move |ev| roast_date.set(event_target_value(&ev))
+                        />
+                    </div>
+                    <div class="field">
+                        <label for="bean-degassing-date">"권장 디게싱 날짜 (선택)"</label>
+                        <input
+                            id="bean-degassing-date"
+                            type="date"
+                            prop:value=move || recommended_degassing_date.get()
+                            on:input=move |ev| recommended_degassing_date.set(event_target_value(&ev))
+                        />
+                    </div>
+                    <div class="field field-full">
                         <label for="bean-flavor">"향미 (Flavor Notes)"</label>
                         <input
                             id="bean-flavor"
@@ -895,6 +1293,83 @@ fn BeansPanel(
                         />
                     </div>
                 </div>
+
+                <Show when=move || bean_type.get() == BeanType::Blend>
+                    <div class="sub-panel stack" style="gap: 0.7rem;">
+                        <div class="row-between">
+                            <strong>"블렌드 구성 원두 비율 (총합 100%)"</strong>
+                            <div class="row">
+                                <span class=move || {
+                                    let s = blend_sum.get();
+                                    if (s - 100.0).abs() <= 0.01 { "metric-chip positive" } else { "metric-chip warn" }
+                                }>
+                                    {move || format!("합계 {:.1}%", blend_sum.get())}
+                                </span>
+                                <button type="button" class="btn btn-sm" on:click=add_blend_row>
+                                    "+ 원두 추가"
+                                </button>
+                            </div>
+                        </div>
+                        <For
+                            each={move || blend_rows.get()}
+                            key={|row| row.key}
+                            children={move |row| {
+                                let row_key = row.key;
+                                view! {
+                                    <div class="blend-row">
+                                        <input
+                                            type="text"
+                                            placeholder="원두명 (예: 에티오피아 예가체프)"
+                                            aria-label="블렌드 원두명"
+                                            prop:value=move || {
+                                                blend_rows.get().iter().find(|r| r.key == row_key).map(|r| r.origin_name.clone()).unwrap_or_default()
+                                            }
+                                            on:input=move |ev| {
+                                                let val = event_target_value(&ev);
+                                                blend_rows.update(|list| {
+                                                    if let Some(item) = list.iter_mut().find(|r| r.key == row_key) {
+                                                        item.origin_name = val;
+                                                    }
+                                                });
+                                            }
+                                        />
+                                        <div class="blend-pct-wrap">
+                                            <input
+                                                type="number"
+                                                step="0.5"
+                                                min="0.5"
+                                                max="100"
+                                                placeholder="%"
+                                                aria-label="블렌드 비율 퍼센트"
+                                                prop:value=move || {
+                                                    blend_rows.get().iter().find(|r| r.key == row_key).map(|r| r.percentage.clone()).unwrap_or_default()
+                                                }
+                                                on:input=move |ev| {
+                                                    let val = event_target_value(&ev);
+                                                    blend_rows.update(|list| {
+                                                        if let Some(item) = list.iter_mut().find(|r| r.key == row_key) {
+                                                            item.percentage = val;
+                                                        }
+                                                    });
+                                                }
+                                            />
+                                            <span class="blend-pct-unit">"%"</span>
+                                        </div>
+                                        <button
+                                            type="button"
+                                            class="btn btn-sm btn-danger"
+                                            on:click=move |_| {
+                                                blend_rows.update(|list| list.retain(|r| r.key != row_key));
+                                            }
+                                        >
+                                            "삭제"
+                                        </button>
+                                    </div>
+                                }
+                            }}
+                        />
+                    </div>
+                </Show>
 
                 <details class="detail-disclosure">
                     <summary>"상세 정보 추가 (메모 · 로스터 지표 · 산지 · 링크 · 이미지 — 선택)"</summary>
@@ -1075,13 +1550,124 @@ fn BeansPanel(
                             prop:checked=move || is_archived.get()
                             on:change=move |ev| is_archived.set(event_target_checked(&ev))
                         />
-                        <span>"다 마심 (아카이빙 · 커핑 노트 원두 선택 목록에서 숨김)"</span>
+                        <span>"원두 소진 (아카이빙 · 커피 노트 원두 선택 목록에서 숨김)"</span>
                     </label>
                     <button type="submit" class="btn btn-primary" disabled=move || saving.get()>
                         {move || if saving.get() { "저장 중..." } else if editing_id.get().is_some() { "원두 수정 저장" } else { "+ 원두 추가" }}
                     </button>
                 </div>
             </form>
+
+            // Clean 2-tier Bean Search & Filter panel
+            <search>
+                <div class="card filter-panel stack" style="gap: 0.85rem;">
+                    <div class="search-row">
+                        <div class="field search-field-select">
+                            <label for="bean-search-field">"검색 항목"</label>
+                            <select
+                                id="bean-search-field"
+                                prop:value=move || match search_field.get() {
+                                    BeanSearchField::All => "all",
+                                    BeanSearchField::Name => "name",
+                                    BeanSearchField::Roastery => "roastery",
+                                    BeanSearchField::Flavor => "flavor",
+                                }
+                                on:change=move |ev| search_field.set(BeanSearchField::from_str_opt(&event_target_value(&ev)))
+                            >
+                                <option value="all" prop:selected=move || search_field.get() == BeanSearchField::All>"통합 검색"</option>
+                                <option value="name" prop:selected=move || search_field.get() == BeanSearchField::Name>"제품 이름"</option>
+                                <option value="roastery" prop:selected=move || search_field.get() == BeanSearchField::Roastery>"로스팅 업체"</option>
+                                <option value="flavor" prop:selected=move || search_field.get() == BeanSearchField::Flavor>"향미"</option>
+                            </select>
+                        </div>
+                        <div class="field grow">
+                            <label for="bean-search-q">"검색어"</label>
+                            <input
+                                id="bean-search-q"
+                                type="search"
+                                placeholder="제품 이름, 로스팅 업체, 향미로 검색..."
+                                prop:value=move || search_q.get()
+                                on:input=move |ev| search_q.set(event_target_value(&ev))
+                            />
+                        </div>
+                        <Show when=move || has_bean_filters.get()>
+                            <button
+                                type="button"
+                                class="btn btn-sm"
+                                on:click=move |_| {
+                                    search_field.set(BeanSearchField::All);
+                                    search_q.set(String::new());
+                                    filter_roast.set(String::new());
+                                    filter_type.set(String::new());
+                                    filter_roast_from.set(String::new());
+                                    filter_roast_to.set(String::new());
+                                }
+                            >
+                                "필터 초기화"
+                            </button>
+                        </Show>
+                    </div>
+
+                    <div class="form-grid-3">
+                        <div class="field">
+                            <label for="bean-filter-roast">"배전도"</label>
+                            <select
+                                id="bean-filter-roast"
+                                prop:value=move || filter_roast.get()
+                                on:change=move |ev| filter_roast.set(event_target_value(&ev))
+                            >
+                                <option value="" prop:selected=move || filter_roast.get().is_empty()>"전체 배전도"</option>
+                                {RoastLevel::all()
+                                    .into_iter()
+                                    .map(|rl| view! {
+                                        <option value=rl.as_str() prop:selected=move || filter_roast.get() == rl.as_str()>
+                                            {rl.label_ko()}
+                                        </option>
+                                    })
+                                    .collect_view()}
+                            </select>
+                        </div>
+                        <div class="field">
+                            <label for="bean-filter-type">"원두 구분"</label>
+                            <select
+                                id="bean-filter-type"
+                                prop:value=move || filter_type.get()
+                                on:change=move |ev| filter_type.set(event_target_value(&ev))
+                            >
+                                <option value="" prop:selected=move || filter_type.get().is_empty()>"전체"</option>
+                                {BeanType::all()
+                                    .into_iter()
+                                    .map(|bt| view! {
+                                        <option value=bt.as_str() prop:selected=move || filter_type.get() == bt.as_str()>
+                                            {bt.label_ko()}
+                                        </option>
+                                    })
+                                    .collect_view()}
+                            </select>
+                        </div>
+                        <div class="field">
+                            <label for="bean-filter-roast-from">"로스팅 날짜 (기간)"</label>
+                            <div class="date-range-pair">
+                                <input
+                                    id="bean-filter-roast-from"
+                                    type="date"
+                                    aria-label="로스팅 시작일"
+                                    prop:value=move || filter_roast_from.get()
+                                    on:input=move |ev| filter_roast_from.set(event_target_value(&ev))
+                                />
+                                <span class="time-sep" aria-hidden="true">"~"</span>
+                                <input
+                                    id="bean-filter-roast-to"
+                                    type="date"
+                                    aria-label="로스팅 종료일"
+                                    prop:value=move || filter_roast_to.get()
+                                    on:input=move |ev| filter_roast_to.set(event_target_value(&ev))
+                                />
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </search>
 
             <div class="row">
                 <button
@@ -1096,7 +1682,7 @@ fn BeansPanel(
                     class=move || if list_filter.get() == BeanListFilter::Archived { "chip-btn active" } else { "chip-btn" }
                     on:click=move |_| list_filter.set(BeanListFilter::Archived)
                 >
-                    {move || format!("아카이브 ({})", counts.get().1)}
+                    {move || format!("원두 소진 ({})", counts.get().1)}
                 </button>
                 <button
                     type="button"
@@ -1113,10 +1699,14 @@ fn BeansPanel(
                 if items.is_empty() {
                     view! {
                         <div class="empty-state">
-                            <p>{match list_filter.get() {
-                                BeanListFilter::Active => "보유 중인 원두가 없습니다. 새 원두를 추가하면 커핑 노트에서 선택할 수 있습니다.",
-                                BeanListFilter::Archived => "아카이빙된(다 마신) 원두가 없습니다.",
-                                BeanListFilter::All => "등록된 원두가 없습니다.",
+                            <p>{if has_bean_filters.get() {
+                                "검색/필터 조건에 일치하는 원두가 없습니다."
+                            } else {
+                                match list_filter.get() {
+                                    BeanListFilter::Active => "보유 중인 원두가 없습니다. 새 원두를 추가하면 커피 노트에서 선택할 수 있습니다.",
+                                    BeanListFilter::Archived => "소진된 원두가 없습니다.",
+                                    BeanListFilter::All => "등록된 원두가 없습니다.",
+                                }
                             }}</p>
                         </div>
                     }.into_any()
@@ -1138,9 +1728,14 @@ fn BeansPanel(
                                         <article class=if bean.is_archived { "card stack bean-card-archived" } else { "card stack" } style="gap: 0.65rem;">
                                             <div class="row-between">
                                                 <h3 class="card-title">{bean.name}</h3>
-                                                {bean.is_archived.then(|| view! {
-                                                    <span class="metric-chip warn">"아카이브"</span>
-                                                })}
+                                                <div class="row" style="gap: 0.35rem;">
+                                                    {(bean.bean_type == BeanType::Blend).then(|| view! {
+                                                        <span class="metric-chip positive">"블렌드"</span>
+                                                    })}
+                                                    {bean.is_archived.then(|| view! {
+                                                        <span class="metric-chip warn">"원두 소진"</span>
+                                                    })}
+                                                </div>
                                             </div>
                                             <div class="metric-strip">
                                                 {bean.roastery.map(|r| view! { <span class="metric-chip">{r}</span> })}
@@ -1170,7 +1765,7 @@ fn BeansPanel(
                                                             match client.update_bean(id, &req).await {
                                                                 Ok(_) => {
                                                                     let msg = if checked {
-                                                                        "원두를 아카이브(다 마심)로 이동했습니다."
+                                                                        "원두 소진 처리(아카이빙)했습니다."
                                                                     } else {
                                                                         "원두를 보유 중으로 복원했습니다."
                                                                     };
@@ -1182,7 +1777,7 @@ fn BeansPanel(
                                                         });
                                                     }
                                                 />
-                                                <span>"다 마심 (아카이빙)"</span>
+                                                <span>"원두 소진 (아카이빙)"</span>
                                             </label>
 
                                             <div class="row">
@@ -1199,6 +1794,19 @@ fn BeansPanel(
                                                     on:click=move |_| {
                                                         editing_id.set(Some(edit_bean.id));
                                                         name.set(edit_bean.name.clone());
+                                                        bean_type.set(edit_bean.bean_type);
+                                                        let rows: Vec<BlendRowDraft> = edit_bean
+                                                            .blend_components
+                                                            .iter()
+                                                            .enumerate()
+                                                            .map(|(i, c)| BlendRowDraft {
+                                                                key: i as u64 + 1,
+                                                                origin_name: c.origin_name.clone(),
+                                                                percentage: format_half_score(c.percentage),
+                                                            })
+                                                            .collect();
+                                                        next_blend_key.set(rows.len() as u64 + 1);
+                                                        blend_rows.set(rows);
                                                         roastery.set(edit_bean.roastery.clone().unwrap_or_default());
                                                         roast_date.set(edit_bean.roast_date.clone().unwrap_or_default());
                                                         recommended_degassing_date.set(edit_bean.recommended_degassing_date.clone().unwrap_or_default());
@@ -1252,6 +1860,7 @@ fn BeansPanel(
                     let today = today_local_date();
                     let elapsed = bean.days_since_roast(today).map(format_roast_elapsed);
                     let degas = bean.days_until_degassing(today).map(format_degassing_status);
+                    let has_blend = bean.bean_type == BeanType::Blend && !bean.blend_components.is_empty();
                     let has_origin = bean.region.is_some()
                         || bean.farm.is_some()
                         || bean.washing_station.is_some()
@@ -1300,6 +1909,7 @@ fn BeansPanel(
                         })}
 
                         <div class="metric-strip">
+                            <span class="metric-chip positive">{bean.bean_type.label_ko()}</span>
                             {bean.roastery.map(|r| view! { <span class="metric-chip">{r}</span> })}
                             {bean.roast_date.map(|d| view! { <span class="metric-chip">{format!("로스팅 {d}")}</span> })}
                             {elapsed.map(|el| view! { <span class="metric-chip positive">{el}</span> })}
@@ -1314,6 +1924,29 @@ fn BeansPanel(
                         })}
                         {bean.memo.map(|m| view! {
                             <p style="margin: 0;"><strong>"메모: "</strong>{m}</p>
+                        })}
+
+                        {has_blend.then(|| view! {
+                            <div class="sub-panel stack" style="gap: 0.45rem;">
+                                <strong>"블렌드 배합 비율"</strong>
+                                <div class="blend-detail-list">
+                                    {bean.blend_components.into_iter().map(|c| {
+                                        let pct_str = format!("{}%", format_half_score(c.percentage));
+                                        let bar_width = format!("width: {:.1}%;", c.percentage.clamp(0.0, 100.0));
+                                        view! {
+                                            <div class="blend-detail-row">
+                                                <div class="row-between">
+                                                    <span>{c.origin_name}</span>
+                                                    <span class="blend-detail-pct">{pct_str}</span>
+                                                </div>
+                                                <div class="blend-bar-track">
+                                                    <div class="blend-bar-fill" style=bar_width></div>
+                                                </div>
+                                            </div>
+                                        }
+                                    }).collect_view()}
+                                </div>
+                            </div>
                         })}
 
                         {has_sensory.then(|| view! {
@@ -1344,7 +1977,7 @@ fn BeansPanel(
                         })}
 
                         {(!has_any_detail).then(|| view! {
-                            <p class="hint" style="margin: 0;">"추가 상세 정보가 없습니다. '수정' 버튼을 눌러 이미지, 산지, 로스터 지표를 등록할 수 있습니다."</p>
+                            <p class="hint" style="margin: 0;">"추가 상세 정보가 없습니다. '수정' 버튼을 눌러 메모, 이미지, 산지, 로스터 지표를 등록할 수 있습니다."</p>
                         })}
                     }
                 })}
@@ -1494,14 +2127,6 @@ fn RatingBar(label: &'static str, value: f64) -> impl IntoView {
             </div>
             <span class="rating-bar-num">{format!("{formatted} / 5")}</span>
         </div>
-    }
-}
-
-fn format_half_score(value: f64) -> String {
-    if (value - value.round()).abs() < 1e-6 {
-        format!("{:.0}", value.round())
-    } else {
-        format!("{value:.1}")
     }
 }
 

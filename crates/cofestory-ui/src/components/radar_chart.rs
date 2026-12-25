@@ -3,12 +3,12 @@ use std::f64::consts::PI;
 use cofestory_core::CuppingScores;
 use leptos::prelude::*;
 
-/// Pure 3-axis SVG taste triangle chart visualizing 산미, 단맛, 쓴맛 (`1.0..=5.0`).
+/// Pure 4-axis SVG radar chart visualizing 향, 산미, 단맛, 쓴맛 (`1.0..=5.0`).
 #[component]
 pub fn RadarChart(scores: CuppingScores) -> impl IntoView {
-    let cx = 110.0_f64;
+    let cx = 130.0_f64;
     let cy = 112.0_f64;
-    let radius = 68.0_f64;
+    let radius = 64.0_f64;
     let axes = scores.as_taste_axes();
     let count = axes.len();
 
@@ -43,8 +43,8 @@ pub fn RadarChart(scores: CuppingScores) -> impl IntoView {
         .join(" ");
 
     let aria_summary = format!(
-        "종합 {:.1}점, 산미 {:.1}, 단맛 {:.1}, 쓴맛 {:.1}",
-        scores.overall_score, scores.acidity, scores.sweetness, scores.bitterness
+        "종합 {:.1}점, 향 {:.1}, 산미 {:.1}, 단맛 {:.1}, 쓴맛 {:.1}",
+        scores.overall_score, scores.aroma, scores.acidity, scores.sweetness, scores.bitterness
     );
 
     view! {
@@ -55,9 +55,9 @@ pub fn RadarChart(scores: CuppingScores) -> impl IntoView {
             </div>
             <svg
                 class="radar-svg"
-                viewBox="0 0 220 195"
+                viewBox="0 0 260 225"
                 role="img"
-                aria-label=format!("맛 평가 차트: {aria_summary}")
+                aria-label=format!("커피 평가 차트: {aria_summary}")
             >
                 {(1..=5)
                     .map(|lvl| {
@@ -71,8 +71,8 @@ pub fn RadarChart(scores: CuppingScores) -> impl IntoView {
                         let angle = -PI / 2.0 + (2.0 * PI * i as f64 / count as f64);
                         let x2 = cx + radius * angle.cos();
                         let y2 = cy + radius * angle.sin();
-                        let lx = cx + (radius + 22.0) * angle.cos();
-                        let ly = cy + (radius + 18.0) * angle.sin();
+                        let lx = cx + (radius + 32.0) * angle.cos();
+                        let ly = cy + (radius + 20.0) * angle.sin();
                         let (label, val) = axes[i];
                         view! {
                             <line

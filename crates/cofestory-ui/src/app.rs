@@ -36,7 +36,7 @@ impl Tab {
         match self {
             Self::Recipes => "레시피",
             Self::Timer => "타이머",
-            Self::Notes => "커핑 노트",
+            Self::Notes => "커피 노트",
             Self::Inventory => "기물/원두",
             Self::FlavorWheel => "플레이버 휠",
             Self::Settings => "설정",

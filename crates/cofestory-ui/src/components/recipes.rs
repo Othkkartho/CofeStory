@@ -651,7 +651,7 @@ pub fn RecipesView(
                             <strong>"분쇄도 및 물 온도 범위 (선택)"</strong>
                             <span class="hint-accent">"분쇄도는 사용 그라인더와 상관없이 EK43 또는 코만단테 C40 기준으로 작성해 주세요."</span>
                         </div>
-                        <div class="form-grid-3">
+                        <div class="form-grid-2">
                             <div class="field">
                                 <label for="grind-min">"분쇄도 최소 (EK43 / C40)"</label>
                                 <input
@@ -670,19 +670,6 @@ pub fn RecipesView(
                                     placeholder="예: C40 26 / EK43 8.5"
                                     prop:value=move || grind_max_setting.get()
                                     on:input=move |ev| grind_max_setting.set(event_target_value(&ev))
-                                />
-                            </div>
-                            <div class="field">
-                                <label for="temp-min">"물 온도 최소 (°C)"</label>
-                                <input
-                                    id="temp-min"
-                                    type="number"
-                                    step="0.5"
-                                    min="0"
-                                    max="100"
-                                    placeholder="예: 90"
-                                    prop:value=move || temp_min_c.get()
-                                    on:input=move |ev| temp_min_c.set(event_target_value(&ev))
                                 />
                             </div>
                             <div class="field">
@@ -707,6 +694,19 @@ pub fn RecipesView(
                                     placeholder="예: 750"
                                     prop:value=move || grind_max_micron.get()
                                     on:input=move |ev| grind_max_micron.set(event_target_value(&ev))
+                                />
+                            </div>
+                            <div class="field">
+                                <label for="temp-min">"물 온도 최소 (°C)"</label>
+                                <input
+                                    id="temp-min"
+                                    type="number"
+                                    step="0.5"
+                                    min="0"
+                                    max="100"
+                                    placeholder="예: 90"
+                                    prop:value=move || temp_min_c.get()
+                                    on:input=move |ev| temp_min_c.set(event_target_value(&ev))
                                 />
                             </div>
                             <div class="field">
@@ -743,7 +743,9 @@ pub fn RecipesView(
                                 view! {
                                     <div class="pour-card stack">
                                         <div class="pour-row">
-                                            <span class="metric-chip">{format!("{}차", idx + 1)}</span>
+                                            <div class="pour-step-col">
+                                                <span class="metric-chip pour-step-badge">{format!("{}차", idx + 1)}</span>
+                                            </div>
                                             <div class="field">
                                                 <label for=format!("pour-w-{row_key}")>"물량 (g)"</label>
                                                 <input

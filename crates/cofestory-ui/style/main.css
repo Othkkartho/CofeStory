@@ -1343,6 +1343,125 @@ fieldset.roast-fieldset legend {
   opacity: 0.88;
 }
 
+.filter-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  margin-block-end: 1.25rem;
+  padding: 1rem;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+}
+
+.search-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  align-items: flex-end;
+}
+
+.search-field-select {
+  flex: 0 0 180px;
+}
+
+.date-range-pair {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.date-range-pair input[type="date"] {
+  min-width: 0;
+}
+
+.combobox-option-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pour-step-col {
+  height: 48px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.pour-step-badge {
+  width: fit-content;
+  padding: 0.3rem 0.65rem;
+  justify-content: center;
+  white-space: nowrap;
+}
+
+.blend-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 128px auto;
+  gap: 0.6rem;
+  align-items: center;
+}
+
+.blend-pct-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.blend-pct-wrap input {
+  padding-inline-end: 2rem;
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+}
+
+.blend-pct-unit {
+  position: absolute;
+  inset-inline-end: 0.75rem;
+  font-weight: 700;
+  color: var(--text-muted);
+  pointer-events: none;
+}
+
+.blend-detail-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  padding: 0.85rem 1rem;
+  border-radius: var(--radius-md);
+  background: var(--bg-surface-alt);
+}
+
+.blend-detail-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 64px;
+  gap: 0.25rem 0.75rem;
+  align-items: center;
+  font-size: 0.9rem;
+}
+
+.blend-detail-pct {
+  text-align: end;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--brand);
+}
+
+.blend-bar-track {
+  grid-column: 1 / -1;
+  height: 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--border-strong) 30%, transparent);
+  overflow: hidden;
+}
+
+.blend-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--brand);
+}
+
 /* Interactive SCA Flavor Wheel */
 .wheel-layout {
   display: grid;
@@ -1383,11 +1502,36 @@ fieldset.roast-fieldset legend {
   opacity: 0.88;
 }
 
+.wheel-layout-sca {
+  grid-template-columns: minmax(360px, 1.5fr) minmax(240px, 0.85fr);
+}
+
+.wheel-svg-sca {
+  max-width: 720px;
+  width: 100%;
+  height: auto;
+  overflow: visible;
+}
+
 .wheel-text {
-  fill: #fff;
   font-size: 10px;
   font-weight: 700;
   pointer-events: none;
+}
+
+.wheel-text:not([fill]) {
+  fill: #fff;
+}
+
+.wheel-outer-label {
+  fill: var(--text-primary);
+  font-size: 9px;
+  font-weight: 600;
+  pointer-events: none;
+}
+
+.wheel-outer-label-lg {
+  font-size: 11px;
 }
 
 .wheel-text-sm {
@@ -1413,7 +1557,7 @@ fieldset.roast-fieldset legend {
   display: flex;
   flex-direction: column;
   gap: 0.45rem;
-  max-height: 440px;
+  max-height: 540px;
   overflow-y: auto;
 }
 
@@ -1432,6 +1576,11 @@ fieldset.roast-fieldset legend {
   font-weight: 600;
   cursor: pointer;
   text-align: start;
+}
+
+.flavor-cat-btn .hint {
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .flavor-cat-btn.active {
@@ -1535,7 +1684,7 @@ dialog.confirm-dialog.wheel-dialog {
 
 .radar-svg {
   width: 100%;
-  max-width: 240px;
+  max-width: 260px;
   height: auto;
   overflow: visible;
 }
@@ -1644,8 +1793,25 @@ dialog.confirm-dialog p {
     grid-template-columns: 56px minmax(0, 1fr) minmax(0, 1fr);
   }
 
-  .wheel-layout {
+  .wheel-layout,
+  .wheel-layout-sca {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .search-field-select {
+    flex: 1 1 100%;
+  }
+
+  .blend-row {
+    grid-template-columns: minmax(0, 1fr) 104px auto;
+  }
+
+  .date-range-pair {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .date-range-pair > .time-sep {
+    display: none;
   }
 
   .form-grid-2,

@@ -393,14 +393,22 @@ fn build_notes_query_path(filter: &NoteFilter) -> String {
     if let Some(roast) = filter.roast_level {
         params.push(format!("roast_level={}", roast.as_str()));
     }
-    if let Some(q) = filter.q.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        params.push(format!("q={}", encode_query_component(q)));
+    for (k, val) in [
+        ("q", &filter.q),
+        ("bean_q", &filter.bean_q),
+        ("roastery_q", &filter.roastery_q),
+        ("tasting_q", &filter.tasting_q),
+        ("consumed_from", &filter.consumed_from),
+        ("consumed_to", &filter.consumed_to),
+        ("created_from", &filter.created_from),
+        ("created_to", &filter.created_to),
+    ] {
+        if let Some(v) = val.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            params.push(format!("{k}={}", encode_query_component(v)));
+        }
     }
-    if params.is_empty() {
-        "/api/notes".to_string()
-    } else {
-        format!("/api/notes?{}", params.join("&"))
-    }
+    params.push(format!("sort_by={}", filter.sort_by.as_str()));
+    format!("/api/notes?{}", params.join("&"))
 }
 
 fn encode_query_component(input: &str) -> String {
