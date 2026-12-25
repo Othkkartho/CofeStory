@@ -225,4 +225,17 @@ mod tests {
         );
         assert_eq!(device_a.list_recipes().await.unwrap().len(), 1);
     }
+
+    #[tokio::test]
+    async fn sqlite_connect_path_handles_spaces_in_directory() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let db_path = temp_dir.path().join("Cofe Story Data").join("cofestory.db");
+        let repo = SqliteRepository::connect_path(&db_path).await.unwrap();
+        let recipe = repo
+            .create_recipe(sample_recipe_req("Space Path Recipe"))
+            .await
+            .unwrap();
+        assert_eq!(repo.list_recipes().await.unwrap(), vec![recipe]);
+        assert!(db_path.exists());
+    }
 }

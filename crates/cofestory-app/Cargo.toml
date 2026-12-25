@@ -14,6 +14,9 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 name = "cofestory-app"
 path = "src/main.rs"
 
+[features]
+custom-protocol = ["tauri/custom-protocol"]
+
 [dependencies]
 cofestory-core.workspace = true
 cofestory-storage.workspace = true

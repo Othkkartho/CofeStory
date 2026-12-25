@@ -8,6 +8,10 @@ use uuid::Uuid;
 pub const REMOTE_URL_STORAGE_KEY: &str = "cofestory-remote-url";
 pub const THEME_STORAGE_KEY: &str = "color-scheme";
 
+#[cfg(feature = "tauri")]
+#[derive(Serialize)]
+struct EmptyArgs {}
+
 /// Runtime transport selected by compile-time feature flag and optional remote NAS override.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ApiMode {
@@ -75,7 +79,7 @@ impl ApiClient {
             ApiMode::WebRelative => http_get("/api/health").await,
             ApiMode::RemoteHttp(base) => http_get(&join_url(base, "/api/health")).await,
             #[cfg(feature = "tauri")]
-            ApiMode::TauriLocal => tauri_invoke("health_check", &()).await,
+            ApiMode::TauriLocal => tauri_invoke("health_check", &EmptyArgs {}).await,
         }
     }
 
@@ -85,7 +89,7 @@ impl ApiClient {
             ApiMode::WebRelative => http_get("/api/recipes").await,
             ApiMode::RemoteHttp(base) => http_get(&join_url(base, "/api/recipes")).await,
             #[cfg(feature = "tauri")]
-            ApiMode::TauriLocal => tauri_invoke("list_recipes", &()).await,
+            ApiMode::TauriLocal => tauri_invoke("list_recipes", &EmptyArgs {}).await,
         }
     }
 

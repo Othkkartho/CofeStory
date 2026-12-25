@@ -38,6 +38,28 @@ impl SqliteRepository {
         Self::init_pool(pool).await
     }
 
+    /// Connects to a SQLite database file using a native filesystem path
+    /// (safe for Windows drive letters, backslashes, spaces, and Unicode paths).
+    pub async fn connect_path(path: &Path) -> Result<Self, StorageError> {
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)?;
+        }
+
+        let options = SqliteConnectOptions::new()
+            .filename(path)
+            .create_if_missing(true)
+            .foreign_keys(true);
+
+        let pool = SqlitePoolOptions::new()
+            .max_connections(5)
+            .connect_with(options)
+            .await?;
+
+        Self::init_pool(pool).await
+    }
+
     /// Creates an isolated in-memory SQLite repository for tests.
     pub async fn connect_in_memory() -> Result<Self, StorageError> {
         let options = SqliteConnectOptions::from_str("sqlite::memory:")?.foreign_keys(true);

@@ -22,9 +22,8 @@ pub fn run() {
             let data_dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&data_dir)?;
             let db_path = data_dir.join("cofestory.db");
-            let db_url = format!("sqlite://{}", db_path.to_string_lossy());
 
-            let repo = tauri::async_runtime::block_on(SqliteRepository::connect(&db_url))?;
+            let repo = tauri::async_runtime::block_on(SqliteRepository::connect_path(&db_path))?;
             app.manage(AppState::new(Arc::new(repo)));
             Ok(())
         })
