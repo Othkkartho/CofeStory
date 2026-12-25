@@ -7,10 +7,10 @@ pub mod error;
 pub mod recipe;
 pub mod sync;
 
-pub use bean::{Bean, CreateBeanRequest, UpdateBeanRequest};
+pub use bean::{Bean, BeanType, BlendComponent, CreateBeanRequest, UpdateBeanRequest};
 pub use cupping_note::{
-    BrewMetrics, CreateCuppingNoteRequest, CuppingNote, CuppingScores, NoteFilter, RoastLevel,
-    UpdateCuppingNoteRequest, format_duration_mmss, format_signed_diff_g,
+    BrewMetrics, CreateCuppingNoteRequest, CuppingNote, CuppingScores, NoteFilter, NoteSortBy,
+    RoastLevel, UpdateCuppingNoteRequest, format_duration_mmss, format_signed_diff_g,
 };
 pub use equipment::{
     CreateEquipmentRequest, DripperShape, EquipmentItem, EquipmentKind, FilterShape,
@@ -230,6 +230,7 @@ mod tests {
             CreateCuppingNoteRequest {
                 recipe_id: recipe.id,
                 brewed_at: Some(now),
+                consumed_date: Some("2026-12-24".to_string()),
                 bean_id: None,
                 bean_name: "Ethiopia Yirgacheffe".to_string(),
                 roastery: Some("Local Roasters".to_string()),
@@ -245,6 +246,7 @@ mod tests {
                 actual_water_g: 245.0,
                 actual_yield_g: Some(214.5),
                 scores: CuppingScores {
+                    aroma: 3.5,
                     acidity: 4.5,
                     sweetness: 4.0,
                     bitterness: 2.0,
@@ -256,6 +258,7 @@ mod tests {
             now,
         )
         .unwrap();
+        assert_eq!(note.effective_consumed_date(), "2026-12-24");
 
         let metrics = note.metrics(&recipe);
         assert!((metrics.coffee_diff_g - 0.5).abs() < 1e-6);
@@ -277,6 +280,7 @@ mod tests {
             CreateCuppingNoteRequest {
                 recipe_id: recipe.id,
                 brewed_at: None,
+                consumed_date: None,
                 bean_id: None,
                 bean_name: "Kenya".to_string(),
                 roastery: None,
@@ -357,6 +361,8 @@ mod tests {
         let bean_local = Bean::from_create_request(
             CreateBeanRequest {
                 name: "Geisha".to_string(),
+                bean_type: BeanType::Single,
+                blend_components: Vec::new(),
                 roastery: Some("Roaster A".to_string()),
                 roast_date: Some("2026-12-20".to_string()),
                 roast_level: Some(RoastLevel::Light),
@@ -555,6 +561,78 @@ mod tests {
             now,
         );
         assert!(valid_half.is_ok());
+
+        // Blend ratio validation (must sum to 100%)
+        let good_blend = Bean::from_create_request(
+            CreateBeanRequest {
+                name: "House Blend".to_string(),
+                bean_type: BeanType::Blend,
+                blend_components: vec![
+                    BlendComponent {
+                        origin_name: "Ethiopia".to_string(),
+                        percentage: 60.0,
+                    },
+                    BlendComponent {
+                        origin_name: "Colombia".to_string(),
+                        percentage: 40.0,
+                    },
+                ],
+                ..CreateBeanRequest::default()
+            },
+            now,
+        );
+        assert!(good_blend.is_ok());
+        assert!(good_blend.unwrap().has_detail_info());
+
+        let bad_blend = Bean::from_create_request(
+            CreateBeanRequest {
+                name: "Bad Blend".to_string(),
+                bean_type: BeanType::Blend,
+                blend_components: vec![
+                    BlendComponent {
+                        origin_name: "Brazil".to_string(),
+                        percentage: 50.0,
+                    },
+                    BlendComponent {
+                        origin_name: "Guatemala".to_string(),
+                        percentage: 40.0,
+                    },
+                ],
+                ..CreateBeanRequest::default()
+            },
+            now,
+        );
+        assert!(matches!(
+            bad_blend,
+            Err(CoreError::InvalidBlendRatio { total }) if (total - 90.0).abs() < 1e-6
+        ));
+
+        let single_clears = Bean::from_create_request(
+            CreateBeanRequest {
+                name: "Single Clears".to_string(),
+                bean_type: BeanType::Single,
+                blend_components: vec![BlendComponent {
+                    origin_name: "Kenya".to_string(),
+                    percentage: 100.0,
+                }],
+                ..CreateBeanRequest::default()
+            },
+            now,
+        )
+        .unwrap();
+        assert!(single_clears.blend_components.is_empty());
+
+        // Legacy CuppingScores JSON without aroma defaults aroma to 3.0
+        let legacy: CuppingScores = serde_json::from_str(
+            r#"{"acidity":4.0,"sweetness":3.5,"bitterness":2.0,"overall_score":86.0}"#,
+        )
+        .unwrap();
+        assert!((legacy.aroma - 3.0).abs() < 1e-6);
+
+        // NoteSortBy round-trip
+        for sort in NoteSortBy::all() {
+            assert_eq!(sort.as_str().parse::<NoteSortBy>().unwrap(), sort);
+        }
 
         let bad_degas = Bean::from_create_request(
             CreateBeanRequest {

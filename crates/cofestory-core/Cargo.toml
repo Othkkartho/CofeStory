@@ -15,3 +15,6 @@ thiserror.workspace = true
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 uuid = { version = "1", features = ["v4", "serde", "js"] }
 chrono = { version = "0.4", features = ["serde", "wasmbind"] }
+
+[dev-dependencies]
+serde_json.workspace = true

@@ -1,16 +1,79 @@
+use std::fmt;
+use std::str::FromStr;
+
 use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::cupping_note::RoastLevel;
 use crate::error::CoreError;
-use crate::recipe::{normalize_optional, validate_non_empty};
+use crate::recipe::{normalize_optional, validate_non_empty, validate_positive};
 
-/// Saved coffee bean inventory entry with optional archiving, sensory, and origin metadata.
+/// Origin structure of a coffee bean product (single origin vs blend).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BeanType {
+    #[default]
+    Single,
+    Blend,
+}
+
+impl BeanType {
+    pub const fn all() -> [Self; 2] {
+        [Self::Single, Self::Blend]
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Single => "single",
+            Self::Blend => "blend",
+        }
+    }
+
+    pub const fn label_ko(self) -> &'static str {
+        match self {
+            Self::Single => "싱글 오리진",
+            Self::Blend => "블렌드",
+        }
+    }
+}
+
+impl fmt::Display for BeanType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for BeanType {
+    type Err = CoreError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "single" => Ok(Self::Single),
+            "blend" => Ok(Self::Blend),
+            other => Err(CoreError::InvalidBeanType {
+                value: other.to_string(),
+            }),
+        }
+    }
+}
+
+/// Component origin and share percentage for a blended coffee product.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BlendComponent {
+    pub origin_name: String,
+    pub percentage: f64,
+}
+
+/// Saved coffee bean inventory entry with optional archiving, blend ratio, sensory, and origin metadata.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Bean {
     pub id: Uuid,
     pub name: String,
+    #[serde(default)]
+    pub bean_type: BeanType,
+    #[serde(default)]
+    pub blend_components: Vec<BlendComponent>,
     pub roastery: Option<String>,
     /// ISO calendar date string (`YYYY-MM-DD`).
     pub roast_date: Option<String>,
@@ -30,7 +93,7 @@ pub struct Bean {
     /// Roaster-recommended degassing completion date (`YYYY-MM-DD`).
     #[serde(default)]
     pub recommended_degassing_date: Option<String>,
-    /// Marks the bean as finished/archived; archived beans are hidden from Cupping Note pickers.
+    /// Marks the bean as finished/archived; archived beans are hidden from Coffee Note pickers.
     #[serde(default)]
     pub is_archived: bool,
     /// Optional image data URL (e.g. pasted from clipboard) or image URL.
@@ -58,6 +121,10 @@ pub struct Bean {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct CreateBeanRequest {
     pub name: String,
+    #[serde(default)]
+    pub bean_type: BeanType,
+    #[serde(default)]
+    pub blend_components: Vec<BlendComponent>,
     pub roastery: Option<String>,
     pub roast_date: Option<String>,
     pub roast_level: Option<RoastLevel>,
@@ -94,6 +161,10 @@ pub struct CreateBeanRequest {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct UpdateBeanRequest {
     pub name: String,
+    #[serde(default)]
+    pub bean_type: BeanType,
+    #[serde(default)]
+    pub blend_components: Vec<BlendComponent>,
     pub roastery: Option<String>,
     pub roast_date: Option<String>,
     pub roast_level: Option<RoastLevel>,
@@ -126,14 +197,33 @@ pub struct UpdateBeanRequest {
     pub altitude: Option<String>,
 }
 
+fn normalize_blend_components(
+    bean_type: BeanType,
+    components: Vec<BlendComponent>,
+) -> Vec<BlendComponent> {
+    if bean_type == BeanType::Single {
+        return Vec::new();
+    }
+    components
+        .into_iter()
+        .map(|mut c| {
+            c.origin_name = c.origin_name.trim().to_string();
+            c
+        })
+        .collect()
+}
+
 impl Bean {
     pub fn from_create_request(
         req: CreateBeanRequest,
         now: DateTime<Utc>,
     ) -> Result<Self, CoreError> {
+        let blend_components = normalize_blend_components(req.bean_type, req.blend_components);
         let bean = Self {
             id: Uuid::new_v4(),
             name: req.name.trim().to_string(),
+            bean_type: req.bean_type,
+            blend_components,
             roastery: normalize_optional(req.roastery),
             roast_date: normalize_optional(req.roast_date),
             roast_level: req.roast_level,
@@ -166,6 +256,9 @@ impl Bean {
     ) -> Result<(), CoreError> {
         let mut candidate = self.clone();
         candidate.name = req.name.trim().to_string();
+        candidate.bean_type = req.bean_type;
+        candidate.blend_components =
+            normalize_blend_components(req.bean_type, req.blend_components);
         candidate.roastery = normalize_optional(req.roastery);
         candidate.roast_date = normalize_optional(req.roast_date);
         candidate.roast_level = req.roast_level;
@@ -200,6 +293,18 @@ impl Bean {
         validate_rating("bean.acidity", self.acidity)?;
         validate_rating("bean.body", self.body)?;
         validate_rating("bean.fermentation", self.fermentation)?;
+
+        if self.bean_type == BeanType::Blend && !self.blend_components.is_empty() {
+            let mut sum = 0.0;
+            for comp in &self.blend_components {
+                validate_non_empty("bean.blend_components.origin_name", &comp.origin_name)?;
+                validate_positive("bean.blend_components.percentage", comp.percentage)?;
+                sum += comp.percentage;
+            }
+            if (sum - 100.0).abs() > 0.01 {
+                return Err(CoreError::InvalidBlendRatio { total: sum });
+            }
+        }
         Ok(())
     }
 
@@ -207,6 +312,8 @@ impl Bean {
     pub fn to_update_request(&self, is_archived: bool) -> UpdateBeanRequest {
         UpdateBeanRequest {
             name: self.name.clone(),
+            bean_type: self.bean_type,
+            blend_components: self.blend_components.clone(),
             roastery: self.roastery.clone(),
             roast_date: self.roast_date.clone(),
             roast_level: self.roast_level,
@@ -244,6 +351,7 @@ impl Bean {
     /// Returns true if any extended detail (shown inside the detail modal) is populated.
     pub fn has_detail_info(&self) -> bool {
         self.memo.is_some()
+            || !self.blend_components.is_empty()
             || self.image_data_url.is_some()
             || self.purchase_url.is_some()
             || self.region.is_some()

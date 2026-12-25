@@ -81,13 +81,96 @@ impl FromStr for RoastLevel {
     }
 }
 
+/// Sort order for listing coffee notes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NoteSortBy {
+    #[default]
+    ConsumedDateDesc,
+    ConsumedDateAsc,
+    CreatedAtDesc,
+    CreatedAtAsc,
+    OverallScoreDesc,
+    OverallScoreAsc,
+    BeanNameAsc,
+}
+
+impl NoteSortBy {
+    pub const fn all() -> [Self; 7] {
+        [
+            Self::ConsumedDateDesc,
+            Self::ConsumedDateAsc,
+            Self::CreatedAtDesc,
+            Self::CreatedAtAsc,
+            Self::OverallScoreDesc,
+            Self::OverallScoreAsc,
+            Self::BeanNameAsc,
+        ]
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ConsumedDateDesc => "consumed_date_desc",
+            Self::ConsumedDateAsc => "consumed_date_asc",
+            Self::CreatedAtDesc => "created_at_desc",
+            Self::CreatedAtAsc => "created_at_asc",
+            Self::OverallScoreDesc => "overall_score_desc",
+            Self::OverallScoreAsc => "overall_score_asc",
+            Self::BeanNameAsc => "bean_name_asc",
+        }
+    }
+
+    pub const fn label_ko(self) -> &'static str {
+        match self {
+            Self::ConsumedDateDesc => "커피 섭취 일자 최신순",
+            Self::ConsumedDateAsc => "커피 섭취 일자 오래된순",
+            Self::CreatedAtDesc => "등록 일자 최신순",
+            Self::CreatedAtAsc => "등록 일자 오래된순",
+            Self::OverallScoreDesc => "종합 점수 높은순",
+            Self::OverallScoreAsc => "종합 점수 낮은순",
+            Self::BeanNameAsc => "제품 이름순",
+        }
+    }
+}
+
+impl fmt::Display for NoteSortBy {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for NoteSortBy {
+    type Err = CoreError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "consumed_date_desc" => Ok(Self::ConsumedDateDesc),
+            "consumed_date_asc" => Ok(Self::ConsumedDateAsc),
+            "created_at_desc" => Ok(Self::CreatedAtDesc),
+            "created_at_asc" => Ok(Self::CreatedAtAsc),
+            "overall_score_desc" => Ok(Self::OverallScoreDesc),
+            "overall_score_asc" => Ok(Self::OverallScoreAsc),
+            "bean_name_asc" => Ok(Self::BeanNameAsc),
+            other => Err(CoreError::InvalidNoteSort {
+                value: other.to_string(),
+            }),
+        }
+    }
+}
+
+const fn default_taste_score() -> f64 {
+    3.0
+}
+
 const fn default_overall_score() -> f64 {
     80.0
 }
 
-/// Cupping taste evaluation scores (3 taste axes `1.0..=5.0` + 100-point overall score).
+/// Coffee evaluation scores (4 sensory axes `1.0..=5.0` + 100-point overall score).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct CuppingScores {
+    #[serde(default = "default_taste_score")]
+    pub aroma: f64,
     pub acidity: f64,
     pub sweetness: f64,
     pub bitterness: f64,
@@ -98,18 +181,20 @@ pub struct CuppingScores {
 impl Default for CuppingScores {
     fn default() -> Self {
         Self {
-            acidity: 3.0,
-            sweetness: 3.0,
-            bitterness: 3.0,
+            aroma: default_taste_score(),
+            acidity: default_taste_score(),
+            sweetness: default_taste_score(),
+            bitterness: default_taste_score(),
             overall_score: default_overall_score(),
         }
     }
 }
 
 impl CuppingScores {
-    /// Validates taste axes (`1.0..=5.0`) and overall score (`0.0..=100.0`).
+    /// Validates sensory axes (`1.0..=5.0`) and overall score (`0.0..=100.0`).
     pub fn validate(&self) -> Result<(), CoreError> {
         for (field, value) in [
+            ("aroma", self.aroma),
             ("acidity", self.acidity),
             ("sweetness", self.sweetness),
             ("bitterness", self.bitterness),
@@ -126,14 +211,15 @@ impl CuppingScores {
         Ok(())
     }
 
-    /// Mean of the three core taste axes (`1.0..=5.0`).
+    /// Mean of the four sensory axes (`1.0..=5.0`).
     pub fn taste_average(&self) -> f64 {
-        (self.acidity + self.sweetness + self.bitterness) / 3.0
+        (self.aroma + self.acidity + self.sweetness + self.bitterness) / 4.0
     }
 
-    /// Ordered Korean labels and score values for the 3-axis taste triangle chart.
-    pub fn as_taste_axes(&self) -> [(&'static str, f64); 3] {
+    /// Ordered Korean labels and score values for the 4-axis taste radar chart.
+    pub fn as_taste_axes(&self) -> [(&'static str, f64); 4] {
         [
+            ("향", self.aroma),
             ("산미", self.acidity),
             ("단맛", self.sweetness),
             ("쓴맛", self.bitterness),
@@ -156,12 +242,15 @@ pub struct BrewMetrics {
     pub overall_score: f64,
 }
 
-/// Cupping note recording variable brew parameters and tasting evaluation.
+/// Coffee note recording variable brew parameters and tasting evaluation.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CuppingNote {
     pub id: Uuid,
     pub recipe_id: Uuid,
     pub brewed_at: DateTime<Utc>,
+    /// Calendar date when the coffee was consumed (`YYYY-MM-DD`). Defaults to registration date.
+    #[serde(default)]
+    pub consumed_date: Option<String>,
     #[serde(default)]
     pub bean_id: Option<Uuid>,
     pub bean_name: String,
@@ -197,6 +286,8 @@ pub struct CreateCuppingNoteRequest {
     pub recipe_id: Uuid,
     pub brewed_at: Option<DateTime<Utc>>,
     #[serde(default)]
+    pub consumed_date: Option<String>,
+    #[serde(default)]
     pub bean_id: Option<Uuid>,
     pub bean_name: String,
     pub roastery: Option<String>,
@@ -228,6 +319,8 @@ pub struct UpdateCuppingNoteRequest {
     pub recipe_id: Uuid,
     pub brewed_at: DateTime<Utc>,
     #[serde(default)]
+    pub consumed_date: Option<String>,
+    #[serde(default)]
     pub bean_id: Option<Uuid>,
     pub bean_name: String,
     pub roastery: Option<String>,
@@ -253,24 +346,47 @@ pub struct UpdateCuppingNoteRequest {
     pub cupping_memo: Option<String>,
 }
 
-/// Optional filters when querying cupping notes.
+/// Optional filters and sort order when querying coffee notes.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NoteFilter {
+    #[serde(default)]
     pub recipe_id: Option<Uuid>,
+    #[serde(default)]
     pub roast_level: Option<RoastLevel>,
+    #[serde(default)]
     pub q: Option<String>,
+    #[serde(default)]
+    pub bean_q: Option<String>,
+    #[serde(default)]
+    pub roastery_q: Option<String>,
+    #[serde(default)]
+    pub tasting_q: Option<String>,
+    #[serde(default)]
+    pub consumed_from: Option<String>,
+    #[serde(default)]
+    pub consumed_to: Option<String>,
+    #[serde(default)]
+    pub created_from: Option<String>,
+    #[serde(default)]
+    pub created_to: Option<String>,
+    #[serde(default)]
+    pub sort_by: NoteSortBy,
 }
 
 impl CuppingNote {
-    /// Builds a validated new cupping note with generated UUID and UTC timestamps.
+    /// Builds a validated new coffee note with generated UUID and UTC timestamps.
     pub fn from_create_request(
         req: CreateCuppingNoteRequest,
         now: DateTime<Utc>,
     ) -> Result<Self, CoreError> {
+        let brewed_at = req.brewed_at.unwrap_or(now);
+        let consumed_date = normalize_optional(req.consumed_date)
+            .or_else(|| Some(brewed_at.format("%Y-%m-%d").to_string()));
         let note = Self {
             id: Uuid::new_v4(),
             recipe_id: req.recipe_id,
-            brewed_at: req.brewed_at.unwrap_or(now),
+            brewed_at,
+            consumed_date,
             bean_id: req.bean_id,
             bean_name: req.bean_name.trim().to_string(),
             roastery: normalize_optional(req.roastery),
@@ -296,7 +412,7 @@ impl CuppingNote {
         Ok(note)
     }
 
-    /// Applies an update payload and validates the resulting cupping note.
+    /// Applies an update payload and validates the resulting coffee note.
     pub fn apply_update(
         &mut self,
         req: UpdateCuppingNoteRequest,
@@ -305,6 +421,8 @@ impl CuppingNote {
         let mut candidate = self.clone();
         candidate.recipe_id = req.recipe_id;
         candidate.brewed_at = req.brewed_at;
+        candidate.consumed_date = normalize_optional(req.consumed_date)
+            .or_else(|| Some(self.created_at.format("%Y-%m-%d").to_string()));
         candidate.bean_id = req.bean_id;
         candidate.bean_name = req.bean_name.trim().to_string();
         candidate.roastery = normalize_optional(req.roastery);
@@ -328,10 +446,23 @@ impl CuppingNote {
         Ok(())
     }
 
-    /// Validates all domain invariants for this cupping note.
+    /// Effective calendar date (`YYYY-MM-DD`) when this coffee was consumed.
+    pub fn effective_consumed_date(&self) -> String {
+        self.consumed_date
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .unwrap_or_else(|| self.brewed_at.format("%Y-%m-%d").to_string())
+    }
+
+    /// Validates all domain invariants for this coffee note.
     pub fn validate(&self) -> Result<(), CoreError> {
         validate_non_empty("bean_name", &self.bean_name)?;
         validate_non_empty("grinder_setting", &self.grinder_setting)?;
+        if let Some(ref date_str) = self.consumed_date {
+            validate_iso_date("consumed_date", date_str)?;
+        }
         if let Some(ref date_str) = self.roast_date {
             validate_iso_date("roast_date", date_str)?;
         }
@@ -405,7 +536,7 @@ impl CuppingNote {
         }
     }
 
-    /// Marks the cupping note as soft-deleted using the provided UTC timestamp.
+    /// Marks the coffee note as soft-deleted using the provided UTC timestamp.
     pub fn soft_delete(&mut self, now: DateTime<Utc>) {
         self.is_deleted = true;
         self.updated_at = now;
