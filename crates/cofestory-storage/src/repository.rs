@@ -1,7 +1,8 @@
 use async_trait::async_trait;
 use cofestory_core::{
-    CreateCuppingNoteRequest, CreateRecipeRequest, CuppingNote, NoteFilter, Recipe, SyncSnapshot,
-    UpdateCuppingNoteRequest, UpdateRecipeRequest,
+    Bean, CreateBeanRequest, CreateCuppingNoteRequest, CreateEquipmentRequest, CreateRecipeRequest,
+    CuppingNote, EquipmentItem, EquipmentKind, NoteFilter, Recipe, SyncSnapshot, UpdateBeanRequest,
+    UpdateCuppingNoteRequest, UpdateEquipmentRequest, UpdateRecipeRequest,
 };
 use uuid::Uuid;
 
@@ -31,9 +32,37 @@ pub trait StorageRepository: Send + Sync {
     ) -> Result<CuppingNote, StorageError>;
     async fn delete_note(&self, id: Uuid) -> Result<(), StorageError>;
 
+    async fn list_equipment(
+        &self,
+        kind: Option<EquipmentKind>,
+    ) -> Result<Vec<EquipmentItem>, StorageError>;
+    async fn get_equipment(&self, id: Uuid) -> Result<EquipmentItem, StorageError>;
+    async fn create_equipment(
+        &self,
+        req: CreateEquipmentRequest,
+    ) -> Result<EquipmentItem, StorageError>;
+    async fn update_equipment(
+        &self,
+        id: Uuid,
+        req: UpdateEquipmentRequest,
+    ) -> Result<EquipmentItem, StorageError>;
+    async fn delete_equipment(&self, id: Uuid) -> Result<(), StorageError>;
+    async fn ensure_equipment(
+        &self,
+        kind: EquipmentKind,
+        name: &str,
+        is_switch: bool,
+    ) -> Result<EquipmentItem, StorageError>;
+
+    async fn list_beans(&self) -> Result<Vec<Bean>, StorageError>;
+    async fn get_bean(&self, id: Uuid) -> Result<Bean, StorageError>;
+    async fn create_bean(&self, req: CreateBeanRequest) -> Result<Bean, StorageError>;
+    async fn update_bean(&self, id: Uuid, req: UpdateBeanRequest) -> Result<Bean, StorageError>;
+    async fn delete_bean(&self, id: Uuid) -> Result<(), StorageError>;
+
     /// Exports all records including tombstones (`is_deleted = true`) for sync.
     async fn export_snapshot(&self) -> Result<SyncSnapshot, StorageError>;
 
-    /// Upserts all recipes and cupping notes from a merged snapshot transactionally.
+    /// Upserts all entities from a merged snapshot transactionally.
     async fn apply_snapshot(&self, snapshot: &SyncSnapshot) -> Result<(), StorageError>;
 }

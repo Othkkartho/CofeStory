@@ -4,8 +4,10 @@ use std::str::FromStr;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use cofestory_core::{
-    CreateCuppingNoteRequest, CreateRecipeRequest, CuppingNote, CuppingScores, NoteFilter,
-    PourStep, Recipe, RoastLevel, SyncSnapshot, UpdateCuppingNoteRequest, UpdateRecipeRequest,
+    Bean, CreateBeanRequest, CreateCuppingNoteRequest, CreateEquipmentRequest, CreateRecipeRequest,
+    CuppingNote, CuppingScores, EquipmentItem, EquipmentKind, GrindSpec, NoteFilter, PourStep,
+    Recipe, RoastLevel, SyncSnapshot, UpdateBeanRequest, UpdateCuppingNoteRequest,
+    UpdateEquipmentRequest, UpdateRecipeRequest,
 };
 use sqlx::Row;
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePool, SqlitePoolOptions, SqliteRow};
@@ -81,7 +83,8 @@ impl SqliteRepository {
 
     async fn get_recipe_including_deleted(&self, id: Uuid) -> Result<Option<Recipe>, StorageError> {
         let row = sqlx::query(
-            "SELECT id, name, grinder, dripper, ref_coffee_g, pours_json, memo, \
+            "SELECT id, name, grinder, dripper, filter, is_switch_dripper, grind_json, \
+                    water_temp_min_c, water_temp_max_c, ref_coffee_g, pours_json, memo, \
                     created_at, updated_at, is_deleted \
              FROM recipes WHERE id = ?1",
         )
@@ -97,9 +100,10 @@ impl SqliteRepository {
         id: Uuid,
     ) -> Result<Option<CuppingNote>, StorageError> {
         let row = sqlx::query(
-            "SELECT id, recipe_id, brewed_at, bean_name, roastery, roast_level, \
-                    grinder_setting, water_temp_c, total_time_sec, actual_coffee_g, \
-                    actual_water_g, scores_json, tasting_notes, next_adjustment, \
+            "SELECT id, recipe_id, brewed_at, bean_id, bean_name, roastery, roast_date, \
+                    roast_level, actual_grinder, actual_filter, grinder_setting, actual_micron, \
+                    water_temp_c, total_time_sec, actual_coffee_g, actual_water_g, \
+                    actual_yield_g, scores_json, tasting_notes, next_adjustment, \
                     created_at, updated_at, is_deleted \
              FROM cupping_notes WHERE id = ?1",
         )
@@ -109,13 +113,77 @@ impl SqliteRepository {
 
         row.map(row_to_note).transpose()
     }
+
+    async fn get_equipment_including_deleted(
+        &self,
+        id: Uuid,
+    ) -> Result<Option<EquipmentItem>, StorageError> {
+        let row = sqlx::query(
+            "SELECT id, kind, name, is_switch, memo, created_at, updated_at, is_deleted \
+             FROM equipment WHERE id = ?1",
+        )
+        .bind(id.to_string())
+        .fetch_optional(&self.pool)
+        .await?;
+
+        row.map(row_to_equipment).transpose()
+    }
+
+    async fn get_bean_including_deleted(&self, id: Uuid) -> Result<Option<Bean>, StorageError> {
+        let row = sqlx::query(
+            "SELECT id, name, roastery, roast_date, roast_level, memo, \
+                    created_at, updated_at, is_deleted \
+             FROM beans WHERE id = ?1",
+        )
+        .bind(id.to_string())
+        .fetch_optional(&self.pool)
+        .await?;
+
+        row.map(row_to_bean).transpose()
+    }
+
+    async fn auto_save_recipe_equipment(&self, recipe: &Recipe) -> Result<(), StorageError> {
+        let _ = self
+            .ensure_equipment(
+                EquipmentKind::Dripper,
+                &recipe.dripper,
+                recipe.is_switch_dripper,
+            )
+            .await?;
+        if let Some(ref grinder) = recipe.grinder {
+            let _ = self
+                .ensure_equipment(EquipmentKind::Grinder, grinder, false)
+                .await?;
+        }
+        if let Some(ref filter) = recipe.filter {
+            let _ = self
+                .ensure_equipment(EquipmentKind::Filter, filter, false)
+                .await?;
+        }
+        Ok(())
+    }
+
+    async fn auto_save_note_equipment(&self, note: &CuppingNote) -> Result<(), StorageError> {
+        if let Some(ref grinder) = note.actual_grinder {
+            let _ = self
+                .ensure_equipment(EquipmentKind::Grinder, grinder, false)
+                .await?;
+        }
+        if let Some(ref filter) = note.actual_filter {
+            let _ = self
+                .ensure_equipment(EquipmentKind::Filter, filter, false)
+                .await?;
+        }
+        Ok(())
+    }
 }
 
 #[async_trait]
 impl StorageRepository for SqliteRepository {
     async fn list_recipes(&self) -> Result<Vec<Recipe>, StorageError> {
         let rows = sqlx::query(
-            "SELECT id, name, grinder, dripper, ref_coffee_g, pours_json, memo, \
+            "SELECT id, name, grinder, dripper, filter, is_switch_dripper, grind_json, \
+                    water_temp_min_c, water_temp_max_c, ref_coffee_g, pours_json, memo, \
                     created_at, updated_at, is_deleted \
              FROM recipes \
              WHERE is_deleted = 0 \
@@ -137,16 +205,24 @@ impl StorageRepository for SqliteRepository {
     async fn create_recipe(&self, req: CreateRecipeRequest) -> Result<Recipe, StorageError> {
         let recipe = Recipe::from_create_request(req, Utc::now())?;
         let pours_json = serde_json::to_string(&recipe.pours)?;
+        let grind_json = serde_json::to_string(&recipe.grind)?;
 
         sqlx::query(
             "INSERT INTO recipes \
-             (id, name, grinder, dripper, ref_coffee_g, pours_json, memo, created_at, updated_at, is_deleted) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+             (id, name, grinder, dripper, filter, is_switch_dripper, grind_json, \
+              water_temp_min_c, water_temp_max_c, ref_coffee_g, pours_json, memo, \
+              created_at, updated_at, is_deleted) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
         )
         .bind(recipe.id.to_string())
         .bind(&recipe.name)
-        .bind(&recipe.grinder)
+        .bind(recipe.grinder.as_deref().unwrap_or(""))
         .bind(&recipe.dripper)
+        .bind(&recipe.filter)
+        .bind(i64::from(recipe.is_switch_dripper))
+        .bind(grind_json)
+        .bind(recipe.water_temp_min_c)
+        .bind(recipe.water_temp_max_c)
         .bind(recipe.ref_coffee_g)
         .bind(pours_json)
         .bind(&recipe.memo)
@@ -156,6 +232,7 @@ impl StorageRepository for SqliteRepository {
         .execute(&self.pool)
         .await?;
 
+        self.auto_save_recipe_equipment(&recipe).await?;
         Ok(recipe)
     }
 
@@ -167,16 +244,23 @@ impl StorageRepository for SqliteRepository {
         let mut recipe = self.get_recipe(id).await?;
         recipe.apply_update(req, Utc::now())?;
         let pours_json = serde_json::to_string(&recipe.pours)?;
+        let grind_json = serde_json::to_string(&recipe.grind)?;
 
         sqlx::query(
             "UPDATE recipes \
-             SET name = ?1, grinder = ?2, dripper = ?3, ref_coffee_g = ?4, \
-                 pours_json = ?5, memo = ?6, updated_at = ?7 \
-             WHERE id = ?8 AND is_deleted = 0",
+             SET name = ?1, grinder = ?2, dripper = ?3, filter = ?4, is_switch_dripper = ?5, \
+                 grind_json = ?6, water_temp_min_c = ?7, water_temp_max_c = ?8, \
+                 ref_coffee_g = ?9, pours_json = ?10, memo = ?11, updated_at = ?12 \
+             WHERE id = ?13 AND is_deleted = 0",
         )
         .bind(&recipe.name)
-        .bind(&recipe.grinder)
+        .bind(recipe.grinder.as_deref().unwrap_or(""))
         .bind(&recipe.dripper)
+        .bind(&recipe.filter)
+        .bind(i64::from(recipe.is_switch_dripper))
+        .bind(grind_json)
+        .bind(recipe.water_temp_min_c)
+        .bind(recipe.water_temp_max_c)
         .bind(recipe.ref_coffee_g)
         .bind(pours_json)
         .bind(&recipe.memo)
@@ -185,6 +269,7 @@ impl StorageRepository for SqliteRepository {
         .execute(&self.pool)
         .await?;
 
+        self.auto_save_recipe_equipment(&recipe).await?;
         Ok(recipe)
     }
 
@@ -203,9 +288,10 @@ impl StorageRepository for SqliteRepository {
 
     async fn list_notes(&self, filter: &NoteFilter) -> Result<Vec<CuppingNote>, StorageError> {
         let rows = sqlx::query(
-            "SELECT id, recipe_id, brewed_at, bean_name, roastery, roast_level, \
-                    grinder_setting, water_temp_c, total_time_sec, actual_coffee_g, \
-                    actual_water_g, scores_json, tasting_notes, next_adjustment, \
+            "SELECT id, recipe_id, brewed_at, bean_id, bean_name, roastery, roast_date, \
+                    roast_level, actual_grinder, actual_filter, grinder_setting, actual_micron, \
+                    water_temp_c, total_time_sec, actual_coffee_g, actual_water_g, \
+                    actual_yield_g, scores_json, tasting_notes, next_adjustment, \
                     created_at, updated_at, is_deleted \
              FROM cupping_notes \
              WHERE is_deleted = 0 \
@@ -238,9 +324,11 @@ impl StorageRepository for SqliteRepository {
                 let haystack = [
                     note.bean_name.as_str(),
                     note.roastery.as_deref().unwrap_or(""),
+                    note.actual_grinder.as_deref().unwrap_or(""),
+                    note.actual_filter.as_deref().unwrap_or(""),
                     note.grinder_setting.as_str(),
                     note.tasting_notes.as_deref().unwrap_or(""),
-                    note.next_adjustment.as_deref().unwrap_or(""),
+                    note.cupping_memo.as_deref().unwrap_or(""),
                 ]
                 .join(" ")
                 .to_lowercase();
@@ -265,7 +353,6 @@ impl StorageRepository for SqliteRepository {
         &self,
         req: CreateCuppingNoteRequest,
     ) -> Result<CuppingNote, StorageError> {
-        // Ensure referenced recipe exists and is not deleted.
         let _ = self.get_recipe(req.recipe_id).await?;
 
         let note = CuppingNote::from_create_request(req, Utc::now())?;
@@ -273,31 +360,39 @@ impl StorageRepository for SqliteRepository {
 
         sqlx::query(
             "INSERT INTO cupping_notes \
-             (id, recipe_id, brewed_at, bean_name, roastery, roast_level, grinder_setting, \
-              water_temp_c, total_time_sec, actual_coffee_g, actual_water_g, scores_json, \
+             (id, recipe_id, brewed_at, bean_id, bean_name, roastery, roast_date, roast_level, \
+              actual_grinder, actual_filter, grinder_setting, actual_micron, water_temp_c, \
+              total_time_sec, actual_coffee_g, actual_water_g, actual_yield_g, scores_json, \
               tasting_notes, next_adjustment, created_at, updated_at, is_deleted) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)",
         )
         .bind(note.id.to_string())
         .bind(note.recipe_id.to_string())
         .bind(note.brewed_at.to_rfc3339())
+        .bind(note.bean_id.map(|id| id.to_string()))
         .bind(&note.bean_name)
         .bind(&note.roastery)
+        .bind(&note.roast_date)
         .bind(note.roast_level.as_str())
+        .bind(&note.actual_grinder)
+        .bind(&note.actual_filter)
         .bind(&note.grinder_setting)
+        .bind(note.actual_micron.map(i64::from))
         .bind(note.water_temp_c)
         .bind(note.total_time_sec.map(i64::from))
         .bind(note.actual_coffee_g)
         .bind(note.actual_water_g)
+        .bind(note.actual_yield_g)
         .bind(scores_json)
         .bind(&note.tasting_notes)
-        .bind(&note.next_adjustment)
+        .bind(&note.cupping_memo)
         .bind(note.created_at.to_rfc3339())
         .bind(note.updated_at.to_rfc3339())
         .bind(i64::from(note.is_deleted))
         .execute(&self.pool)
         .await?;
 
+        self.auto_save_note_equipment(&note).await?;
         Ok(note)
     }
 
@@ -314,31 +409,39 @@ impl StorageRepository for SqliteRepository {
 
         sqlx::query(
             "UPDATE cupping_notes \
-             SET recipe_id = ?1, brewed_at = ?2, bean_name = ?3, roastery = ?4, \
-                 roast_level = ?5, grinder_setting = ?6, water_temp_c = ?7, \
-                 total_time_sec = ?8, actual_coffee_g = ?9, actual_water_g = ?10, \
-                 scores_json = ?11, tasting_notes = ?12, next_adjustment = ?13, \
-                 updated_at = ?14 \
-             WHERE id = ?15 AND is_deleted = 0",
+             SET recipe_id = ?1, brewed_at = ?2, bean_id = ?3, bean_name = ?4, roastery = ?5, \
+                 roast_date = ?6, roast_level = ?7, actual_grinder = ?8, actual_filter = ?9, \
+                 grinder_setting = ?10, actual_micron = ?11, water_temp_c = ?12, \
+                 total_time_sec = ?13, actual_coffee_g = ?14, actual_water_g = ?15, \
+                 actual_yield_g = ?16, scores_json = ?17, tasting_notes = ?18, \
+                 next_adjustment = ?19, updated_at = ?20 \
+             WHERE id = ?21 AND is_deleted = 0",
         )
         .bind(note.recipe_id.to_string())
         .bind(note.brewed_at.to_rfc3339())
+        .bind(note.bean_id.map(|id| id.to_string()))
         .bind(&note.bean_name)
         .bind(&note.roastery)
+        .bind(&note.roast_date)
         .bind(note.roast_level.as_str())
+        .bind(&note.actual_grinder)
+        .bind(&note.actual_filter)
         .bind(&note.grinder_setting)
+        .bind(note.actual_micron.map(i64::from))
         .bind(note.water_temp_c)
         .bind(note.total_time_sec.map(i64::from))
         .bind(note.actual_coffee_g)
         .bind(note.actual_water_g)
+        .bind(note.actual_yield_g)
         .bind(scores_json)
         .bind(&note.tasting_notes)
-        .bind(&note.next_adjustment)
+        .bind(&note.cupping_memo)
         .bind(note.updated_at.to_rfc3339())
         .bind(id.to_string())
         .execute(&self.pool)
         .await?;
 
+        self.auto_save_note_equipment(&note).await?;
         Ok(note)
     }
 
@@ -355,9 +458,224 @@ impl StorageRepository for SqliteRepository {
         Ok(())
     }
 
+    async fn list_equipment(
+        &self,
+        kind: Option<EquipmentKind>,
+    ) -> Result<Vec<EquipmentItem>, StorageError> {
+        let rows =
+            match kind {
+                Some(k) => sqlx::query(
+                    "SELECT id, kind, name, is_switch, memo, created_at, updated_at, is_deleted \
+                     FROM equipment WHERE is_deleted = 0 AND kind = ?1 \
+                     ORDER BY name COLLATE NOCASE ASC",
+                )
+                .bind(k.as_str())
+                .fetch_all(&self.pool)
+                .await?,
+                None => sqlx::query(
+                    "SELECT id, kind, name, is_switch, memo, created_at, updated_at, is_deleted \
+                     FROM equipment WHERE is_deleted = 0 \
+                     ORDER BY kind ASC, name COLLATE NOCASE ASC",
+                )
+                .fetch_all(&self.pool)
+                .await?,
+            };
+
+        rows.into_iter().map(row_to_equipment).collect()
+    }
+
+    async fn get_equipment(&self, id: Uuid) -> Result<EquipmentItem, StorageError> {
+        match self.get_equipment_including_deleted(id).await? {
+            Some(item) if !item.is_deleted => Ok(item),
+            _ => Err(StorageError::EquipmentNotFound(id)),
+        }
+    }
+
+    async fn create_equipment(
+        &self,
+        req: CreateEquipmentRequest,
+    ) -> Result<EquipmentItem, StorageError> {
+        let item = EquipmentItem::from_create_request(req, Utc::now())?;
+        sqlx::query(
+            "INSERT INTO equipment \
+             (id, kind, name, is_switch, memo, created_at, updated_at, is_deleted) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        )
+        .bind(item.id.to_string())
+        .bind(item.kind.as_str())
+        .bind(&item.name)
+        .bind(i64::from(item.is_switch))
+        .bind(&item.memo)
+        .bind(item.created_at.to_rfc3339())
+        .bind(item.updated_at.to_rfc3339())
+        .bind(i64::from(item.is_deleted))
+        .execute(&self.pool)
+        .await?;
+
+        Ok(item)
+    }
+
+    async fn update_equipment(
+        &self,
+        id: Uuid,
+        req: UpdateEquipmentRequest,
+    ) -> Result<EquipmentItem, StorageError> {
+        let mut item = self.get_equipment(id).await?;
+        item.apply_update(req, Utc::now())?;
+
+        sqlx::query(
+            "UPDATE equipment \
+             SET kind = ?1, name = ?2, is_switch = ?3, memo = ?4, updated_at = ?5 \
+             WHERE id = ?6 AND is_deleted = 0",
+        )
+        .bind(item.kind.as_str())
+        .bind(&item.name)
+        .bind(i64::from(item.is_switch))
+        .bind(&item.memo)
+        .bind(item.updated_at.to_rfc3339())
+        .bind(id.to_string())
+        .execute(&self.pool)
+        .await?;
+
+        Ok(item)
+    }
+
+    async fn delete_equipment(&self, id: Uuid) -> Result<(), StorageError> {
+        let mut item = self.get_equipment(id).await?;
+        item.soft_delete(Utc::now());
+
+        sqlx::query("UPDATE equipment SET is_deleted = 1, updated_at = ?1 WHERE id = ?2")
+            .bind(item.updated_at.to_rfc3339())
+            .bind(id.to_string())
+            .execute(&self.pool)
+            .await?;
+
+        Ok(())
+    }
+
+    async fn ensure_equipment(
+        &self,
+        kind: EquipmentKind,
+        name: &str,
+        is_switch: bool,
+    ) -> Result<EquipmentItem, StorageError> {
+        let trimmed = name.trim();
+        let existing = sqlx::query(
+            "SELECT id, kind, name, is_switch, memo, created_at, updated_at, is_deleted \
+             FROM equipment \
+             WHERE is_deleted = 0 AND kind = ?1 AND lower(name) = lower(?2) \
+             LIMIT 1",
+        )
+        .bind(kind.as_str())
+        .bind(trimmed)
+        .fetch_optional(&self.pool)
+        .await?;
+
+        if let Some(row) = existing {
+            let mut item = row_to_equipment(row)?;
+            if kind == EquipmentKind::Dripper && is_switch && !item.is_switch {
+                item.is_switch = true;
+                item.updated_at = Utc::now();
+                sqlx::query("UPDATE equipment SET is_switch = 1, updated_at = ?1 WHERE id = ?2")
+                    .bind(item.updated_at.to_rfc3339())
+                    .bind(item.id.to_string())
+                    .execute(&self.pool)
+                    .await?;
+            }
+            return Ok(item);
+        }
+
+        self.create_equipment(CreateEquipmentRequest {
+            kind,
+            name: trimmed.to_string(),
+            is_switch,
+            memo: None,
+        })
+        .await
+    }
+
+    async fn list_beans(&self) -> Result<Vec<Bean>, StorageError> {
+        let rows = sqlx::query(
+            "SELECT id, name, roastery, roast_date, roast_level, memo, \
+                    created_at, updated_at, is_deleted \
+             FROM beans \
+             WHERE is_deleted = 0 \
+             ORDER BY COALESCE(roast_date, '') DESC, updated_at DESC, name COLLATE NOCASE ASC",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+
+        rows.into_iter().map(row_to_bean).collect()
+    }
+
+    async fn get_bean(&self, id: Uuid) -> Result<Bean, StorageError> {
+        match self.get_bean_including_deleted(id).await? {
+            Some(bean) if !bean.is_deleted => Ok(bean),
+            _ => Err(StorageError::BeanNotFound(id)),
+        }
+    }
+
+    async fn create_bean(&self, req: CreateBeanRequest) -> Result<Bean, StorageError> {
+        let bean = Bean::from_create_request(req, Utc::now())?;
+        sqlx::query(
+            "INSERT INTO beans \
+             (id, name, roastery, roast_date, roast_level, memo, created_at, updated_at, is_deleted) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        )
+        .bind(bean.id.to_string())
+        .bind(&bean.name)
+        .bind(&bean.roastery)
+        .bind(&bean.roast_date)
+        .bind(bean.roast_level.map(|rl| rl.as_str()))
+        .bind(&bean.memo)
+        .bind(bean.created_at.to_rfc3339())
+        .bind(bean.updated_at.to_rfc3339())
+        .bind(i64::from(bean.is_deleted))
+        .execute(&self.pool)
+        .await?;
+
+        Ok(bean)
+    }
+
+    async fn update_bean(&self, id: Uuid, req: UpdateBeanRequest) -> Result<Bean, StorageError> {
+        let mut bean = self.get_bean(id).await?;
+        bean.apply_update(req, Utc::now())?;
+
+        sqlx::query(
+            "UPDATE beans \
+             SET name = ?1, roastery = ?2, roast_date = ?3, roast_level = ?4, memo = ?5, updated_at = ?6 \
+             WHERE id = ?7 AND is_deleted = 0",
+        )
+        .bind(&bean.name)
+        .bind(&bean.roastery)
+        .bind(&bean.roast_date)
+        .bind(bean.roast_level.map(|rl| rl.as_str()))
+        .bind(&bean.memo)
+        .bind(bean.updated_at.to_rfc3339())
+        .bind(id.to_string())
+        .execute(&self.pool)
+        .await?;
+
+        Ok(bean)
+    }
+
+    async fn delete_bean(&self, id: Uuid) -> Result<(), StorageError> {
+        let mut bean = self.get_bean(id).await?;
+        bean.soft_delete(Utc::now());
+
+        sqlx::query("UPDATE beans SET is_deleted = 1, updated_at = ?1 WHERE id = ?2")
+            .bind(bean.updated_at.to_rfc3339())
+            .bind(id.to_string())
+            .execute(&self.pool)
+            .await?;
+
+        Ok(())
+    }
+
     async fn export_snapshot(&self) -> Result<SyncSnapshot, StorageError> {
         let recipe_rows = sqlx::query(
-            "SELECT id, name, grinder, dripper, ref_coffee_g, pours_json, memo, \
+            "SELECT id, name, grinder, dripper, filter, is_switch_dripper, grind_json, \
+                    water_temp_min_c, water_temp_max_c, ref_coffee_g, pours_json, memo, \
                     created_at, updated_at, is_deleted \
              FROM recipes ORDER BY created_at ASC",
         )
@@ -365,46 +683,129 @@ impl StorageRepository for SqliteRepository {
         .await?;
 
         let note_rows = sqlx::query(
-            "SELECT id, recipe_id, brewed_at, bean_name, roastery, roast_level, \
-                    grinder_setting, water_temp_c, total_time_sec, actual_coffee_g, \
-                    actual_water_g, scores_json, tasting_notes, next_adjustment, \
+            "SELECT id, recipe_id, brewed_at, bean_id, bean_name, roastery, roast_date, \
+                    roast_level, actual_grinder, actual_filter, grinder_setting, actual_micron, \
+                    water_temp_c, total_time_sec, actual_coffee_g, actual_water_g, \
+                    actual_yield_g, scores_json, tasting_notes, next_adjustment, \
                     created_at, updated_at, is_deleted \
              FROM cupping_notes ORDER BY created_at ASC",
         )
         .fetch_all(&self.pool)
         .await?;
 
-        let recipes = recipe_rows
-            .into_iter()
-            .map(row_to_recipe)
-            .collect::<Result<Vec<_>, _>>()?;
-        let cupping_notes = note_rows
-            .into_iter()
-            .map(row_to_note)
-            .collect::<Result<Vec<_>, _>>()?;
+        let equipment_rows = sqlx::query(
+            "SELECT id, kind, name, is_switch, memo, created_at, updated_at, is_deleted \
+             FROM equipment ORDER BY created_at ASC",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+
+        let bean_rows = sqlx::query(
+            "SELECT id, name, roastery, roast_date, roast_level, memo, \
+                    created_at, updated_at, is_deleted \
+             FROM beans ORDER BY created_at ASC",
+        )
+        .fetch_all(&self.pool)
+        .await?;
 
         Ok(SyncSnapshot {
             schema_version: SyncSnapshot::CURRENT_SCHEMA_VERSION,
             exported_at: Utc::now(),
-            recipes,
-            cupping_notes,
+            recipes: recipe_rows
+                .into_iter()
+                .map(row_to_recipe)
+                .collect::<Result<Vec<_>, _>>()?,
+            cupping_notes: note_rows
+                .into_iter()
+                .map(row_to_note)
+                .collect::<Result<Vec<_>, _>>()?,
+            equipment: equipment_rows
+                .into_iter()
+                .map(row_to_equipment)
+                .collect::<Result<Vec<_>, _>>()?,
+            beans: bean_rows
+                .into_iter()
+                .map(row_to_bean)
+                .collect::<Result<Vec<_>, _>>()?,
         })
     }
 
     async fn apply_snapshot(&self, snapshot: &SyncSnapshot) -> Result<(), StorageError> {
         let mut tx = self.pool.begin().await?;
 
-        // Upsert recipes first so foreign keys on cupping_notes always hold.
+        for item in &snapshot.equipment {
+            sqlx::query(
+                "INSERT INTO equipment \
+                 (id, kind, name, is_switch, memo, created_at, updated_at, is_deleted) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) \
+                 ON CONFLICT(id) DO UPDATE SET \
+                   kind = excluded.kind, \
+                   name = excluded.name, \
+                   is_switch = excluded.is_switch, \
+                   memo = excluded.memo, \
+                   created_at = excluded.created_at, \
+                   updated_at = excluded.updated_at, \
+                   is_deleted = excluded.is_deleted",
+            )
+            .bind(item.id.to_string())
+            .bind(item.kind.as_str())
+            .bind(&item.name)
+            .bind(i64::from(item.is_switch))
+            .bind(&item.memo)
+            .bind(item.created_at.to_rfc3339())
+            .bind(item.updated_at.to_rfc3339())
+            .bind(i64::from(item.is_deleted))
+            .execute(&mut *tx)
+            .await?;
+        }
+
+        for bean in &snapshot.beans {
+            sqlx::query(
+                "INSERT INTO beans \
+                 (id, name, roastery, roast_date, roast_level, memo, created_at, updated_at, is_deleted) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) \
+                 ON CONFLICT(id) DO UPDATE SET \
+                   name = excluded.name, \
+                   roastery = excluded.roastery, \
+                   roast_date = excluded.roast_date, \
+                   roast_level = excluded.roast_level, \
+                   memo = excluded.memo, \
+                   created_at = excluded.created_at, \
+                   updated_at = excluded.updated_at, \
+                   is_deleted = excluded.is_deleted",
+            )
+            .bind(bean.id.to_string())
+            .bind(&bean.name)
+            .bind(&bean.roastery)
+            .bind(&bean.roast_date)
+            .bind(bean.roast_level.map(|rl| rl.as_str()))
+            .bind(&bean.memo)
+            .bind(bean.created_at.to_rfc3339())
+            .bind(bean.updated_at.to_rfc3339())
+            .bind(i64::from(bean.is_deleted))
+            .execute(&mut *tx)
+            .await?;
+        }
+
+        // Upsert recipes before cupping_notes so FK constraints always hold.
         for recipe in &snapshot.recipes {
             let pours_json = serde_json::to_string(&recipe.pours)?;
+            let grind_json = serde_json::to_string(&recipe.grind)?;
             sqlx::query(
                 "INSERT INTO recipes \
-                 (id, name, grinder, dripper, ref_coffee_g, pours_json, memo, created_at, updated_at, is_deleted) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) \
+                 (id, name, grinder, dripper, filter, is_switch_dripper, grind_json, \
+                  water_temp_min_c, water_temp_max_c, ref_coffee_g, pours_json, memo, \
+                  created_at, updated_at, is_deleted) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15) \
                  ON CONFLICT(id) DO UPDATE SET \
                    name = excluded.name, \
                    grinder = excluded.grinder, \
                    dripper = excluded.dripper, \
+                   filter = excluded.filter, \
+                   is_switch_dripper = excluded.is_switch_dripper, \
+                   grind_json = excluded.grind_json, \
+                   water_temp_min_c = excluded.water_temp_min_c, \
+                   water_temp_max_c = excluded.water_temp_max_c, \
                    ref_coffee_g = excluded.ref_coffee_g, \
                    pours_json = excluded.pours_json, \
                    memo = excluded.memo, \
@@ -414,8 +815,13 @@ impl StorageRepository for SqliteRepository {
             )
             .bind(recipe.id.to_string())
             .bind(&recipe.name)
-            .bind(&recipe.grinder)
+            .bind(recipe.grinder.as_deref().unwrap_or(""))
             .bind(&recipe.dripper)
+            .bind(&recipe.filter)
+            .bind(i64::from(recipe.is_switch_dripper))
+            .bind(grind_json)
+            .bind(recipe.water_temp_min_c)
+            .bind(recipe.water_temp_max_c)
             .bind(recipe.ref_coffee_g)
             .bind(pours_json)
             .bind(&recipe.memo)
@@ -430,21 +836,28 @@ impl StorageRepository for SqliteRepository {
             let scores_json = serde_json::to_string(&note.scores)?;
             sqlx::query(
                 "INSERT INTO cupping_notes \
-                 (id, recipe_id, brewed_at, bean_name, roastery, roast_level, grinder_setting, \
-                  water_temp_c, total_time_sec, actual_coffee_g, actual_water_g, scores_json, \
+                 (id, recipe_id, brewed_at, bean_id, bean_name, roastery, roast_date, roast_level, \
+                  actual_grinder, actual_filter, grinder_setting, actual_micron, water_temp_c, \
+                  total_time_sec, actual_coffee_g, actual_water_g, actual_yield_g, scores_json, \
                   tasting_notes, next_adjustment, created_at, updated_at, is_deleted) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23) \
                  ON CONFLICT(id) DO UPDATE SET \
                    recipe_id = excluded.recipe_id, \
                    brewed_at = excluded.brewed_at, \
+                   bean_id = excluded.bean_id, \
                    bean_name = excluded.bean_name, \
                    roastery = excluded.roastery, \
+                   roast_date = excluded.roast_date, \
                    roast_level = excluded.roast_level, \
+                   actual_grinder = excluded.actual_grinder, \
+                   actual_filter = excluded.actual_filter, \
                    grinder_setting = excluded.grinder_setting, \
+                   actual_micron = excluded.actual_micron, \
                    water_temp_c = excluded.water_temp_c, \
                    total_time_sec = excluded.total_time_sec, \
                    actual_coffee_g = excluded.actual_coffee_g, \
                    actual_water_g = excluded.actual_water_g, \
+                   actual_yield_g = excluded.actual_yield_g, \
                    scores_json = excluded.scores_json, \
                    tasting_notes = excluded.tasting_notes, \
                    next_adjustment = excluded.next_adjustment, \
@@ -455,17 +868,23 @@ impl StorageRepository for SqliteRepository {
             .bind(note.id.to_string())
             .bind(note.recipe_id.to_string())
             .bind(note.brewed_at.to_rfc3339())
+            .bind(note.bean_id.map(|id| id.to_string()))
             .bind(&note.bean_name)
             .bind(&note.roastery)
+            .bind(&note.roast_date)
             .bind(note.roast_level.as_str())
+            .bind(&note.actual_grinder)
+            .bind(&note.actual_filter)
             .bind(&note.grinder_setting)
+            .bind(note.actual_micron.map(i64::from))
             .bind(note.water_temp_c)
             .bind(note.total_time_sec.map(i64::from))
             .bind(note.actual_coffee_g)
             .bind(note.actual_water_g)
+            .bind(note.actual_yield_g)
             .bind(scores_json)
             .bind(&note.tasting_notes)
-            .bind(&note.next_adjustment)
+            .bind(&note.cupping_memo)
             .bind(note.created_at.to_rfc3339())
             .bind(note.updated_at.to_rfc3339())
             .bind(i64::from(note.is_deleted))
@@ -501,26 +920,39 @@ fn ensure_parent_dir(database_url: &str) -> Result<(), StorageError> {
 
 fn row_to_recipe(row: SqliteRow) -> Result<Recipe, StorageError> {
     let id_str: String = row.try_get("id")?;
+    let grinder_raw: String = row.try_get("grinder")?;
+    let is_switch_int: i64 = row.try_get("is_switch_dripper")?;
+    let grind_json_opt: Option<String> = row.try_get("grind_json")?;
     let pours_json: String = row.try_get("pours_json")?;
     let created_str: String = row.try_get("created_at")?;
     let updated_str: String = row.try_get("updated_at")?;
     let is_deleted_int: i64 = row.try_get("is_deleted")?;
 
-    let id = parse_uuid("recipes.id", &id_str)?;
-    let pours: Vec<PourStep> = serde_json::from_str(&pours_json)?;
-    let created_at = parse_datetime("recipes.created_at", &created_str)?;
-    let updated_at = parse_datetime("recipes.updated_at", &updated_str)?;
+    let grinder = if grinder_raw.trim().is_empty() {
+        None
+    } else {
+        Some(grinder_raw)
+    };
+    let grind: GrindSpec = match grind_json_opt.as_deref() {
+        Some(raw) if !raw.trim().is_empty() => serde_json::from_str(raw)?,
+        _ => GrindSpec::default(),
+    };
 
     Ok(Recipe {
-        id,
+        id: parse_uuid("recipes.id", &id_str)?,
         name: row.try_get("name")?,
-        grinder: row.try_get("grinder")?,
+        grinder,
         dripper: row.try_get("dripper")?,
+        filter: row.try_get("filter")?,
+        is_switch_dripper: is_switch_int != 0,
+        grind,
+        water_temp_min_c: row.try_get("water_temp_min_c")?,
+        water_temp_max_c: row.try_get("water_temp_max_c")?,
         ref_coffee_g: row.try_get("ref_coffee_g")?,
-        pours,
+        pours: serde_json::from_str::<Vec<PourStep>>(&pours_json)?,
         memo: row.try_get("memo")?,
-        created_at,
-        updated_at,
+        created_at: parse_datetime("recipes.created_at", &created_str)?,
+        updated_at: parse_datetime("recipes.updated_at", &updated_str)?,
         is_deleted: is_deleted_int != 0,
     })
 }
@@ -528,13 +960,30 @@ fn row_to_recipe(row: SqliteRow) -> Result<Recipe, StorageError> {
 fn row_to_note(row: SqliteRow) -> Result<CuppingNote, StorageError> {
     let id_str: String = row.try_get("id")?;
     let recipe_id_str: String = row.try_get("recipe_id")?;
+    let bean_id_opt: Option<String> = row.try_get("bean_id")?;
     let brewed_str: String = row.try_get("brewed_at")?;
     let roast_str: String = row.try_get("roast_level")?;
+    let actual_micron_opt: Option<i64> = row.try_get("actual_micron")?;
     let total_time_opt: Option<i64> = row.try_get("total_time_sec")?;
     let scores_json: String = row.try_get("scores_json")?;
     let created_str: String = row.try_get("created_at")?;
     let updated_str: String = row.try_get("updated_at")?;
     let is_deleted_int: i64 = row.try_get("is_deleted")?;
+
+    let bean_id = bean_id_opt
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| parse_uuid("cupping_notes.bean_id", s))
+        .transpose()?;
+
+    let actual_micron = actual_micron_opt
+        .map(|val| {
+            u32::try_from(val).map_err(|_| StorageError::DataCorruption {
+                field: "cupping_notes.actual_micron",
+                message: format!("out of u32 range: {val}"),
+            })
+        })
+        .transpose()?;
 
     let total_time_sec = total_time_opt
         .map(|val| {
@@ -549,19 +998,87 @@ fn row_to_note(row: SqliteRow) -> Result<CuppingNote, StorageError> {
         id: parse_uuid("cupping_notes.id", &id_str)?,
         recipe_id: parse_uuid("cupping_notes.recipe_id", &recipe_id_str)?,
         brewed_at: parse_datetime("cupping_notes.brewed_at", &brewed_str)?,
+        bean_id,
         bean_name: row.try_get("bean_name")?,
         roastery: row.try_get("roastery")?,
+        roast_date: row.try_get("roast_date")?,
         roast_level: roast_str.parse::<RoastLevel>()?,
+        actual_grinder: row.try_get("actual_grinder")?,
+        actual_filter: row.try_get("actual_filter")?,
         grinder_setting: row.try_get("grinder_setting")?,
+        actual_micron,
         water_temp_c: row.try_get("water_temp_c")?,
         total_time_sec,
         actual_coffee_g: row.try_get("actual_coffee_g")?,
         actual_water_g: row.try_get("actual_water_g")?,
-        scores: serde_json::from_str::<CuppingScores>(&scores_json)?,
+        actual_yield_g: row.try_get("actual_yield_g")?,
+        scores: parse_scores(&scores_json)?,
         tasting_notes: row.try_get("tasting_notes")?,
-        next_adjustment: row.try_get("next_adjustment")?,
+        cupping_memo: row.try_get("next_adjustment")?,
         created_at: parse_datetime("cupping_notes.created_at", &created_str)?,
         updated_at: parse_datetime("cupping_notes.updated_at", &updated_str)?,
+        is_deleted: is_deleted_int != 0,
+    })
+}
+
+fn parse_scores(raw: &str) -> Result<CuppingScores, StorageError> {
+    if let Ok(scores) = serde_json::from_str::<CuppingScores>(raw) {
+        return Ok(scores);
+    }
+    // Gracefully migrate legacy v0.1.x 7-axis (1..=5) score JSON objects.
+    let val: serde_json::Value = serde_json::from_str(raw)?;
+    let get = |k: &str| val.get(k).and_then(|v| v.as_f64()).unwrap_or(3.0);
+    let legacy_overall = val.get("overall").and_then(|v| v.as_f64()).unwrap_or(4.0);
+    Ok(CuppingScores {
+        acidity: get("acidity"),
+        sweetness: get("sweetness"),
+        bitterness: get("bitterness"),
+        overall_score: (legacy_overall * 20.0).clamp(0.0, 100.0),
+    })
+}
+
+fn row_to_equipment(row: SqliteRow) -> Result<EquipmentItem, StorageError> {
+    let id_str: String = row.try_get("id")?;
+    let kind_str: String = row.try_get("kind")?;
+    let is_switch_int: i64 = row.try_get("is_switch")?;
+    let created_str: String = row.try_get("created_at")?;
+    let updated_str: String = row.try_get("updated_at")?;
+    let is_deleted_int: i64 = row.try_get("is_deleted")?;
+
+    Ok(EquipmentItem {
+        id: parse_uuid("equipment.id", &id_str)?,
+        kind: kind_str.parse::<EquipmentKind>()?,
+        name: row.try_get("name")?,
+        is_switch: is_switch_int != 0,
+        memo: row.try_get("memo")?,
+        created_at: parse_datetime("equipment.created_at", &created_str)?,
+        updated_at: parse_datetime("equipment.updated_at", &updated_str)?,
+        is_deleted: is_deleted_int != 0,
+    })
+}
+
+fn row_to_bean(row: SqliteRow) -> Result<Bean, StorageError> {
+    let id_str: String = row.try_get("id")?;
+    let roast_opt: Option<String> = row.try_get("roast_level")?;
+    let created_str: String = row.try_get("created_at")?;
+    let updated_str: String = row.try_get("updated_at")?;
+    let is_deleted_int: i64 = row.try_get("is_deleted")?;
+
+    let roast_level = roast_opt
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| s.parse::<RoastLevel>())
+        .transpose()?;
+
+    Ok(Bean {
+        id: parse_uuid("beans.id", &id_str)?,
+        name: row.try_get("name")?,
+        roastery: row.try_get("roastery")?,
+        roast_date: row.try_get("roast_date")?,
+        roast_level,
+        memo: row.try_get("memo")?,
+        created_at: parse_datetime("beans.created_at", &created_str)?,
+        updated_at: parse_datetime("beans.updated_at", &updated_str)?,
         is_deleted: is_deleted_int != 0,
     })
 }
