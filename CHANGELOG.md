@@ -5,6 +5,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.2] - 2026-12-25
+
+### Added
+- **Coffee Note aroma score & 4-axis radar chart**: added `aroma` (`향`, `1.0..=5.0`) to `CuppingScores` with backward-compatible default (`3.0`) and upgraded the SVG radar chart to 4 axes (`향`, `산미`, `단맛`, `쓴맛`).
+- **Coffee consumption date (`consumed_date`)**: defaults to the note registration date and can be customized via an explicit checkbox override in Coffee Notes.
+- **Flexible note search, filters & sorting (`NoteSortBy`)**: 2-tier search/filter UI separating text search (product name, roastery, flavor notes, all) from dropdown/date filters (recipe, roast level, consumed date range, created date range), defaulting to `consumed_date DESC, created_at DESC` with ascending/custom sort options.
+- **Bean type (`Single` / `Blend`) & blend composition**: added `BeanType` and `BlendComponent { origin_name, percentage }` with live sum readout and strict 100% validation; blend breakdowns render as bar rows inside the **`자세히 보기`** modal.
+- **Inventory search & shape filters**: Equipment supports text search plus dripper/filter shape filtering; Beans support 2-tier search by product name, roastery, flavor, roast level, bean type, and roast date range.
+- **PR release-environment CI matrix**: `.github/workflows/ci.yml` now tests and builds across Linux (`cofestory-server`), Windows (`x86_64-pc-windows-msvc`), and macOS (`aarch64-apple-darwin` & `x86_64-apple-darwin`) on every PR and push to `main`.
+- **SQLite migration `0004_v0_2_2_extensions.sql`**.
+
+### Changed
+- **Renamed UI terminology**: `"커핑 노트"` → **`"커피 노트"`**, `"원두 이름"` → **`"제품 이름"`**, `"다 마심"` → **`"원두 소진"`**, `"커피 마신 일자"` → **`"커피 섭취 일자"`**.
+- **UI polish**: removed `D+N일` from the Coffee Note bean selector (`제품 이름 (로스터리)`), aligned recipe grind/micron/water temperature inputs in a symmetric 2-column grid (3 rows), and vertically centered compact pour-step badges (`1차`, `2차`, ...).
+- **Official SCA Flavor Wheel v2**: rebuilt the sunburst SVG wheel to match [SCA_TasterWheel_English_8.5x11.pdf](https://atlanticspecialtycoffee.com/wp-content/uploads/SCA_TasterWheel_English_8.5x11.pdf) (clockwise order from `FLORAL`, direct Tier-2 leaves, per-leaf colors with luminance contrast, and outer radial labels).
+
 ## [0.2.1] - 2026-12-25
 
 ### Added

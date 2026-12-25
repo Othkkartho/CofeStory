@@ -103,28 +103,29 @@ CofeStoryProject/
 * `pour_summary`: 예) `4차 | 물: 45-60-60-75g | 간격: 45-45-45초` (1차 단일 추출 시 `간격: -`)
 * `cumulative_water_schedule`: 브루잉 타이머용 차수별 시작 시각(`start_sec`), 차수 물량(`water_g`), 누적 목표 물량(`cumulative_water_g`) 리스트
 
-### 3.2 커핑 노트 (`CuppingNote`) - 변동 변수 및 평가
+### 3.2 커피 노트 (`CuppingNote`) - 변동 변수 및 평가
 
-특정 레시피를 선택하여 실제 추출한 기록과 맛 평가 데이터입니다.
+특정 레시피를 선택하여 실제 추출한 기록과 맛 평가 데이터입니다. (내부 구조체명은 하위 호환성을 위해 `CuppingNote`를 유지합니다.)
 
 | 필드명 | 타입 | 설명 | 비고 |
 | :--- | :--- | :--- | :--- |
 | `id` | `Uuid` | 노트 고유 식별자 | PK |
 | `recipe_id` | `Uuid` | 참조하는 고정 레시피 ID | FK (`recipes.id`) |
 | `brewed_at` | `DateTime<Utc>` | 추출 일시 |  |
-| `bean_name` | `String` | 원두명 | 필수 |
+| `consumed_date` | `Option<String>` | **커피 섭취 일자** (`YYYY-MM-DD`) | 기본값: 등록 일자(`created_at`)와 동일 |
+| `bean_name` | `String` | 제품 이름 (저장된 원두에서 불러옴) | 필수 |
 | `roastery` | `Option<String>` | 로스터리 | 선택 |
 | `roast_level` | `RoastLevel` | 배전도 (`Light`, `MediumLight`, `Medium`, `MediumDark`, `Dark`) |  |
 | `grinder_setting` | `String` | **그라인더 단계** (예: "24 클릭", "4.5") | **변동 변수**, 필수 |
 | `water_temp_c` | `f64` | **물 온도 (°C)** | **변동 변수**, `0.0..=100.0` |
 | `total_time_sec` | `Option<u32>` | 총 추출 시간 (초) | 브루잉 타이머 연동 가능 |
-| `actual_coffee_g` | `f64` | 실제 사용된 커피 양 (g) | 오차 계산용, `> 0` |
-| `actual_water_g` | `f64` | 실제 부은 총 물량 (g) | 오차 계산용, `> 0` |
-| `scores` | `CuppingScores` | 맛 평가 (`산미`, `단맛`, `쓴맛` `1.0..=5.0`) + **종합 점수 (`0.0..=100.0`)** | 3축 삼각형 차트 |
+| `actual_coffee_g` | `f64` | 사용된 커피 양 (g) | 오차 계산용, `> 0` |
+| `actual_water_g` | `f64` | 부은 총 물량 (g) | 오차 계산용, `> 0` |
+| `scores` | `CuppingScores` | 맛 평가 (`향`, `산미`, `단맛`, `쓴맛` `1.0..=5.0`) + **종합 점수 (`0.0..=100.0`)** | 4축 레이더 차트 |
 | `tasting_notes` | `Option<String>` | 향미 노트 (직접 기록, 플레이버 휠은 별도 참고 탭) | 선택 |
 | `cupping_memo` | `Option<String>` | 커핑 메모 | 선택 |
-| `actual_grinder` / `actual_filter` | `Option<String>` | 실제 사용 그라인더 / 필터 | 선택 (자동 저장) |
-| `actual_micron` | `Option<u32>` | 실제 분쇄 입도 (µm) | 선택 |
+| `actual_grinder` / `actual_filter` | `Option<String>` | 사용 그라인더 / 필터 | 선택 (자동 저장) |
+| `actual_micron` | `Option<u32>` | 분쇄 입도 (µm) | 선택 |
 | `actual_yield_g` | `Option<f64>` | 최종 추출량 / 커피 나온 양 (g) | 수율비 계산용 |
 | `roast_date` / `bean_id` | `Option<String>` / `Option<Uuid>` | 로스팅 날짜(`YYYY-MM-DD`) / 저장 원두 참조 | 선택 |
 | `created_at` | `DateTime<Utc>` | 생성 일시 | 동기화/감사 기준 |
@@ -133,26 +134,34 @@ CofeStoryProject/
 
 **`CuppingScores` 구조체:**
 
-* `acidity` (산미), `sweetness` (단맛), `bitterness` (쓴맛): 각 `1.0..=5.0` (UI 0.5점 단위)
+* `aroma` (향, 기본 `3.0`), `acidity` (산미), `sweetness` (단맛), `bitterness` (쓴맛): 각 `1.0..=5.0` (UI 0.5점 단위)
 * `overall_score` (종합 점수): `0.0..=100.0` (100점 만점, 기본 `80.0`)
-* 파생 계산: `taste_average()` (3개 맛 평균), `as_taste_axes()` (3축 차트용 좌표)
+* 파생 계산: `taste_average()` (4개 항목 평균), `as_taste_axes()` (4축 레이더 차트용 좌표)
 
 **자동 계산 파생 필드 (Core 로직, DB 비저장):**
 
+* `effective_consumed_date()`: `consumed_date`가 있으면 해당 값, 없으면 `created_at` 기준 날짜(`YYYY-MM-DD`)
 * `coffee_diff_g`: `actual_coffee_g - recipe.ref_coffee_g`
 * `water_diff_g`: `actual_water_g - recipe.ref_total_water_g`
 * `yield_diff_g`: `actual_yield_g - recipe.ref_yield_g` (둘 다 존재할 때 계산)
 * `actual_ratio`: `actual_water_g / actual_coffee_g` (표시 형식: `1 : 15.0`)
 * `yield_ratio`: `actual_yield_g / actual_coffee_g`
 
+**목록 정렬 (`NoteSortBy`) 및 검색 (`NoteFilter`):**
+
+* 기본 정렬: `ConsumedDateDesc` (**커피 섭취 일자 내림차순 → 등록 일시 내림차순**). 오름차순 및 점수/등록일 기준 사용자 지정 정렬 지원.
+* 검색 필터: 제품 이름(`bean_q`), 로스터리(`roastery_q`), 향미 노트(`tasting_q`), 통합 검색(`q`), 기준 레시피(`recipe_id`), 배전도(`roast_level`), 커피 섭취 일자 범위(`consumed_from`~`consumed_to`), 등록 일자 범위(`created_from`~`created_to`).
+
 ### 3.3 기물(`EquipmentItem`) 및 원두(`Bean`) 관리
 
 * **`EquipmentItem`**: `kind`(`grinder`, `dripper`, `filter`), `name`, `is_switch`(스위치 드리퍼 여부), `dripper_shape`(`cone` / `flat_bottom` / `hybrid`, 선택), `filter_shape`(`cone` / `flat_bottom`, 선택), `memo`, `is_deleted`.
-  * 레시피·커핑 노트 작성 시 입력한 새 기물명은 대소문자 구분 없이 중복을 피해 자동 등록됩니다.
+  * 레시피·커피 노트 작성 시 입력한 새 기물명은 대소문자 구분 없이 중복을 피해 자동 등록됩니다.
+  * 기물 관리에서 이름, 드리퍼 형태, 필터 형태로 검색/필터할 수 있습니다.
   * 드리퍼에 형태가 지정되어 있으면 필터 `ComboBox`에는 호환 필터만 표시됩니다(`cone` → `cone`, `flat_bottom` → `flat_bottom`, `hybrid` → `cone` & `flat_bottom`).
-* **`Bean`**: `name`, `roastery`, `roast_date`(`YYYY-MM-DD`), `roast_level`, `flavor_notes`, `memo`, `recommended_degassing_date`(`YYYY-MM-DD`), `is_archived`(다 마심/아카이빙), 로스터 지표 5단계 구 형태·0.5 단위(`acidity`, `body`, `fermentation`, `0.5..=5.0`), 세부 산지(`region`, `farm`, `washing_station`, `producer`, `altitude`), `image_data_url`(무압축 원본 클립보드 붙여넣기/파일, 최대 30MB, 클릭 시 원본 크기 라이트박스 확대), `purchase_url`, `is_deleted`.
-  * 기본 카드에는 핵심 정보 + 로스팅 경과일(`D+N일`) + 향미 + `다 마심` 토글만 표시하고, 메모·이미지·링크·산지·로스터 지표는 **`자세히 보기`** 모달에서 확인합니다.
-  * 아카이빙된 원두는 커핑 노트의 원두 선택 목록에서 자동으로 제외됩니다.
+* **`Bean`**: `name`(제품 이름), `roastery`, `roast_date`(`YYYY-MM-DD`), `roast_level`, `bean_type`(`single` / `blend`), `blend_components`(`Vec<BlendComponent>`, 블렌드 시 비율 합계 **100%** 검증), `flavor_notes`, `memo`, `recommended_degassing_date`(`YYYY-MM-DD`), `is_archived`(원두 소진/아카이빙), 로스터 지표 5단계 구 형태·0.5 단위(`acidity`, `body`, `fermentation`, `0.5..=5.0`), 세부 산지(`region`, `farm`, `washing_station`, `producer`, `altitude`), `image_data_url`(무압축 원본 클립보드 붙여넣기/파일, 최대 30MB, 클릭 시 원본 크기 라이트박스 확대), `purchase_url`, `is_deleted`.
+  * 원두 관리에서 제품 이름, 로스팅 업체, 향미, 배전도, 원두 구분(싱글/블렌드), 로스팅 날짜 범위로 검색/필터할 수 있습니다.
+  * 기본 카드에는 핵심 정보 + 로스팅 경과일(`D+N일`) + 향미 + `원두 소진` 토글만 표시하고, 블렌드 구성 비율·메모·이미지·링크·산지·로스터 지표는 **`자세히 보기`** 모달에서 확인합니다.
+  * 아카이빙된 원두는 커피 노트의 원두 선택 목록에서 자동으로 제외되며, 선택 드롭다운은 `제품 이름 (로스터리)` 형식으로 표시합니다.
 
 ### 3.4 브루잉 타이머 (Brew Timer)
 
@@ -173,7 +182,7 @@ CofeStoryProject/
 | `GET` | `/api/recipes/{id}` | 레시피 단건 조회 |
 | `PUT` | `/api/recipes/{id}` | 레시피 수정 |
 | `DELETE` | `/api/recipes/{id}` | 레시피 소프트 삭제 |
-| `GET` | `/api/notes` | 커핑 노트 목록 조회 (`?recipe_id=&roast_level=&q=`) |
+| `GET` | `/api/notes` | 커피 노트 목록 조회 (`?recipe_id=&roast_level=&q=&bean_q=&roastery_q=&tasting_q=&consumed_from=&consumed_to=&created_from=&created_to=&sort_by=`) |
 | `POST` | `/api/notes` | 커핑 노트 생성 |
 | `GET` | `/api/notes/{id}` | 커핑 노트 단건 조회 |
 | `PUT` | `/api/notes/{id}` | 커핑 노트 수정 |
@@ -210,14 +219,15 @@ CofeStoryProject/
 
 * **프레임워크**: Leptos CSR (Rust WASM + Trunk) + 자체 완결형 Modern CSS (Node/외부 CDN 빌드 의존성 없음).
 * **테마**: 스페셜티 커피 감성의 라이트/다크 컬러 토큰 (`color-scheme: light dark`, `light-dark()` + `prefers-color-scheme` 폴백), 설정 화면에서 3상태 테마 전환(`시스템`, `라이트`, `다크`).
-* **반응형 레이아웃**: 데스크톱 좌측 사이드바 + 메인 워크스페이스, 모바일(`<= 768px`) 하단 고정 탭 내비게이션.
-* **접근성 및 모던 웹 표준**: 네이티브 `<dialog>`(`showModal()`), `<search>` 필터 폼, `<fieldset>`/`<legend>` 라디오 그룹, `:user-invalid` 지연 유효성 검증, 48px 최소 터치 타겟, 7축 SVG 커핑 레이더 차트.
+* **플레이버 휠**: 공식 [SCA Taster's Flavor Wheel v2 PDF](https://atlanticspecialtycoffee.com/wp-content/uploads/SCA_TasterWheel_English_8.5x11.pdf) 기준 9대 카테고리, Tier-2 리프 노드, 개별 색상/명도 대비 텍스트, 외부 방사형 라벨이 적용된 인터랙티브 선버스트 SVG.
+* **반응형 레이아웃**: 데스크톱 좌측 사이드바 + 메인 워크스페이스, 모바일(`<= 820px`) 하단 고정 탭 내비게이션.
+* **접근성 및 모던 웹 표준**: 네이티브 `<dialog>`(`showModal()`), `<search>` 필터 폼, `<fieldset>`/`<legend>` 라디오 그룹, `:user-invalid` 지연 유효성 검증, 48px 최소 터치 타겟, 4축 SVG 커피 노트 레이더 차트(`향`, `산미`, `단맛`, `쓴맛`).
 
 ---
 
 ## 7. 빌드 및 배포 전략 (CI/CD)
 
-GitHub Actions로 PR 검증(CI) 및 `main` 브랜치 병합 시 릴리즈 빌드(CD)를 자동화합니다.
+GitHub Actions로 PR 검증(CI) 및 `main` 브랜치 병합 시 릴리즈 빌드(CD)를 자동화합니다. PR 생성 시에도 각 릴리즈 환경(Linux 서버, Windows `x86_64`, macOS `arm64`/`x86_64`)의 빌드 및 테스트를 함께 검증합니다.
 
 | 타겟 플랫폼 | 빌드 도구 / 타겟 트리플 | 산출물 |
 | :--- | :--- | :--- |
