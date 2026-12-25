@@ -31,6 +31,14 @@ pub struct NotesQueryParams {
     pub recipe_id: Option<String>,
     pub roast_level: Option<String>,
     pub q: Option<String>,
+    pub bean_q: Option<String>,
+    pub roastery_q: Option<String>,
+    pub tasting_q: Option<String>,
+    pub consumed_from: Option<String>,
+    pub consumed_to: Option<String>,
+    pub created_from: Option<String>,
+    pub created_to: Option<String>,
+    pub sort_by: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -104,10 +112,27 @@ pub async fn list_notes(
         .map(|s| s.parse::<RoastLevel>())
         .transpose()?;
 
+    let sort_by = params
+        .sort_by
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.parse::<cofestory_core::NoteSortBy>())
+        .transpose()?
+        .unwrap_or_default();
+
     let filter = NoteFilter {
         recipe_id,
         roast_level,
         q: params.q,
+        bean_q: params.bean_q,
+        roastery_q: params.roastery_q,
+        tasting_q: params.tasting_q,
+        consumed_from: params.consumed_from,
+        consumed_to: params.consumed_to,
+        created_from: params.created_from,
+        created_to: params.created_to,
+        sort_by,
     };
 
     Ok(Json(state.repo.list_notes(&filter).await?))

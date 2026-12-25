@@ -4,10 +4,11 @@ use std::str::FromStr;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use cofestory_core::{
-    Bean, CreateBeanRequest, CreateCuppingNoteRequest, CreateEquipmentRequest, CreateRecipeRequest,
-    CuppingNote, CuppingScores, DripperShape, EquipmentItem, EquipmentKind, FilterShape, GrindSpec,
-    NoteFilter, PourStep, Recipe, RoastLevel, SyncSnapshot, UpdateBeanRequest,
-    UpdateCuppingNoteRequest, UpdateEquipmentRequest, UpdateRecipeRequest,
+    Bean, BeanType, BlendComponent, CreateBeanRequest, CreateCuppingNoteRequest,
+    CreateEquipmentRequest, CreateRecipeRequest, CuppingNote, CuppingScores, DripperShape,
+    EquipmentItem, EquipmentKind, FilterShape, GrindSpec, NoteFilter, NoteSortBy, PourStep, Recipe,
+    RoastLevel, SyncSnapshot, UpdateBeanRequest, UpdateCuppingNoteRequest, UpdateEquipmentRequest,
+    UpdateRecipeRequest,
 };
 use sqlx::Row;
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePool, SqlitePoolOptions, SqliteRow};
@@ -100,7 +101,7 @@ impl SqliteRepository {
         id: Uuid,
     ) -> Result<Option<CuppingNote>, StorageError> {
         let row = sqlx::query(
-            "SELECT id, recipe_id, brewed_at, bean_id, bean_name, roastery, roast_date, \
+            "SELECT id, recipe_id, brewed_at, consumed_date, bean_id, bean_name, roastery, roast_date, \
                     roast_level, actual_grinder, actual_filter, grinder_setting, actual_micron, \
                     water_temp_c, total_time_sec, actual_coffee_g, actual_water_g, \
                     actual_yield_g, scores_json, tasting_notes, next_adjustment, \
@@ -132,7 +133,7 @@ impl SqliteRepository {
 
     async fn get_bean_including_deleted(&self, id: Uuid) -> Result<Option<Bean>, StorageError> {
         let row = sqlx::query(
-            "SELECT id, name, roastery, roast_date, roast_level, flavor_notes, memo, \
+            "SELECT id, name, bean_type, blend_components_json, roastery, roast_date, roast_level, flavor_notes, memo, \
                     CAST(acidity AS REAL) AS acidity, CAST(body AS REAL) AS body, CAST(fermentation AS REAL) AS fermentation, recommended_degassing_date, is_archived, \
                     image_data_url, purchase_url, region, farm, washing_station, producer, \
                     altitude, created_at, updated_at, is_deleted \
@@ -293,24 +294,37 @@ impl StorageRepository for SqliteRepository {
 
     async fn list_notes(&self, filter: &NoteFilter) -> Result<Vec<CuppingNote>, StorageError> {
         let rows = sqlx::query(
-            "SELECT id, recipe_id, brewed_at, bean_id, bean_name, roastery, roast_date, \
+            "SELECT id, recipe_id, brewed_at, consumed_date, bean_id, bean_name, roastery, roast_date, \
                     roast_level, actual_grinder, actual_filter, grinder_setting, actual_micron, \
                     water_temp_c, total_time_sec, actual_coffee_g, actual_water_g, \
                     actual_yield_g, scores_json, tasting_notes, next_adjustment, \
                     created_at, updated_at, is_deleted \
              FROM cupping_notes \
-             WHERE is_deleted = 0 \
-             ORDER BY brewed_at DESC, updated_at DESC",
+             WHERE is_deleted = 0",
         )
         .fetch_all(&self.pool)
         .await?;
 
-        let query = filter
-            .q
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_lowercase);
+        let norm = |s: &Option<String>| {
+            s.as_deref()
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(str::to_lowercase)
+        };
+        let norm_date = |s: &Option<String>| {
+            s.as_deref()
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(ToString::to_string)
+        };
+        let query = norm(&filter.q);
+        let bean_q = norm(&filter.bean_q);
+        let roastery_q = norm(&filter.roastery_q);
+        let tasting_q = norm(&filter.tasting_q);
+        let consumed_from = norm_date(&filter.consumed_from);
+        let consumed_to = norm_date(&filter.consumed_to);
+        let created_from = norm_date(&filter.created_from);
+        let created_to = norm_date(&filter.created_to);
 
         let mut notes = Vec::new();
         for row in rows {
@@ -322,6 +336,53 @@ impl StorageRepository for SqliteRepository {
             }
             if let Some(roast_level) = filter.roast_level
                 && note.roast_level != roast_level
+            {
+                continue;
+            }
+            if let Some(ref bq) = bean_q
+                && !note.bean_name.to_lowercase().contains(bq)
+            {
+                continue;
+            }
+            if let Some(ref rq) = roastery_q
+                && !note
+                    .roastery
+                    .as_deref()
+                    .unwrap_or("")
+                    .to_lowercase()
+                    .contains(rq)
+            {
+                continue;
+            }
+            if let Some(ref tq) = tasting_q
+                && !note
+                    .tasting_notes
+                    .as_deref()
+                    .unwrap_or("")
+                    .to_lowercase()
+                    .contains(tq)
+            {
+                continue;
+            }
+            let consumed = note.effective_consumed_date();
+            if let Some(ref from) = consumed_from
+                && consumed.as_str() < from.as_str()
+            {
+                continue;
+            }
+            if let Some(ref to) = consumed_to
+                && consumed.as_str() > to.as_str()
+            {
+                continue;
+            }
+            let created_date = note.created_at.format("%Y-%m-%d").to_string();
+            if let Some(ref from) = created_from
+                && created_date.as_str() < from.as_str()
+            {
+                continue;
+            }
+            if let Some(ref to) = created_to
+                && created_date.as_str() > to.as_str()
             {
                 continue;
             }
@@ -344,6 +405,34 @@ impl StorageRepository for SqliteRepository {
             notes.push(note);
         }
 
+        notes.sort_by(|a, b| match filter.sort_by {
+            NoteSortBy::ConsumedDateDesc => b
+                .effective_consumed_date()
+                .cmp(&a.effective_consumed_date())
+                .then_with(|| b.created_at.cmp(&a.created_at)),
+            NoteSortBy::ConsumedDateAsc => a
+                .effective_consumed_date()
+                .cmp(&b.effective_consumed_date())
+                .then_with(|| a.created_at.cmp(&b.created_at)),
+            NoteSortBy::CreatedAtDesc => b.created_at.cmp(&a.created_at),
+            NoteSortBy::CreatedAtAsc => a.created_at.cmp(&b.created_at),
+            NoteSortBy::OverallScoreDesc => b
+                .scores
+                .overall_score
+                .total_cmp(&a.scores.overall_score)
+                .then_with(|| b.created_at.cmp(&a.created_at)),
+            NoteSortBy::OverallScoreAsc => a
+                .scores
+                .overall_score
+                .total_cmp(&b.scores.overall_score)
+                .then_with(|| a.created_at.cmp(&b.created_at)),
+            NoteSortBy::BeanNameAsc => a
+                .bean_name
+                .to_lowercase()
+                .cmp(&b.bean_name.to_lowercase())
+                .then_with(|| b.created_at.cmp(&a.created_at)),
+        });
+
         Ok(notes)
     }
 
@@ -365,15 +454,16 @@ impl StorageRepository for SqliteRepository {
 
         sqlx::query(
             "INSERT INTO cupping_notes \
-             (id, recipe_id, brewed_at, bean_id, bean_name, roastery, roast_date, roast_level, \
+             (id, recipe_id, brewed_at, consumed_date, bean_id, bean_name, roastery, roast_date, roast_level, \
               actual_grinder, actual_filter, grinder_setting, actual_micron, water_temp_c, \
               total_time_sec, actual_coffee_g, actual_water_g, actual_yield_g, scores_json, \
               tasting_notes, next_adjustment, created_at, updated_at, is_deleted) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)",
         )
         .bind(note.id.to_string())
         .bind(note.recipe_id.to_string())
         .bind(note.brewed_at.to_rfc3339())
+        .bind(&note.consumed_date)
         .bind(note.bean_id.map(|id| id.to_string()))
         .bind(&note.bean_name)
         .bind(&note.roastery)
@@ -414,16 +504,17 @@ impl StorageRepository for SqliteRepository {
 
         sqlx::query(
             "UPDATE cupping_notes \
-             SET recipe_id = ?1, brewed_at = ?2, bean_id = ?3, bean_name = ?4, roastery = ?5, \
-                 roast_date = ?6, roast_level = ?7, actual_grinder = ?8, actual_filter = ?9, \
-                 grinder_setting = ?10, actual_micron = ?11, water_temp_c = ?12, \
-                 total_time_sec = ?13, actual_coffee_g = ?14, actual_water_g = ?15, \
-                 actual_yield_g = ?16, scores_json = ?17, tasting_notes = ?18, \
-                 next_adjustment = ?19, updated_at = ?20 \
-             WHERE id = ?21 AND is_deleted = 0",
+             SET recipe_id = ?1, brewed_at = ?2, consumed_date = ?3, bean_id = ?4, bean_name = ?5, roastery = ?6, \
+                 roast_date = ?7, roast_level = ?8, actual_grinder = ?9, actual_filter = ?10, \
+                 grinder_setting = ?11, actual_micron = ?12, water_temp_c = ?13, \
+                 total_time_sec = ?14, actual_coffee_g = ?15, actual_water_g = ?16, \
+                 actual_yield_g = ?17, scores_json = ?18, tasting_notes = ?19, \
+                 next_adjustment = ?20, updated_at = ?21 \
+             WHERE id = ?22 AND is_deleted = 0",
         )
         .bind(note.recipe_id.to_string())
         .bind(note.brewed_at.to_rfc3339())
+        .bind(&note.consumed_date)
         .bind(note.bean_id.map(|id| id.to_string()))
         .bind(&note.bean_name)
         .bind(&note.roastery)
@@ -615,7 +706,7 @@ impl StorageRepository for SqliteRepository {
 
     async fn list_beans(&self) -> Result<Vec<Bean>, StorageError> {
         let rows = sqlx::query(
-            "SELECT id, name, roastery, roast_date, roast_level, flavor_notes, memo, \
+            "SELECT id, name, bean_type, blend_components_json, roastery, roast_date, roast_level, flavor_notes, memo, \
                     CAST(acidity AS REAL) AS acidity, CAST(body AS REAL) AS body, CAST(fermentation AS REAL) AS fermentation, recommended_degassing_date, is_archived, \
                     image_data_url, purchase_url, region, farm, washing_station, producer, \
                     altitude, created_at, updated_at, is_deleted \
@@ -638,16 +729,19 @@ impl StorageRepository for SqliteRepository {
 
     async fn create_bean(&self, req: CreateBeanRequest) -> Result<Bean, StorageError> {
         let bean = Bean::from_create_request(req, Utc::now())?;
+        let blend_json = serde_json::to_string(&bean.blend_components)?;
         sqlx::query(
             "INSERT INTO beans \
-             (id, name, roastery, roast_date, roast_level, flavor_notes, memo, \
+             (id, name, bean_type, blend_components_json, roastery, roast_date, roast_level, flavor_notes, memo, \
               acidity, body, fermentation, recommended_degassing_date, is_archived, \
               image_data_url, purchase_url, region, farm, washing_station, producer, \
               altitude, created_at, updated_at, is_deleted) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)",
         )
         .bind(bean.id.to_string())
         .bind(&bean.name)
+        .bind(bean.bean_type.as_str())
+        .bind(blend_json)
         .bind(&bean.roastery)
         .bind(&bean.roast_date)
         .bind(bean.roast_level.map(|rl| rl.as_str()))
@@ -677,17 +771,21 @@ impl StorageRepository for SqliteRepository {
     async fn update_bean(&self, id: Uuid, req: UpdateBeanRequest) -> Result<Bean, StorageError> {
         let mut bean = self.get_bean(id).await?;
         bean.apply_update(req, Utc::now())?;
+        let blend_json = serde_json::to_string(&bean.blend_components)?;
 
         sqlx::query(
             "UPDATE beans \
-             SET name = ?1, roastery = ?2, roast_date = ?3, roast_level = ?4, flavor_notes = ?5, \
-                 memo = ?6, acidity = ?7, body = ?8, fermentation = ?9, \
-                 recommended_degassing_date = ?10, is_archived = ?11, image_data_url = ?12, \
-                 purchase_url = ?13, region = ?14, farm = ?15, washing_station = ?16, \
-                 producer = ?17, altitude = ?18, updated_at = ?19 \
-             WHERE id = ?20 AND is_deleted = 0",
+             SET name = ?1, bean_type = ?2, blend_components_json = ?3, roastery = ?4, \
+                 roast_date = ?5, roast_level = ?6, flavor_notes = ?7, \
+                 memo = ?8, acidity = ?9, body = ?10, fermentation = ?11, \
+                 recommended_degassing_date = ?12, is_archived = ?13, image_data_url = ?14, \
+                 purchase_url = ?15, region = ?16, farm = ?17, washing_station = ?18, \
+                 producer = ?19, altitude = ?20, updated_at = ?21 \
+             WHERE id = ?22 AND is_deleted = 0",
         )
         .bind(&bean.name)
+        .bind(bean.bean_type.as_str())
+        .bind(blend_json)
         .bind(&bean.roastery)
         .bind(&bean.roast_date)
         .bind(bean.roast_level.map(|rl| rl.as_str()))
@@ -737,7 +835,7 @@ impl StorageRepository for SqliteRepository {
         .await?;
 
         let note_rows = sqlx::query(
-            "SELECT id, recipe_id, brewed_at, bean_id, bean_name, roastery, roast_date, \
+            "SELECT id, recipe_id, brewed_at, consumed_date, bean_id, bean_name, roastery, roast_date, \
                     roast_level, actual_grinder, actual_filter, grinder_setting, actual_micron, \
                     water_temp_c, total_time_sec, actual_coffee_g, actual_water_g, \
                     actual_yield_g, scores_json, tasting_notes, next_adjustment, \
@@ -756,7 +854,7 @@ impl StorageRepository for SqliteRepository {
         .await?;
 
         let bean_rows = sqlx::query(
-            "SELECT id, name, roastery, roast_date, roast_level, flavor_notes, memo, \
+            "SELECT id, name, bean_type, blend_components_json, roastery, roast_date, roast_level, flavor_notes, memo, \
                     CAST(acidity AS REAL) AS acidity, CAST(body AS REAL) AS body, CAST(fermentation AS REAL) AS fermentation, recommended_degassing_date, is_archived, \
                     image_data_url, purchase_url, region, farm, washing_station, producer, \
                     altitude, created_at, updated_at, is_deleted \
@@ -822,15 +920,18 @@ impl StorageRepository for SqliteRepository {
         }
 
         for bean in &snapshot.beans {
+            let blend_json = serde_json::to_string(&bean.blend_components)?;
             sqlx::query(
                 "INSERT INTO beans \
-                 (id, name, roastery, roast_date, roast_level, flavor_notes, memo, \
+                 (id, name, bean_type, blend_components_json, roastery, roast_date, roast_level, flavor_notes, memo, \
                   acidity, body, fermentation, recommended_degassing_date, is_archived, \
                   image_data_url, purchase_url, region, farm, washing_station, producer, \
                   altitude, created_at, updated_at, is_deleted) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24) \
                  ON CONFLICT(id) DO UPDATE SET \
                    name = excluded.name, \
+                   bean_type = excluded.bean_type, \
+                   blend_components_json = excluded.blend_components_json, \
                    roastery = excluded.roastery, \
                    roast_date = excluded.roast_date, \
                    roast_level = excluded.roast_level, \
@@ -854,6 +955,8 @@ impl StorageRepository for SqliteRepository {
             )
             .bind(bean.id.to_string())
             .bind(&bean.name)
+            .bind(bean.bean_type.as_str())
+            .bind(blend_json)
             .bind(&bean.roastery)
             .bind(&bean.roast_date)
             .bind(bean.roast_level.map(|rl| rl.as_str()))
@@ -929,14 +1032,15 @@ impl StorageRepository for SqliteRepository {
             let scores_json = serde_json::to_string(&note.scores)?;
             sqlx::query(
                 "INSERT INTO cupping_notes \
-                 (id, recipe_id, brewed_at, bean_id, bean_name, roastery, roast_date, roast_level, \
+                 (id, recipe_id, brewed_at, consumed_date, bean_id, bean_name, roastery, roast_date, roast_level, \
                   actual_grinder, actual_filter, grinder_setting, actual_micron, water_temp_c, \
                   total_time_sec, actual_coffee_g, actual_water_g, actual_yield_g, scores_json, \
                   tasting_notes, next_adjustment, created_at, updated_at, is_deleted) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24) \
                  ON CONFLICT(id) DO UPDATE SET \
                    recipe_id = excluded.recipe_id, \
                    brewed_at = excluded.brewed_at, \
+                   consumed_date = excluded.consumed_date, \
                    bean_id = excluded.bean_id, \
                    bean_name = excluded.bean_name, \
                    roastery = excluded.roastery, \
@@ -961,6 +1065,7 @@ impl StorageRepository for SqliteRepository {
             .bind(note.id.to_string())
             .bind(note.recipe_id.to_string())
             .bind(note.brewed_at.to_rfc3339())
+            .bind(&note.consumed_date)
             .bind(note.bean_id.map(|id| id.to_string()))
             .bind(&note.bean_name)
             .bind(&note.roastery)
@@ -1092,6 +1197,7 @@ fn row_to_note(row: SqliteRow) -> Result<CuppingNote, StorageError> {
         id: parse_uuid("cupping_notes.id", &id_str)?,
         recipe_id: parse_uuid("cupping_notes.recipe_id", &recipe_id_str)?,
         brewed_at: parse_datetime("cupping_notes.brewed_at", &brewed_str)?,
+        consumed_date: row.try_get("consumed_date")?,
         bean_id,
         bean_name: row.try_get("bean_name")?,
         roastery: row.try_get("roastery")?,
@@ -1124,6 +1230,7 @@ fn parse_scores(raw: &str) -> Result<CuppingScores, StorageError> {
     let get = |k: &str| val.get(k).and_then(|v| v.as_f64()).unwrap_or(3.0);
     let legacy_overall = val.get("overall").and_then(|v| v.as_f64()).unwrap_or(4.0);
     Ok(CuppingScores {
+        aroma: get("aroma"),
         acidity: get("acidity"),
         sweetness: get("sweetness"),
         bitterness: get("bitterness"),
@@ -1168,6 +1275,8 @@ fn row_to_equipment(row: SqliteRow) -> Result<EquipmentItem, StorageError> {
 
 fn row_to_bean(row: SqliteRow) -> Result<Bean, StorageError> {
     let id_str: String = row.try_get("id")?;
+    let bean_type_opt: Option<String> = row.try_get("bean_type")?;
+    let blend_json_opt: Option<String> = row.try_get("blend_components_json")?;
     let roast_opt: Option<String> = row.try_get("roast_level")?;
     let acidity: Option<f64> = row.try_get("acidity")?;
     let body: Option<f64> = row.try_get("body")?;
@@ -1176,6 +1285,18 @@ fn row_to_bean(row: SqliteRow) -> Result<Bean, StorageError> {
     let created_str: String = row.try_get("created_at")?;
     let updated_str: String = row.try_get("updated_at")?;
     let is_deleted_int: i64 = row.try_get("is_deleted")?;
+
+    let bean_type = bean_type_opt
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| s.parse::<BeanType>())
+        .transpose()?
+        .unwrap_or_default();
+
+    let blend_components: Vec<BlendComponent> = match blend_json_opt.as_deref() {
+        Some(raw) if !raw.trim().is_empty() => serde_json::from_str(raw)?,
+        _ => Vec::new(),
+    };
 
     let roast_level = roast_opt
         .as_deref()
@@ -1186,6 +1307,8 @@ fn row_to_bean(row: SqliteRow) -> Result<Bean, StorageError> {
     Ok(Bean {
         id: parse_uuid("beans.id", &id_str)?,
         name: row.try_get("name")?,
+        bean_type,
+        blend_components,
         roastery: row.try_get("roastery")?,
         roast_date: row.try_get("roast_date")?,
         roast_level,

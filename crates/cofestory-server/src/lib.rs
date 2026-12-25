@@ -195,6 +195,7 @@ mod tests {
         let note_req = CreateCuppingNoteRequest {
             recipe_id: recipe.id,
             brewed_at: None,
+            consumed_date: Some("2026-12-24".to_string()),
             bean_id: Some(bean.id),
             bean_name: bean.name.clone(),
             roastery: bean.roastery.clone(),
@@ -210,6 +211,7 @@ mod tests {
             actual_water_g: 241.0,
             actual_yield_g: Some(208.0),
             scores: CuppingScores {
+                aroma: 4.0,
                 acidity: 4.5,
                 sweetness: 4.0,
                 bitterness: 2.0,

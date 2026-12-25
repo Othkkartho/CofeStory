@@ -74,6 +74,7 @@ mod tests {
         CreateCuppingNoteRequest {
             recipe_id,
             brewed_at: None,
+            consumed_date: None,
             bean_id: None,
             bean_name: bean_name.to_string(),
             roastery: Some("Roast Lab".to_string()),
@@ -89,6 +90,7 @@ mod tests {
             actual_water_g: 242.0,
             actual_yield_g: Some(210.0),
             scores: CuppingScores {
+                aroma: 4.0,
                 acidity: 4.5,
                 sweetness: 4.0,
                 bitterness: 2.0,
@@ -171,6 +173,8 @@ mod tests {
         let bean = repo
             .create_bean(CreateBeanRequest {
                 name: "Ethiopia Guji".to_string(),
+                bean_type: cofestory_core::BeanType::Single,
+                blend_components: Vec::new(),
                 roastery: Some("Roast Lab".to_string()),
                 roast_date: Some("2026-12-20".to_string()),
                 roast_level: Some(RoastLevel::Light),
