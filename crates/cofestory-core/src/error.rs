@@ -21,9 +21,21 @@ pub enum CoreError {
     #[error("Water temperature must be between 0.0 and 100.0 °C (got {value}).")]
     InvalidWaterTemperature { value: f64 },
 
+    #[error("Invalid range for '{field}': minimum must be less than or equal to maximum.")]
+    InvalidRange { field: &'static str },
+
     #[error("Cupping score '{field}' must be between 1.0 and 5.0 (got {value}).")]
     InvalidScore { field: &'static str, value: f64 },
 
+    #[error("Overall cupping score must be between 0.0 and 100.0 (got {value}).")]
+    InvalidOverallScore { value: f64 },
+
     #[error("Invalid roast level value: '{value}'.")]
     InvalidRoastLevel { value: String },
+
+    #[error("Invalid equipment kind value: '{value}'.")]
+    InvalidEquipmentKind { value: String },
+
+    #[error("Invalid date format for '{field}' (expected YYYY-MM-DD, got '{value}').")]
+    InvalidDateFormat { field: &'static str, value: String },
 }

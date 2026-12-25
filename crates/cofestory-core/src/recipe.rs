@@ -4,6 +4,88 @@ use uuid::Uuid;
 
 use crate::error::CoreError;
 
+/// Valve state for immersion / switch drippers (e.g., Hario Switch, Clever).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SwitchState {
+    Open,
+    Closed,
+}
+
+impl SwitchState {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Open => "open",
+            Self::Closed => "closed",
+        }
+    }
+
+    pub const fn label_ko(self) -> &'static str {
+        match self {
+            Self::Open => "열림",
+            Self::Closed => "닫힘",
+        }
+    }
+}
+
+/// Optional grind setting range and particle size (micron) guidance for a recipe.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GrindSpec {
+    #[serde(default)]
+    pub min_setting: Option<String>,
+    #[serde(default)]
+    pub max_setting: Option<String>,
+    #[serde(default)]
+    pub min_micron: Option<u32>,
+    #[serde(default)]
+    pub max_micron: Option<u32>,
+}
+
+impl GrindSpec {
+    pub fn normalize(&mut self) {
+        self.min_setting = normalize_optional(self.min_setting.take());
+        self.max_setting = normalize_optional(self.max_setting.take());
+    }
+
+    pub fn validate(&self) -> Result<(), CoreError> {
+        if let (Some(min_m), Some(max_m)) = (self.min_micron, self.max_micron)
+            && min_m > max_m
+        {
+            return Err(CoreError::InvalidRange {
+                field: "grind.micron",
+            });
+        }
+        Ok(())
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.min_setting.is_none()
+            && self.max_setting.is_none()
+            && self.min_micron.is_none()
+            && self.max_micron.is_none()
+    }
+
+    /// Formats setting and micron ranges into a compact display label.
+    pub fn summary(&self) -> Option<String> {
+        let mut parts = Vec::new();
+        match (self.min_setting.as_deref(), self.max_setting.as_deref()) {
+            (Some(a), Some(b)) if a != b => parts.push(format!("{a}~{b}")),
+            (Some(a), _) | (None, Some(a)) => parts.push(a.to_string()),
+            (None, None) => {}
+        }
+        match (self.min_micron, self.max_micron) {
+            (Some(a), Some(b)) if a != b => parts.push(format!("{a}~{b}µm")),
+            (Some(a), _) | (None, Some(a)) => parts.push(format!("{a}µm")),
+            (None, None) => {}
+        }
+        if parts.is_empty() {
+            None
+        } else {
+            Some(parts.join(" / "))
+        }
+    }
+}
+
 /// A single pour step within a fixed pour-over recipe.
 ///
 /// Step 1 (bloom) always has `interval_sec = 0`. Subsequent steps record the
@@ -13,6 +95,16 @@ pub struct PourStep {
     pub step_order: u8,
     pub water_g: f64,
     pub interval_sec: u32,
+    #[serde(default)]
+    pub agitate: bool,
+    #[serde(default)]
+    pub agitation_note: Option<String>,
+    #[serde(default)]
+    pub switch_state: Option<SwitchState>,
+    #[serde(default)]
+    pub switch_open_after_sec: Option<u32>,
+    #[serde(default)]
+    pub water_temp_c: Option<f64>,
 }
 
 /// Derived point in a cumulative pour schedule used by the brew timer.
@@ -23,15 +115,38 @@ pub struct PourSchedulePoint {
     pub interval_sec: u32,
     pub water_g: f64,
     pub cumulative_water_g: f64,
+    #[serde(default)]
+    pub agitate: bool,
+    #[serde(default)]
+    pub agitation_note: Option<String>,
+    #[serde(default)]
+    pub switch_state: Option<SwitchState>,
+    #[serde(default)]
+    pub switch_open_after_sec: Option<u32>,
+    #[serde(default)]
+    pub water_temp_c: Option<f64>,
 }
 
 /// Fixed pour-over brewing recipe.
+///
+/// `grinder` and `filter` are optional because users may swap them per cupping note.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Recipe {
     pub id: Uuid,
     pub name: String,
-    pub grinder: String,
+    #[serde(default)]
+    pub grinder: Option<String>,
     pub dripper: String,
+    #[serde(default)]
+    pub filter: Option<String>,
+    #[serde(default)]
+    pub is_switch_dripper: bool,
+    #[serde(default)]
+    pub grind: GrindSpec,
+    #[serde(default)]
+    pub water_temp_min_c: Option<f64>,
+    #[serde(default)]
+    pub water_temp_max_c: Option<f64>,
     pub ref_coffee_g: f64,
     pub pours: Vec<PourStep>,
     pub memo: Option<String>,
@@ -44,8 +159,19 @@ pub struct Recipe {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CreateRecipeRequest {
     pub name: String,
-    pub grinder: String,
+    #[serde(default)]
+    pub grinder: Option<String>,
     pub dripper: String,
+    #[serde(default)]
+    pub filter: Option<String>,
+    #[serde(default)]
+    pub is_switch_dripper: bool,
+    #[serde(default)]
+    pub grind: GrindSpec,
+    #[serde(default)]
+    pub water_temp_min_c: Option<f64>,
+    #[serde(default)]
+    pub water_temp_max_c: Option<f64>,
     pub ref_coffee_g: f64,
     pub pours: Vec<PourStep>,
     pub memo: Option<String>,
@@ -55,8 +181,19 @@ pub struct CreateRecipeRequest {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct UpdateRecipeRequest {
     pub name: String,
-    pub grinder: String,
+    #[serde(default)]
+    pub grinder: Option<String>,
     pub dripper: String,
+    #[serde(default)]
+    pub filter: Option<String>,
+    #[serde(default)]
+    pub is_switch_dripper: bool,
+    #[serde(default)]
+    pub grind: GrindSpec,
+    #[serde(default)]
+    pub water_temp_min_c: Option<f64>,
+    #[serde(default)]
+    pub water_temp_max_c: Option<f64>,
     pub ref_coffee_g: f64,
     pub pours: Vec<PourStep>,
     pub memo: Option<String>,
@@ -68,13 +205,32 @@ impl Recipe {
         req: CreateRecipeRequest,
         now: DateTime<Utc>,
     ) -> Result<Self, CoreError> {
+        let mut grind = req.grind;
+        grind.normalize();
+        let pours = req
+            .pours
+            .into_iter()
+            .map(|mut step| {
+                step.agitation_note = normalize_optional(step.agitation_note);
+                if step.switch_state != Some(SwitchState::Closed) {
+                    step.switch_open_after_sec = None;
+                }
+                step
+            })
+            .collect();
+
         let recipe = Self {
             id: Uuid::new_v4(),
             name: req.name.trim().to_string(),
-            grinder: req.grinder.trim().to_string(),
+            grinder: normalize_optional(req.grinder),
             dripper: req.dripper.trim().to_string(),
+            filter: normalize_optional(req.filter),
+            is_switch_dripper: req.is_switch_dripper,
+            grind,
+            water_temp_min_c: req.water_temp_min_c,
+            water_temp_max_c: req.water_temp_max_c,
             ref_coffee_g: req.ref_coffee_g,
-            pours: req.pours,
+            pours,
             memo: normalize_optional(req.memo),
             created_at: now,
             updated_at: now,
@@ -91,11 +247,28 @@ impl Recipe {
         now: DateTime<Utc>,
     ) -> Result<(), CoreError> {
         let mut candidate = self.clone();
+        let mut grind = req.grind;
+        grind.normalize();
         candidate.name = req.name.trim().to_string();
-        candidate.grinder = req.grinder.trim().to_string();
+        candidate.grinder = normalize_optional(req.grinder);
         candidate.dripper = req.dripper.trim().to_string();
+        candidate.filter = normalize_optional(req.filter);
+        candidate.is_switch_dripper = req.is_switch_dripper;
+        candidate.grind = grind;
+        candidate.water_temp_min_c = req.water_temp_min_c;
+        candidate.water_temp_max_c = req.water_temp_max_c;
         candidate.ref_coffee_g = req.ref_coffee_g;
-        candidate.pours = req.pours;
+        candidate.pours = req
+            .pours
+            .into_iter()
+            .map(|mut step| {
+                step.agitation_note = normalize_optional(step.agitation_note);
+                if step.switch_state != Some(SwitchState::Closed) {
+                    step.switch_open_after_sec = None;
+                }
+                step
+            })
+            .collect();
         candidate.memo = normalize_optional(req.memo);
         candidate.updated_at = now;
         candidate.validate()?;
@@ -106,9 +279,23 @@ impl Recipe {
     /// Validates all domain invariants for this recipe.
     pub fn validate(&self) -> Result<(), CoreError> {
         validate_non_empty("name", &self.name)?;
-        validate_non_empty("grinder", &self.grinder)?;
         validate_non_empty("dripper", &self.dripper)?;
         validate_positive("ref_coffee_g", self.ref_coffee_g)?;
+        self.grind.validate()?;
+
+        if let Some(t) = self.water_temp_min_c {
+            validate_water_temp(t)?;
+        }
+        if let Some(t) = self.water_temp_max_c {
+            validate_water_temp(t)?;
+        }
+        if let (Some(min_t), Some(max_t)) = (self.water_temp_min_c, self.water_temp_max_c)
+            && min_t > max_t
+        {
+            return Err(CoreError::InvalidRange {
+                field: "water_temp_c",
+            });
+        }
 
         if self.pours.is_empty() {
             return Err(CoreError::EmptyPours);
@@ -132,6 +319,9 @@ impl Recipe {
                 });
             }
             validate_positive("pours.water_g", step.water_g)?;
+            if let Some(t) = step.water_temp_c {
+                validate_water_temp(t)?;
+            }
         }
 
         Ok(())
@@ -154,6 +344,16 @@ impl Recipe {
     /// Human-readable reference brew ratio, e.g. `"1 : 15.0"`.
     pub fn ref_ratio_formatted(&self) -> String {
         format_ratio(self.ref_ratio())
+    }
+
+    /// Human-readable water temperature range, e.g. `"90~93°C"` or `"92°C"`.
+    pub fn temp_range_formatted(&self) -> Option<String> {
+        match (self.water_temp_min_c, self.water_temp_max_c) {
+            (Some(a), Some(b)) if (a - b).abs() < 1e-6 => Some(format!("{}°C", format_weight(a))),
+            (Some(a), Some(b)) => Some(format!("{}~{}°C", format_weight(a), format_weight(b))),
+            (Some(a), None) | (None, Some(a)) => Some(format!("{}°C", format_weight(a))),
+            (None, None) => None,
+        }
     }
 
     /// Summary string for the recipe pour sequence.
@@ -203,6 +403,11 @@ impl Recipe {
                     interval_sec: step.interval_sec,
                     water_g: step.water_g,
                     cumulative_water_g,
+                    agitate: step.agitate,
+                    agitation_note: step.agitation_note.clone(),
+                    switch_state: step.switch_state,
+                    switch_open_after_sec: step.switch_open_after_sec,
+                    water_temp_c: step.water_temp_c,
                 }
             })
             .collect()
@@ -226,6 +431,14 @@ pub(crate) fn validate_non_empty(field: &'static str, value: &str) -> Result<(),
 pub(crate) fn validate_positive(field: &'static str, value: f64) -> Result<(), CoreError> {
     if !value.is_finite() || value <= 0.0 {
         Err(CoreError::NonPositiveValue { field, value })
+    } else {
+        Ok(())
+    }
+}
+
+pub(crate) fn validate_water_temp(value: f64) -> Result<(), CoreError> {
+    if !value.is_finite() || !(0.0..=100.0).contains(&value) {
+        Err(CoreError::InvalidWaterTemperature { value })
     } else {
         Ok(())
     }
