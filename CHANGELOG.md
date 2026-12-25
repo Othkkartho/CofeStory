@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.1] - 2026-12-25
+
+### Fixed
+- Added explicit `script-src 'self' 'wasm-unsafe-eval'` and `style-src 'self' 'unsafe-inline'` directives (plus `tauri:` / `http://tauri.localhost` origins) to `crates/cofestory-app/tauri.conf.json` CSP so the embedded WASM frontend executes inside standalone Tauri v2 binaries instead of hanging on the loading screen.
+- Added `SqliteRepository::connect_path(&Path)` using `SqliteConnectOptions::new().filename(path)` and switched `cofestory-app` to it for reliable Windows path handling (spaces, backslashes, Unicode).
+- Replaced `&()` with an empty object (`EmptyArgs {}`) for zero-argument Tauri IPC calls (`health_check`, `list_recipes`).
+
+### Changed
+- Added `custom-protocol = ["tauri/custom-protocol"]` feature to `crates/cofestory-app/Cargo.toml` for self-contained local release builds via `cargo build --release -p cofestory-app --features custom-protocol`.
+- Removed the Android APK build job from `.github/workflows/release.yml` (temporarily deferred).
+
 ## [0.1.0] - 2026-12-22
 
 ### Added

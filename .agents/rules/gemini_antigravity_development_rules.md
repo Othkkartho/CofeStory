@@ -28,7 +28,6 @@ description: AI 에이전트(Gemini Antigravity)가 프로젝트의 코드를 �
 * **CD (Release Assets):** 애플리케이션 빌드가 가능한 프로젝트인 경우, GitHub Actions의 Release 워크플로우를 통해 각 OS별 아카이브 파일을 생성하여 GitHub Release의 **Assets**에 자동으로 업로드되도록 설정합니다. Release는 default에 Merge 될 때만 동작합니다.
   * **Windows:** `.zip`, `.msi` 형식
   * **macOS:** `.tar.gz`, `.dmg` 형식
-  * **android** `apk` 형식
 
 ---
 
@@ -44,3 +43,5 @@ description: AI 에이전트(Gemini Antigravity)가 프로젝트의 코드를 �
 ## 4. 테스트 규칙 (Testing)
 * **단위 테스트 작성:** 새로운 기능이 추가되거나 기존 로직이 변경될 때는 가능한 한 반드시 **단위 테스트(Unit Test)**를 함께 작성해야 합니다.
 * **테스트 검증:** 작성된 코드는 PR을 생성하기 전, 로컬 또는 CI 환경에서 모든 단위 테스트를 통과하는지 확인되어야 합니다.
+* **실사용 검증:** 실제로 프로그램을 동작시켜 전체 기능 테스트를 진행하세요.
+* **사용자 관점 검증:** 사용자 관점에서 불편한 점은 없는지 검사하고 만약 불편한 점이 있다고 판단되면 수정하세요. 만약 브라우저로 테스트가 가능하다면 내장 브라우저로 테스트를 진행하세요.
