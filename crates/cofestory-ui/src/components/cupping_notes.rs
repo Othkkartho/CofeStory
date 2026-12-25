@@ -8,8 +8,9 @@ use leptos::prelude::*;
 use uuid::Uuid;
 
 use crate::api::ApiClient;
+use crate::components::combobox::{ComboBox, ComboOption};
 use crate::components::confirm_dialog::ConfirmDialog;
-use crate::components::flavor_wheel::FlavorWheelExplorer;
+use crate::components::inventory::{format_roast_elapsed, today_local_date};
 use crate::components::radar_chart::RadarChart;
 
 /// Optional pre-fill payload forwarded from the brew timer.
@@ -17,6 +18,15 @@ use crate::components::radar_chart::RadarChart;
 pub struct BrewDraftPrefill {
     pub recipe_id: Uuid,
     pub total_time_sec: u32,
+}
+
+#[derive(Debug, Clone)]
+struct LegacyBeanFallback {
+    id: Option<Uuid>,
+    name: String,
+    roastery: Option<String>,
+    roast_date: Option<String>,
+    roast_level: RoastLevel,
 }
 
 #[component]
@@ -41,64 +51,160 @@ pub fn CuppingNotesView(
 
     let recipe_id = RwSignal::new(String::new());
     let bean_id = RwSignal::new(String::new());
-    let bean_name = RwSignal::new(String::new());
-    let roastery = RwSignal::new(String::new());
-    let roast_date = RwSignal::new(String::new());
-    let roast_level = RwSignal::new(RoastLevel::MediumLight);
-    let actual_grinder = RwSignal::new(String::new());
-    let actual_filter = RwSignal::new(String::new());
+    // Preserves bean metadata when editing an older note whose bean was archived/deleted.
+    let legacy_bean = RwSignal::new(Option::<LegacyBeanFallback>::None);
+
+    let grinder = RwSignal::new(String::new());
+    let filter = RwSignal::new(String::new());
     let grinder_setting = RwSignal::new(String::new());
-    let actual_micron = RwSignal::new(String::new());
+    let micron = RwSignal::new(String::new());
     let water_temp_c = RwSignal::new("93".to_string());
-    let total_time_sec = RwSignal::new(String::new());
-    let actual_coffee_g = RwSignal::new("16".to_string());
-    let actual_water_g = RwSignal::new("240".to_string());
-    let actual_yield_g = RwSignal::new(String::new());
-    let scores = RwSignal::new(CuppingScores::default());
+    let time_min = RwSignal::new(String::new());
+    let time_sec = RwSignal::new(String::new());
+    let coffee_g = RwSignal::new("16".to_string());
+    let water_g = RwSignal::new("240".to_string());
+    let yield_g = RwSignal::new(String::new());
+
+    let overall_score_str = RwSignal::new("85".to_string());
+    let acidity_str = RwSignal::new("3".to_string());
+    let sweetness_str = RwSignal::new("3".to_string());
+    let bitterness_str = RwSignal::new("3".to_string());
+
     let tasting_notes = RwSignal::new(String::new());
     let cupping_memo = RwSignal::new(String::new());
-
-    // Flavor Wheel Picker modal state
-    let wheel_dialog_ref = NodeRef::<leptos::html::Dialog>::new();
-    let wheel_selected = RwSignal::new(Vec::<String>::new());
 
     let (confirm_open, set_confirm_open) = signal(false);
     let (confirm_title, set_confirm_title) = signal(String::new());
     let (confirm_message, set_confirm_message) = signal(String::new());
     let delete_target = RwSignal::new(Option::<Uuid>::None);
 
-    let grinders = Memo::new(move |_| {
+    let active_beans = Memo::new(move |_| {
+        beans
+            .get()
+            .into_iter()
+            .filter(|b| !b.is_archived)
+            .collect::<Vec<_>>()
+    });
+
+    let selected_recipe = Memo::new(move |_| {
+        let rid = Uuid::parse_str(recipe_id.get().trim()).ok()?;
+        recipes.get().into_iter().find(|r| r.id == rid)
+    });
+
+    let grinder_options = Signal::derive(move || {
         equipment
             .get()
             .into_iter()
             .filter(|e| e.kind == EquipmentKind::Grinder)
+            .map(|g| ComboOption {
+                value: g.name,
+                badge: None,
+            })
             .collect::<Vec<_>>()
     });
-    let filters = Memo::new(move |_| {
+
+    let filter_options = Signal::derive(move || {
+        let d_shape = selected_recipe.get().and_then(|r| {
+            equipment
+                .get()
+                .into_iter()
+                .find(|e| {
+                    e.kind == EquipmentKind::Dripper
+                        && e.name.trim().eq_ignore_ascii_case(r.dripper.trim())
+                })
+                .and_then(|d| d.dripper_shape)
+        });
         equipment
             .get()
             .into_iter()
             .filter(|e| e.kind == EquipmentKind::Filter)
+            .filter(|f| match d_shape {
+                Some(shape) => shape.accepts_filter(f.filter_shape),
+                None => true,
+            })
+            .map(|f| ComboOption {
+                value: f.name,
+                badge: f.filter_shape.map(|s| s.label_ko().to_string()),
+            })
             .collect::<Vec<_>>()
     });
 
-    let apply_recipe_defaults = move |rid: Uuid| {
+    let parsed_scores = Memo::new(move |_| CuppingScores {
+        acidity: acidity_str
+            .get()
+            .trim()
+            .parse::<f64>()
+            .unwrap_or(3.0)
+            .clamp(1.0, 5.0),
+        sweetness: sweetness_str
+            .get()
+            .trim()
+            .parse::<f64>()
+            .unwrap_or(3.0)
+            .clamp(1.0, 5.0),
+        bitterness: bitterness_str
+            .get()
+            .trim()
+            .parse::<f64>()
+            .unwrap_or(3.0)
+            .clamp(1.0, 5.0),
+        overall_score: overall_score_str
+            .get()
+            .trim()
+            .parse::<f64>()
+            .unwrap_or(85.0)
+            .clamp(0.0, 100.0),
+    });
+
+    let selected_bean_info = Memo::new(move |_| {
+        let raw = bean_id.get();
+        if raw == "__legacy__" {
+            return legacy_bean.get().map(|lb| {
+                (
+                    lb.name,
+                    lb.roastery,
+                    lb.roast_date,
+                    Some(lb.roast_level),
+                    None::<String>,
+                )
+            });
+        }
+        let bid = Uuid::parse_str(raw.trim()).ok()?;
+        beans.get().into_iter().find(|b| b.id == bid).map(|b| {
+            (
+                b.name,
+                b.roastery,
+                b.roast_date,
+                b.roast_level,
+                b.flavor_notes,
+            )
+        })
+    });
+
+    let apply_recipe_defaults = move |rid: Uuid, overwrite_equip: bool| {
         if let Some(r) = recipes.get_untracked().into_iter().find(|r| r.id == rid) {
-            actual_coffee_g.set(format!("{:.1}", r.ref_coffee_g));
-            actual_water_g.set(format!("{:.1}", r.ref_total_water_g()));
-            if actual_grinder.get_untracked().trim().is_empty()
-                && let Some(g) = r.grinder
-            {
-                actual_grinder.set(g);
+            coffee_g.set(format_num(r.ref_coffee_g));
+            water_g.set(format_num(r.ref_total_water_g()));
+            if overwrite_equip || grinder.get_untracked().trim().is_empty() {
+                grinder.set(r.grinder.unwrap_or_default());
             }
-            if actual_filter.get_untracked().trim().is_empty()
-                && let Some(f) = r.filter
-            {
-                actual_filter.set(f);
+            if overwrite_equip || filter.get_untracked().trim().is_empty() {
+                filter.set(r.filter.unwrap_or_default());
             }
             if let Some(t) = r.water_temp_max_c.or(r.water_temp_min_c) {
-                water_temp_c.set(format!("{t:.1}"));
+                water_temp_c.set(format_num(t));
             }
+        }
+    };
+
+    let set_time_from_secs = move |total_opt: Option<u32>| match total_opt {
+        Some(total) => {
+            time_min.set((total / 60).to_string());
+            time_sec.set(format!("{:02}", total % 60));
+        }
+        None => {
+            time_min.set(String::new());
+            time_sec.set(String::new());
         }
     };
 
@@ -107,24 +213,19 @@ pub fn CuppingNotesView(
         if let Some(draft) = prefill.get() {
             editing_id.set(None);
             editing_brewed_at.set(None);
+            legacy_bean.set(None);
             recipe_id.set(draft.recipe_id.to_string());
-            bean_id.set(String::new());
-            bean_name.set(String::new());
-            roastery.set(String::new());
-            roast_date.set(String::new());
-            roast_level.set(RoastLevel::MediumLight);
-            actual_grinder.set(String::new());
-            actual_filter.set(String::new());
+            let first_bean = active_beans.get_untracked().first().map(|b| b.id);
+            bean_id.set(first_bean.map(|id| id.to_string()).unwrap_or_default());
             grinder_setting.set(String::new());
-            actual_micron.set(String::new());
-            actual_yield_g.set(String::new());
-            total_time_sec.set(if draft.total_time_sec > 0 {
-                draft.total_time_sec.to_string()
-            } else {
-                String::new()
-            });
-            apply_recipe_defaults(draft.recipe_id);
-            scores.set(CuppingScores::default());
+            micron.set(String::new());
+            yield_g.set(String::new());
+            set_time_from_secs((draft.total_time_sec > 0).then_some(draft.total_time_sec));
+            apply_recipe_defaults(draft.recipe_id, true);
+            overall_score_str.set("85".to_string());
+            acidity_str.set("3".to_string());
+            sweetness_str.set("3".to_string());
+            bitterness_str.set("3".to_string());
             tasting_notes.set(String::new());
             cupping_memo.set(String::new());
             show_form.set(true);
@@ -133,27 +234,28 @@ pub fn CuppingNotesView(
     });
 
     let open_create = move |_| {
-        let first = recipes.get_untracked().first().cloned();
+        let first_recipe = recipes.get_untracked().first().cloned();
+        let first_bean = active_beans.get_untracked().first().cloned();
         editing_id.set(None);
         editing_brewed_at.set(None);
-        actual_grinder.set(String::new());
-        actual_filter.set(String::new());
-        if let Some(r) = first {
+        legacy_bean.set(None);
+        grinder.set(String::new());
+        filter.set(String::new());
+        if let Some(r) = first_recipe {
             recipe_id.set(r.id.to_string());
-            apply_recipe_defaults(r.id);
+            apply_recipe_defaults(r.id, true);
         } else {
             recipe_id.set(String::new());
         }
-        bean_id.set(String::new());
-        bean_name.set(String::new());
-        roastery.set(String::new());
-        roast_date.set(String::new());
-        roast_level.set(RoastLevel::MediumLight);
+        bean_id.set(first_bean.map(|b| b.id.to_string()).unwrap_or_default());
         grinder_setting.set(String::new());
-        actual_micron.set(String::new());
-        total_time_sec.set(String::new());
-        actual_yield_g.set(String::new());
-        scores.set(CuppingScores::default());
+        micron.set(String::new());
+        set_time_from_secs(None);
+        yield_g.set(String::new());
+        overall_score_str.set("85".to_string());
+        acidity_str.set("3".to_string());
+        sweetness_str.set("3".to_string());
+        bitterness_str.set("3".to_string());
         tasting_notes.set(String::new());
         cupping_memo.set(String::new());
         show_form.set(true);
@@ -163,94 +265,48 @@ pub fn CuppingNotesView(
         editing_id.set(Some(note.id));
         editing_brewed_at.set(Some(note.brewed_at));
         recipe_id.set(note.recipe_id.to_string());
-        bean_id.set(note.bean_id.map(|id| id.to_string()).unwrap_or_default());
-        bean_name.set(note.bean_name);
-        roastery.set(note.roastery.unwrap_or_default());
-        roast_date.set(note.roast_date.unwrap_or_default());
-        roast_level.set(note.roast_level);
-        actual_grinder.set(note.actual_grinder.unwrap_or_default());
-        actual_filter.set(note.actual_filter.unwrap_or_default());
+
+        let is_active_match = note
+            .bean_id
+            .is_some_and(|bid| active_beans.get_untracked().iter().any(|b| b.id == bid));
+        if is_active_match {
+            legacy_bean.set(None);
+            bean_id.set(note.bean_id.map(|id| id.to_string()).unwrap_or_default());
+        } else {
+            legacy_bean.set(Some(LegacyBeanFallback {
+                id: note.bean_id,
+                name: note.bean_name.clone(),
+                roastery: note.roastery.clone(),
+                roast_date: note.roast_date.clone(),
+                roast_level: note.roast_level,
+            }));
+            bean_id.set("__legacy__".to_string());
+        }
+
+        grinder.set(note.actual_grinder.unwrap_or_default());
+        filter.set(note.actual_filter.unwrap_or_default());
         grinder_setting.set(note.grinder_setting);
-        actual_micron.set(
+        micron.set(
             note.actual_micron
                 .map(|v| v.to_string())
                 .unwrap_or_default(),
         );
-        water_temp_c.set(format!("{:.1}", note.water_temp_c));
-        total_time_sec.set(
-            note.total_time_sec
-                .map(|v| v.to_string())
-                .unwrap_or_default(),
-        );
-        actual_coffee_g.set(format!("{:.1}", note.actual_coffee_g));
-        actual_water_g.set(format!("{:.1}", note.actual_water_g));
-        actual_yield_g.set(
-            note.actual_yield_g
-                .map(|v| format!("{v:.1}"))
-                .unwrap_or_default(),
-        );
-        scores.set(note.scores);
+        water_temp_c.set(format_num(note.water_temp_c));
+        set_time_from_secs(note.total_time_sec);
+        coffee_g.set(format_num(note.actual_coffee_g));
+        water_g.set(format_num(note.actual_water_g));
+        yield_g.set(note.actual_yield_g.map(format_num).unwrap_or_default());
+        overall_score_str.set(format_num(note.scores.overall_score));
+        acidity_str.set(format_num(note.scores.acidity));
+        sweetness_str.set(format_num(note.scores.sweetness));
+        bitterness_str.set(format_num(note.scores.bitterness));
         tasting_notes.set(note.tasting_notes.unwrap_or_default());
         cupping_memo.set(note.cupping_memo.unwrap_or_default());
         show_form.set(true);
     };
 
-    let open_wheel_modal = move |_| {
-        let existing: Vec<String> = tasting_notes
-            .get_untracked()
-            .split(',')
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string)
-            .collect();
-        wheel_selected.set(existing);
-        if let Some(el) = wheel_dialog_ref.get() {
-            #[cfg(target_arch = "wasm32")]
-            {
-                let dialog: &web_sys::HtmlDialogElement = &el;
-                if !dialog.open() {
-                    let _ = dialog.show_modal();
-                }
-            }
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                let _ = el;
-            }
-        }
-    };
-
-    let close_wheel_modal = move |apply: bool| {
-        if apply {
-            let joined = wheel_selected.get_untracked().join(", ");
-            tasting_notes.set(joined);
-        }
-        if let Some(el) = wheel_dialog_ref.get() {
-            #[cfg(target_arch = "wasm32")]
-            {
-                let dialog: &web_sys::HtmlDialogElement = &el;
-                if dialog.open() {
-                    dialog.close();
-                }
-            }
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                let _ = el;
-            }
-        }
-    };
-
-    let toggle_wheel_note = Callback::new(move |label: String| {
-        wheel_selected.update(|list| {
-            if let Some(pos) = list.iter().position(|n| n == &label) {
-                list.remove(pos);
-            } else {
-                list.push(label);
-            }
-        });
-    });
-
     let apply_filters = move || {
-        let filter = NoteFilter {
+        let filter_req = NoteFilter {
             recipe_id: Uuid::parse_str(filter_recipe_id.get_untracked().trim()).ok(),
             roast_level: filter_roast
                 .get_untracked()
@@ -261,7 +317,7 @@ pub fn CuppingNotesView(
         };
         let client = api.get_untracked();
         leptos::task::spawn_local(async move {
-            match client.list_notes(&filter).await {
+            match client.list_notes(&filter_req).await {
                 Ok(list) => notes.set(list),
                 Err(err) => on_notify.run((err, true)),
             }
@@ -269,17 +325,20 @@ pub fn CuppingNotesView(
     };
 
     let live_comparison = Memo::new(move |_| {
-        let rid = Uuid::parse_str(recipe_id.get().trim()).ok()?;
-        let base = recipes.get().into_iter().find(|r| r.id == rid)?;
-        let ac = actual_coffee_g.get().trim().parse::<f64>().ok()?;
-        let aw = actual_water_g.get().trim().parse::<f64>().ok()?;
-        let yield_ratio = actual_yield_g
+        let base = selected_recipe.get()?;
+        let ac = coffee_g.get().trim().parse::<f64>().ok()?;
+        let aw = water_g.get().trim().parse::<f64>().ok()?;
+        let ay_opt = yield_g
             .get()
             .trim()
             .parse::<f64>()
             .ok()
-            .filter(|&y| y > 0.0 && ac > 0.0)
+            .filter(|&y| y > 0.0 && y.is_finite());
+
+        let yield_ratio = ay_opt
+            .filter(|_| ac > 0.0)
             .map(|y| format!("1 : {:.1}", y / ac));
+        let yield_diff = ay_opt.zip(base.ref_yield_g).map(|(ay, ry)| ay - ry);
         let coffee_diff = ac - base.ref_coffee_g;
         let water_diff = aw - base.ref_total_water_g();
         let ratio = if ac > 0.0 {
@@ -288,11 +347,13 @@ pub fn CuppingNotesView(
             "-".to_string()
         };
         Some((
-            coffee_diff,
-            water_diff,
             ratio,
             base.ref_ratio_formatted(),
             yield_ratio,
+            coffee_diff,
+            water_diff,
+            yield_diff,
+            base.ref_yield_g,
         ))
     });
 
@@ -308,6 +369,46 @@ pub fn CuppingNotesView(
                 return;
             }
         };
+
+        let raw_bid = bean_id.get_untracked();
+        let (sel_bean_id, sel_bean_name, sel_roastery, sel_roast_date, sel_roast_level) =
+            if raw_bid == "__legacy__" {
+                match legacy_bean.get_untracked() {
+                    Some(lb) => (lb.id, lb.name, lb.roastery, lb.roast_date, lb.roast_level),
+                    None => {
+                        on_notify.run(("원두를 선택해 주세요.".to_string(), true));
+                        return;
+                    }
+                }
+            } else {
+                let Ok(bid) = Uuid::parse_str(raw_bid.trim()) else {
+                    on_notify.run((
+                        "저장된 원두를 선택해 주세요. (기물/원두 탭에서 먼저 등록)".to_string(),
+                        true,
+                    ));
+                    return;
+                };
+                match beans.get_untracked().into_iter().find(|b| b.id == bid) {
+                    Some(b) => (
+                        Some(b.id),
+                        b.name,
+                        b.roastery,
+                        b.roast_date,
+                        b.roast_level.unwrap_or(RoastLevel::Medium),
+                    ),
+                    None => {
+                        on_notify.run(("선택한 원두를 찾을 수 없습니다.".to_string(), true));
+                        return;
+                    }
+                }
+            };
+
+        let setting_val = grinder_setting.get_untracked();
+        if setting_val.trim().is_empty() {
+            on_notify.run(("분쇄도를 입력해 주세요.".to_string(), true));
+            return;
+        }
+
         let temp = match water_temp_c.get_untracked().trim().parse::<f64>() {
             Ok(v) if (0.0..=100.0).contains(&v) => v,
             _ => {
@@ -315,79 +416,120 @@ pub fn CuppingNotesView(
                 return;
             }
         };
-        let coffee_g = match actual_coffee_g.get_untracked().trim().parse::<f64>() {
+        let ac = match coffee_g.get_untracked().trim().parse::<f64>() {
             Ok(v) if v > 0.0 && v.is_finite() => v,
             _ => {
-                on_notify.run(("실제 커피 양은 0보다 큰 숫자여야 합니다.".to_string(), true));
+                on_notify.run(("커피 양은 0보다 큰 숫자여야 합니다.".to_string(), true));
                 return;
             }
         };
-        let water_g = match actual_water_g.get_untracked().trim().parse::<f64>() {
+        let aw = match water_g.get_untracked().trim().parse::<f64>() {
             Ok(v) if v > 0.0 && v.is_finite() => v,
             _ => {
-                on_notify.run(("실제 물량은 0보다 큰 숫자여야 합니다.".to_string(), true));
+                on_notify.run(("물량은 0보다 큰 숫자여야 합니다.".to_string(), true));
                 return;
             }
         };
         let yield_opt = {
-            let raw = actual_yield_g.get_untracked();
+            let raw = yield_g.get_untracked();
             if raw.trim().is_empty() {
                 None
             } else {
                 match raw.trim().parse::<f64>() {
                     Ok(v) if v > 0.0 && v.is_finite() => Some(v),
                     _ => {
-                        on_notify.run((
-                            "최종 추출량(커피 나온 양)은 0보다 큰 숫자여야 합니다.".to_string(),
-                            true,
-                        ));
+                        on_notify
+                            .run(("최종 추출량은 0보다 큰 숫자여야 합니다.".to_string(), true));
                         return;
                     }
                 }
             }
         };
         let micron_opt = {
-            let raw = actual_micron.get_untracked();
+            let raw = micron.get_untracked();
             if raw.trim().is_empty() {
                 None
             } else {
                 match raw.trim().parse::<u32>() {
                     Ok(v) => Some(v),
                     Err(_) => {
-                        on_notify.run(("실제 마이크론은 정수(µm)여야 합니다.".to_string(), true));
+                        on_notify.run(("마이크론은 정수(µm)여야 합니다.".to_string(), true));
                         return;
                     }
                 }
             }
         };
         let time_opt = {
-            let raw = total_time_sec.get_untracked();
-            if raw.trim().is_empty() {
+            let m_raw = time_min.get_untracked();
+            let s_raw = time_sec.get_untracked();
+            if m_raw.trim().is_empty() && s_raw.trim().is_empty() {
                 None
             } else {
-                match raw.trim().parse::<u32>() {
-                    Ok(v) => Some(v),
-                    Err(_) => {
-                        on_notify
-                            .run(("총 추출 시간은 정수(초)로 입력해 주세요.".to_string(), true));
-                        return;
+                let m = if m_raw.trim().is_empty() {
+                    0u32
+                } else {
+                    match m_raw.trim().parse::<u32>() {
+                        Ok(v) => v,
+                        Err(_) => {
+                            on_notify.run(("추출 시간(분)은 정수여야 합니다.".to_string(), true));
+                            return;
+                        }
                     }
+                };
+                let s = if s_raw.trim().is_empty() {
+                    0u32
+                } else {
+                    match s_raw.trim().parse::<u32>() {
+                        Ok(v) if v < 60 => v,
+                        _ => {
+                            on_notify.run((
+                                "추출 시간(초)은 0~59 범위의 정수여야 합니다.".to_string(),
+                                true,
+                            ));
+                            return;
+                        }
+                    }
+                };
+                Some(m.saturating_mul(60).saturating_add(s))
+            }
+        };
+
+        let parse_score = |raw: &str, label: &str, min: f64, max: f64| -> Option<f64> {
+            match raw.trim().parse::<f64>() {
+                Ok(v) if v.is_finite() && (min..=max).contains(&v) => Some(v),
+                _ => {
+                    on_notify.run((
+                        format!("{label} 점수는 {min}~{max} 범위의 숫자여야 합니다."),
+                        true,
+                    ));
+                    None
                 }
             }
+        };
+        let Some(ov) = parse_score(&overall_score_str.get_untracked(), "종합", 0.0, 100.0) else {
+            return;
+        };
+        let Some(ac_sc) = parse_score(&acidity_str.get_untracked(), "산미", 1.0, 5.0) else {
+            return;
+        };
+        let Some(sw_sc) = parse_score(&sweetness_str.get_untracked(), "단맛", 1.0, 5.0) else {
+            return;
+        };
+        let Some(bi_sc) = parse_score(&bitterness_str.get_untracked(), "쓴맛", 1.0, 5.0) else {
+            return;
+        };
+        let sc = CuppingScores {
+            acidity: ac_sc,
+            sweetness: sw_sc,
+            bitterness: bi_sc,
+            overall_score: ov,
         };
 
         let target_id = editing_id.get_untracked();
         let brewed_at_val = editing_brewed_at.get_untracked();
         let client = api.get_untracked();
-        let bean_id_opt = Uuid::parse_str(bean_id.get_untracked().trim()).ok();
-        let bean = bean_name.get_untracked();
-        let roastery_opt = non_empty_opt(roastery.get_untracked());
-        let roast_date_opt = non_empty_opt(roast_date.get_untracked());
-        let roast = roast_level.get_untracked();
-        let grinder_opt = non_empty_opt(actual_grinder.get_untracked());
-        let filter_opt = non_empty_opt(actual_filter.get_untracked());
-        let setting = grinder_setting.get_untracked();
-        let sc = scores.get_untracked();
+        let grinder_opt = non_empty_opt(grinder.get_untracked());
+        let filter_opt = non_empty_opt(filter.get_untracked());
         let tasting_opt = non_empty_opt(tasting_notes.get_untracked());
         let memo_opt = non_empty_opt(cupping_memo.get_untracked());
 
@@ -398,19 +540,19 @@ pub fn CuppingNotesView(
                     .create_note(&CreateCuppingNoteRequest {
                         recipe_id: rid,
                         brewed_at: None,
-                        bean_id: bean_id_opt,
-                        bean_name: bean,
-                        roastery: roastery_opt,
-                        roast_date: roast_date_opt,
-                        roast_level: roast,
+                        bean_id: sel_bean_id,
+                        bean_name: sel_bean_name,
+                        roastery: sel_roastery,
+                        roast_date: sel_roast_date,
+                        roast_level: sel_roast_level,
                         actual_grinder: grinder_opt,
                         actual_filter: filter_opt,
-                        grinder_setting: setting,
+                        grinder_setting: setting_val,
                         actual_micron: micron_opt,
                         water_temp_c: temp,
                         total_time_sec: time_opt,
-                        actual_coffee_g: coffee_g,
-                        actual_water_g: water_g,
+                        actual_coffee_g: ac,
+                        actual_water_g: aw,
                         actual_yield_g: yield_opt,
                         scores: sc,
                         tasting_notes: tasting_opt,
@@ -424,19 +566,19 @@ pub fn CuppingNotesView(
                         &UpdateCuppingNoteRequest {
                             recipe_id: rid,
                             brewed_at: brewed_at_val.unwrap_or_else(Utc::now),
-                            bean_id: bean_id_opt,
-                            bean_name: bean,
-                            roastery: roastery_opt,
-                            roast_date: roast_date_opt,
-                            roast_level: roast,
+                            bean_id: sel_bean_id,
+                            bean_name: sel_bean_name,
+                            roastery: sel_roastery,
+                            roast_date: sel_roast_date,
+                            roast_level: sel_roast_level,
                             actual_grinder: grinder_opt,
                             actual_filter: filter_opt,
-                            grinder_setting: setting,
+                            grinder_setting: setting_val,
                             actual_micron: micron_opt,
                             water_temp_c: temp,
                             total_time_sec: time_opt,
-                            actual_coffee_g: coffee_g,
-                            actual_water_g: water_g,
+                            actual_coffee_g: ac,
+                            actual_water_g: aw,
                             actual_yield_g: yield_opt,
                             scores: sc,
                             tasting_notes: tasting_opt,
@@ -483,17 +625,10 @@ pub fn CuppingNotesView(
 
     view! {
         <section>
-            <datalist id="note-grinder-options">
-                {move || grinders.get().into_iter().map(|g| view! { <option value=g.name /> }).collect_view()}
-            </datalist>
-            <datalist id="note-filter-options">
-                {move || filters.get().into_iter().map(|f| view! { <option value=f.name /> }).collect_view()}
-            </datalist>
-
             <div class="page-header">
                 <div>
                     <h1>"커핑 노트"</h1>
-                    <p>"실제 추출 변수(그라인더·분쇄도·물 온도·최종 추출량)와 산미·단맛·쓴맛, 100점 종합 점수를 기록합니다."</p>
+                    <p>"보유 중인 원두와 레시피를 선택해 추출 변수와 맛 평가를 간결하게 기록합니다."</p>
                 </div>
                 <button type="button" class="btn btn-primary" on:click=open_create>
                     "+ 새 커핑 노트"
@@ -568,7 +703,8 @@ pub fn CuppingNotesView(
                         </button>
                     </div>
 
-                    <div class="form-grid">
+                    // Group 1: Recipe & Bean
+                    <div class="form-grid-2">
                         <div class="field">
                             <label for="note-recipe">"기준 레시피 *"</label>
                             <select
@@ -578,7 +714,7 @@ pub fn CuppingNotesView(
                                     let val = event_target_value(&ev);
                                     recipe_id.set(val.clone());
                                     if let Ok(rid) = Uuid::parse_str(val.trim()) {
-                                        apply_recipe_defaults(rid);
+                                        apply_recipe_defaults(rid, editing_id.get_untracked().is_none());
                                     }
                                 }
                             >
@@ -601,36 +737,40 @@ pub fn CuppingNotesView(
                                 }}
                             </select>
                         </div>
+
                         <div class="field">
-                            <label for="note-saved-bean">"저장된 원두 불러오기 (선택)"</label>
+                            <label for="note-saved-bean">"원두 선택 *"</label>
                             <select
                                 id="note-saved-bean"
-                                on:change=move |ev| {
-                                    let val = event_target_value(&ev);
-                                    bean_id.set(val.clone());
-                                    if let Ok(bid) = Uuid::parse_str(val.trim())
-                                        && let Some(b) = beans.get_untracked().into_iter().find(|b| b.id == bid)
-                                    {
-                                        bean_name.set(b.name);
-                                        roastery.set(b.roastery.unwrap_or_default());
-                                        roast_date.set(b.roast_date.unwrap_or_default());
-                                        if let Some(rl) = b.roast_level {
-                                            roast_level.set(rl);
-                                        }
-                                    }
-                                }
+                                required
+                                on:change=move |ev| bean_id.set(event_target_value(&ev))
                             >
-                                <option value="">"직접 입력..."</option>
+                                <option value="" prop:selected=move || bean_id.get().is_empty()>
+                                    "보유 중인 원두 선택..."
+                                </option>
+                                {move || legacy_bean.get().map(|lb| {
+                                    let selected = bean_id.get() == "__legacy__";
+                                    view! {
+                                        <option value="__legacy__" selected=selected>
+                                            {format!("{} (기존 기록)", lb.name)}
+                                        </option>
+                                    }
+                                })}
                                 {move || {
                                     let current = bean_id.get();
-                                    beans
+                                    let today = today_local_date();
+                                    active_beans
                                         .get()
                                         .into_iter()
                                         .map(|b| {
                                             let selected = b.id.to_string() == current;
-                                            let label = match b.roast_date.as_deref() {
-                                                Some(d) => format!("{} ({d})", b.name),
-                                                None => b.name.clone(),
+                                            let suffix = match b.days_since_roast(today) {
+                                                Some(d) if d >= 0 => format!(" · D+{d}일"),
+                                                _ => String::new(),
+                                            };
+                                            let label = match b.roastery.as_deref() {
+                                                Some(ro) => format!("{} ({ro}){suffix}", b.name),
+                                                None => format!("{}{suffix}", b.name),
                                             };
                                             view! {
                                                 <option value=b.id.to_string() selected=selected>
@@ -641,84 +781,82 @@ pub fn CuppingNotesView(
                                         .collect_view()
                                 }}
                             </select>
+                            <Show when=move || active_beans.get().is_empty() && legacy_bean.get().is_none()>
+                                <span class="hint-warn">"보유 중인 원두가 없습니다. '기물/원두' 탭에서 원두를 먼저 등록해 주세요."</span>
+                            </Show>
                         </div>
+                    </div>
+
+                    {move || selected_bean_info.get().map(|(_, roastery, roast_date, roast_level, flavor)| {
+                        let today = today_local_date();
+                        let elapsed = roast_date
+                            .as_deref()
+                            .and_then(|d| chrono::NaiveDate::parse_from_str(d.trim(), "%Y-%m-%d").ok())
+                            .map(|d| format_roast_elapsed((today - d).num_days()));
+                        let has_any = roastery.is_some() || roast_date.is_some() || roast_level.is_some() || flavor.is_some();
+                        has_any.then(|| view! {
+                            <div class="metric-strip">
+                                {roastery.map(|r| view! { <span class="metric-chip">{r}</span> })}
+                                {roast_date.map(|d| view! { <span class="metric-chip">{format!("로스팅 {d}")}</span> })}
+                                {elapsed.map(|el| view! { <span class="metric-chip positive">{el}</span> })}
+                                {roast_level.map(|rl| view! { <span class="metric-chip">{rl.label_ko()}</span> })}
+                                {flavor.map(|fl| view! { <span class="metric-chip">{format!("향미: {fl}")}</span> })}
+                            </div>
+                        })
+                    })}
+
+                    // Group 2: Grinder & Grind setting (kept tightly together)
+                    <div class="sub-panel stack" style="gap: 0.75rem;">
+                        <strong>"그라인더 & 분쇄도"</strong>
+                        <div class="form-grid-3">
+                            <div class="field">
+                                <label for="note-grinder">"그라인더"</label>
+                                <ComboBox
+                                    id="note-grinder"
+                                    value=grinder
+                                    options=grinder_options
+                                    placeholder="선택 또는 변경 입력"
+                                />
+                            </div>
+                            <div class="field">
+                                <label for="note-grinder-setting">"분쇄도 *"</label>
+                                <input
+                                    id="note-grinder-setting"
+                                    type="text"
+                                    required
+                                    placeholder="예: 24 클릭 / 7.5"
+                                    prop:value=move || grinder_setting.get()
+                                    on:input=move |ev| grinder_setting.set(event_target_value(&ev))
+                                />
+                            </div>
+                            <div class="field">
+                                <label for="note-micron">"마이크론 (µm)"</label>
+                                <input
+                                    id="note-micron"
+                                    type="number"
+                                    step="1"
+                                    min="1"
+                                    placeholder="예: 680"
+                                    prop:value=move || micron.get()
+                                    on:input=move |ev| micron.set(event_target_value(&ev))
+                                />
+                            </div>
+                        </div>
+                    </div>
+
+                    // Group 3: Brew conditions
+                    <div class="form-grid-3">
                         <div class="field">
-                            <label for="note-bean">"원두명 *"</label>
-                            <input
-                                id="note-bean"
-                                type="text"
-                                required
-                                placeholder="예: 에티오피아 예가체프"
-                                prop:value=move || bean_name.get()
-                                on:input=move |ev| bean_name.set(event_target_value(&ev))
+                            <label for="note-filter">"필터"</label>
+                            <ComboBox
+                                id="note-filter"
+                                value=filter
+                                options=filter_options
+                                placeholder="선택 또는 변경 입력"
                             />
                         </div>
                         <div class="field">
-                            <label for="note-roastery">"로스터리"</label>
-                            <input
-                                id="note-roastery"
-                                type="text"
-                                placeholder="예: 로스터리명"
-                                prop:value=move || roastery.get()
-                                on:input=move |ev| roastery.set(event_target_value(&ev))
-                            />
-                        </div>
-                        <div class="field">
-                            <label for="note-roast-date">"로스팅 날짜"</label>
-                            <input
-                                id="note-roast-date"
-                                type="date"
-                                prop:value=move || roast_date.get()
-                                on:input=move |ev| roast_date.set(event_target_value(&ev))
-                            />
-                        </div>
-                        <div class="field">
-                            <label for="note-actual-grinder">"실제 그라인더 (선택)"</label>
-                            <input
-                                id="note-actual-grinder"
-                                type="text"
-                                list="note-grinder-options"
-                                placeholder="선택 또는 새 이름 (자동 저장)"
-                                prop:value=move || actual_grinder.get()
-                                on:input=move |ev| actual_grinder.set(event_target_value(&ev))
-                            />
-                        </div>
-                        <div class="field">
-                            <label for="note-actual-filter">"실제 필터 (선택)"</label>
-                            <input
-                                id="note-actual-filter"
-                                type="text"
-                                list="note-filter-options"
-                                placeholder="선택 또는 새 이름 (자동 저장)"
-                                prop:value=move || actual_filter.get()
-                                on:input=move |ev| actual_filter.set(event_target_value(&ev))
-                            />
-                        </div>
-                        <div class="field">
-                            <label for="note-grinder-setting">"실제 분쇄도 *"</label>
-                            <input
-                                id="note-grinder-setting"
-                                type="text"
-                                required
-                                placeholder="예: 24 클릭 / 4.5"
-                                prop:value=move || grinder_setting.get()
-                                on:input=move |ev| grinder_setting.set(event_target_value(&ev))
-                            />
-                        </div>
-                        <div class="field">
-                            <label for="note-actual-micron">"실제 마이크론 (µm, 선택)"</label>
-                            <input
-                                id="note-actual-micron"
-                                type="number"
-                                step="1"
-                                min="1"
-                                placeholder="예: 680"
-                                prop:value=move || actual_micron.get()
-                                on:input=move |ev| actual_micron.set(event_target_value(&ev))
-                            />
-                        </div>
-                        <div class="field">
-                            <label for="note-temp">"실제 물 온도 (°C) *"</label>
+                            <label for="note-temp">"물 온도 (°C) *"</label>
                             <input
                                 id="note-temp"
                                 type="number"
@@ -731,156 +869,156 @@ pub fn CuppingNotesView(
                             />
                         </div>
                         <div class="field">
-                            <label for="note-time">"총 추출 시간 (초)"</label>
-                            <input
-                                id="note-time"
-                                type="number"
-                                step="1"
-                                min="0"
-                                placeholder="예: 165"
-                                prop:value=move || total_time_sec.get()
-                                on:input=move |ev| total_time_sec.set(event_target_value(&ev))
-                            />
+                            <label for="note-time-min">"총 추출 시간 (분 : 초)"</label>
+                            <div class="time-pair">
+                                <input
+                                    id="note-time-min"
+                                    type="number"
+                                    step="1"
+                                    min="0"
+                                    placeholder="분"
+                                    aria-label="추출 시간 분"
+                                    prop:value=move || time_min.get()
+                                    on:input=move |ev| time_min.set(event_target_value(&ev))
+                                />
+                                <span class="time-sep" aria-hidden="true">":"</span>
+                                <input
+                                    id="note-time-sec"
+                                    type="number"
+                                    step="1"
+                                    min="0"
+                                    max="59"
+                                    placeholder="초"
+                                    aria-label="추출 시간 초"
+                                    prop:value=move || time_sec.get()
+                                    on:input=move |ev| time_sec.set(event_target_value(&ev))
+                                />
+                            </div>
                         </div>
+                    </div>
+
+                    // Group 4: Weights & Live Ratios/Diffs
+                    <div class="form-grid-3">
                         <div class="field">
-                            <label for="note-actual-coffee">"실제 커피 양 (g) *"</label>
+                            <label for="note-coffee">"커피 양 (g) *"</label>
                             <input
-                                id="note-actual-coffee"
+                                id="note-coffee"
                                 type="number"
                                 step="0.1"
                                 min="0.1"
                                 required
-                                prop:value=move || actual_coffee_g.get()
-                                on:input=move |ev| actual_coffee_g.set(event_target_value(&ev))
+                                prop:value=move || coffee_g.get()
+                                on:input=move |ev| coffee_g.set(event_target_value(&ev))
                             />
                         </div>
                         <div class="field">
-                            <label for="note-actual-water">"실제 물량 (g) *"</label>
+                            <label for="note-water">"물량 (g) *"</label>
                             <input
-                                id="note-actual-water"
+                                id="note-water"
                                 type="number"
-                                step="0.5"
-                                min="1"
+                                step="0.1"
+                                min="0.1"
                                 required
-                                prop:value=move || actual_water_g.get()
-                                on:input=move |ev| actual_water_g.set(event_target_value(&ev))
+                                prop:value=move || water_g.get()
+                                on:input=move |ev| water_g.set(event_target_value(&ev))
                             />
                         </div>
                         <div class="field">
-                            <label for="note-actual-yield">"최종 추출량 / 나온 양 (g)"</label>
+                            <label for="note-yield">"최종 추출량 (g)"</label>
                             <input
-                                id="note-actual-yield"
+                                id="note-yield"
                                 type="number"
-                                step="0.5"
-                                min="1"
+                                step="0.1"
+                                min="0.1"
                                 placeholder="예: 210"
-                                prop:value=move || actual_yield_g.get()
-                                on:input=move |ev| actual_yield_g.set(event_target_value(&ev))
+                                prop:value=move || yield_g.get()
+                                on:input=move |ev| yield_g.set(event_target_value(&ev))
                             />
                         </div>
                     </div>
 
-                    {move || live_comparison.get().map(|(c_diff, w_diff, actual_r, ref_r, yield_r)| view! {
+                    {move || live_comparison.get().map(|(ratio, ref_r, yield_r, c_diff, w_diff, y_diff, ref_yield)| view! {
                         <div class="metric-strip">
-                            <span class="metric-chip">{format!("기준 비율 {ref_r}")}</span>
-                            <span class="metric-chip positive">{format!("실제 비율 {actual_r}")}</span>
-                            {yield_r.map(|yr| view! { <span class="metric-chip positive">{format!("추출 수율비 {yr}")}</span> })}
+                            <span class="metric-chip">{format!("레시피 비율 {ref_r}")}</span>
+                            <span class="metric-chip positive">{format!("추출 비율 {ratio}")}</span>
+                            {yield_r.map(|yr| view! { <span class="metric-chip positive">{format!("최종 수율비 {yr}")}</span> })}
                             <span class="metric-chip warn">{format!("커피 오차 {}", format_signed_diff_g(c_diff))}</span>
                             <span class="metric-chip warn">{format!("물량 오차 {}", format_signed_diff_g(w_diff))}</span>
+                            {y_diff.map(|yd| view! {
+                                <span class="metric-chip warn">{format!("추출량 오차 {}", format_signed_diff_g(yd))}</span>
+                            })}
+                            {ref_yield.filter(|_| y_diff.is_none()).map(|ry| view! {
+                                <span class="metric-chip">{format!("레시피 추출량 {ry:.1}g")}</span>
+                            })}
                         </div>
                     })}
 
-                    <fieldset class="roast-fieldset">
-                        <legend>"배전도 (Roast Level)"</legend>
-                        <div class="radio-group">
-                            {RoastLevel::all()
-                                .into_iter()
-                                .map(|rl| {
-                                    let id = format!("roast-{}", rl.as_str());
-                                    view! {
-                                        <label class="radio-option" for=id.clone()>
-                                            <input
-                                                id=id.clone()
-                                                type="radio"
-                                                name="roast_level"
-                                                value=rl.as_str()
-                                                prop:checked=move || roast_level.get() == rl
-                                                on:change=move |_| roast_level.set(rl)
-                                            />
-                                            <span>{rl.label_ko()}</span>
-                                        </label>
-                                    }
-                                })
-                                .collect_view()}
-                        </div>
-                    </fieldset>
-
+                    // Group 5: Numeric Scores + Live Radar Chart
                     <div class="note-layout">
                         <div class="stack">
-                            <div class="score-item stack" style="gap: 0.45rem;">
-                                <div class="row-between">
-                                    <label for="note-overall-score" style="font-weight: 800;">
-                                        "종합 점수 (100점 만점)"
-                                    </label>
-                                    <input
-                                        id="note-overall-score"
-                                        type="number"
-                                        min="0"
-                                        max="100"
-                                        step="0.5"
-                                        class="inline-input-sm"
-                                        prop:value=move || format!("{:.1}", scores.get().overall_score)
-                                        on:input=move |ev| {
-                                            if let Ok(v) = event_target_value(&ev).parse::<f64>() {
-                                                scores.update(|s| s.overall_score = v.clamp(0.0, 100.0));
-                                            }
-                                        }
-                                    />
-                                </div>
+                            <div class="field">
+                                <label for="note-overall-score">"종합 점수 (0 ~ 100)"</label>
                                 <input
-                                    type="range"
+                                    id="note-overall-score"
+                                    type="number"
                                     min="0"
                                     max="100"
-                                    step="0.5"
-                                    aria-label="종합 점수"
-                                    prop:value=move || format!("{:.1}", scores.get().overall_score)
-                                    on:input=move |ev| {
-                                        if let Ok(v) = event_target_value(&ev).parse::<f64>() {
-                                            scores.update(|s| s.overall_score = v);
-                                        }
-                                    }
+                                    step="0.1"
+                                    required
+                                    placeholder="예: 88.5"
+                                    prop:value=move || overall_score_str.get()
+                                    on:input=move |ev| overall_score_str.set(event_target_value(&ev))
                                 />
                             </div>
-
-                            <div class="score-grid">
-                                <ScoreSlider
-                                    label="산미 (Acidity)"
-                                    value=Signal::derive(move || scores.get().acidity)
-                                    on_change=Callback::new(move |v| scores.update(|s| s.acidity = v))
-                                />
-                                <ScoreSlider
-                                    label="단맛 (Sweetness)"
-                                    value=Signal::derive(move || scores.get().sweetness)
-                                    on_change=Callback::new(move |v| scores.update(|s| s.sweetness = v))
-                                />
-                                <ScoreSlider
-                                    label="쓴맛 (Bitterness)"
-                                    value=Signal::derive(move || scores.get().bitterness)
-                                    on_change=Callback::new(move |v| scores.update(|s| s.bitterness = v))
-                                />
+                            <div class="form-grid-3">
+                                <div class="field">
+                                    <label for="note-score-acidity">"산미 (1 ~ 5)"</label>
+                                    <input
+                                        id="note-score-acidity"
+                                        type="number"
+                                        min="1"
+                                        max="5"
+                                        step="0.5"
+                                        required
+                                        prop:value=move || acidity_str.get()
+                                        on:input=move |ev| acidity_str.set(event_target_value(&ev))
+                                    />
+                                </div>
+                                <div class="field">
+                                    <label for="note-score-sweetness">"단맛 (1 ~ 5)"</label>
+                                    <input
+                                        id="note-score-sweetness"
+                                        type="number"
+                                        min="1"
+                                        max="5"
+                                        step="0.5"
+                                        required
+                                        prop:value=move || sweetness_str.get()
+                                        on:input=move |ev| sweetness_str.set(event_target_value(&ev))
+                                    />
+                                </div>
+                                <div class="field">
+                                    <label for="note-score-bitterness">"쓴맛 (1 ~ 5)"</label>
+                                    <input
+                                        id="note-score-bitterness"
+                                        type="number"
+                                        min="1"
+                                        max="5"
+                                        step="0.5"
+                                        required
+                                        prop:value=move || bitterness_str.get()
+                                        on:input=move |ev| bitterness_str.set(event_target_value(&ev))
+                                    />
+                                </div>
                             </div>
                         </div>
-                        {move || view! { <RadarChart scores=scores.get() /> }}
+                        {move || view! { <RadarChart scores=parsed_scores.get() /> }}
                     </div>
 
-                    <div class="form-grid">
+                    // Group 6: Notes
+                    <div class="form-grid-2">
                         <div class="field">
-                            <div class="row-between">
-                                <label for="note-tasting">"향미 노트"</label>
-                                <button type="button" class="btn btn-sm" on:click=open_wheel_modal>
-                                    "플레이버 휠에서 선택"
-                                </button>
-                            </div>
+                            <label for="note-tasting">"향미 노트"</label>
                             <textarea
                                 id="note-tasting"
                                 placeholder="예: 자스민, 복숭아, 꿀..."
@@ -947,7 +1085,7 @@ pub fn CuppingNotesView(
                                         view! {
                                             <div class="metric-strip">
                                                 <span class="metric-chip positive">
-                                                    {format!("실제 비율 {}", note.actual_ratio_formatted())}
+                                                    {format!("비율 {}", note.actual_ratio_formatted())}
                                                 </span>
                                                 {note.actual_yield_g.map(|y| view! {
                                                     <span class="metric-chip positive">
@@ -963,6 +1101,11 @@ pub fn CuppingNotesView(
                                                 <span class="metric-chip warn">
                                                     {format!("물량 오차 {}", format_signed_diff_g(m.water_diff_g))}
                                                 </span>
+                                                {m.yield_diff_g.map(|yd| view! {
+                                                    <span class="metric-chip warn">
+                                                        {format!("추출량 오차 {}", format_signed_diff_g(yd))}
+                                                    </span>
+                                                })}
                                             </div>
                                         }
                                     });
@@ -1041,55 +1184,6 @@ pub fn CuppingNotesView(
                 }
             }}
 
-            <dialog
-                node_ref=wheel_dialog_ref
-                class="confirm-dialog wheel-dialog"
-                aria-labelledby="wheel-dialog-title"
-            >
-                <div class="row-between">
-                    <h1 id="wheel-dialog-title">"플레이버 휠에서 향미 선택"</h1>
-                    <button type="button" class="btn btn-sm" on:click=move |_| close_wheel_modal(false)>
-                        "닫기"
-                    </button>
-                </div>
-                <div class="metric-strip">
-                    {move || {
-                        let list = wheel_selected.get();
-                        if list.is_empty() {
-                            view! { <span class="hint">"아래 휠이나 검색에서 향미를 클릭해 추가하세요."</span> }.into_any()
-                        } else {
-                            list.into_iter()
-                                .map(|item| {
-                                    let rm = item.clone();
-                                    view! {
-                                        <button
-                                            type="button"
-                                            class="chip-btn active"
-                                            on:click=move |_| toggle_wheel_note.run(rm.clone())
-                                        >
-                                            {format!("{item} ×")}
-                                        </button>
-                                    }
-                                })
-                                .collect_view()
-                                .into_any()
-                        }
-                    }}
-                </div>
-                <FlavorWheelExplorer
-                    selected_notes=wheel_selected
-                    on_toggle_note=toggle_wheel_note
-                />
-                <div class="dialog-actions">
-                    <button type="button" class="btn" on:click=move |_| close_wheel_modal(false)>
-                        "취소"
-                    </button>
-                    <button type="button" class="btn btn-primary" on:click=move |_| close_wheel_modal(true)>
-                        "선택 향미 적용"
-                    </button>
-                </div>
-            </dialog>
-
             <ConfirmDialog
                 open=confirm_open
                 title=confirm_title
@@ -1102,28 +1196,11 @@ pub fn CuppingNotesView(
     }
 }
 
-#[component]
-fn ScoreSlider(label: &'static str, value: Signal<f64>, on_change: Callback<f64>) -> impl IntoView {
-    view! {
-        <div class="score-item">
-            <div class="row-between">
-                <span style="font-size: 0.85rem; font-weight: 700;">{label}</span>
-                <span class="metric-chip">{move || format!("{:.1}", value.get())}</span>
-            </div>
-            <input
-                type="range"
-                min="1"
-                max="5"
-                step="0.5"
-                aria-label=label
-                prop:value=move || format!("{:.1}", value.get())
-                on:input=move |ev| {
-                    if let Ok(v) = event_target_value(&ev).parse::<f64>() {
-                        on_change.run(v);
-                    }
-                }
-            />
-        </div>
+fn format_num(value: f64) -> String {
+    if (value - value.round()).abs() < 1e-6 {
+        format!("{:.0}", value.round())
+    } else {
+        format!("{value:.1}")
     }
 }
 

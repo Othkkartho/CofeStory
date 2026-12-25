@@ -137,7 +137,10 @@ pub fn App() -> impl IntoView {
         <div class="app-shell">
             <aside class="sidebar" aria-label="주 메뉴">
                 <div class="brand-mark">
-                    <div class="brand-badge" aria-hidden="true">"CS"</div>
+                    <div class="brand-icon-wrap" aria-hidden="true">
+                        <img class="brand-icon brand-icon-light" src="/assets/icon-light.png" alt="" width="44" height="44" />
+                        <img class="brand-icon brand-icon-dark" src="/assets/icon-dark.png" alt="" width="44" height="44" />
+                    </div>
                     <div>
                         <p class="brand-title">"CofeStory"</p>
                         <p class="brand-sub">"Pour-over & Cupping"</p>
@@ -167,17 +170,14 @@ pub fn App() -> impl IntoView {
                     </ul>
                 </nav>
 
-                <div class="sidebar-footer stack" style="gap: 0.45rem;">
+                <div class="sidebar-footer stack" style="gap: 0.55rem;">
                     <span class="mode-pill">{move || api.get().mode().label()}</span>
-                    <span>
-                        {move || format!(
-                            "레시피 {} · 노트 {} · 기물 {} · 원두 {}",
-                            recipes.get().len(),
-                            notes.get().len(),
-                            equipment.get().len(),
-                            beans.get().len()
-                        )}
-                    </span>
+                    <div class="sidebar-stats">
+                        <span>{move || format!("레시피 {}", recipes.get().len())}</span>
+                        <span>{move || format!("노트 {}", notes.get().len())}</span>
+                        <span>{move || format!("기물 {}", equipment.get().len())}</span>
+                        <span>{move || format!("원두 {}", beans.get().iter().filter(|b| !b.is_archived).count())}</span>
+                    </div>
                 </div>
             </aside>
 

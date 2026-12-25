@@ -1,4 +1,5 @@
 pub mod brew_timer;
+pub mod combobox;
 pub mod confirm_dialog;
 pub mod cupping_notes;
 pub mod flavor_wheel;

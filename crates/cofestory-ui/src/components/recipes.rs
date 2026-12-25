@@ -1,11 +1,12 @@
 use cofestory_core::{
-    CreateRecipeRequest, EquipmentItem, EquipmentKind, GrindSpec, PourStep, Recipe, SwitchState,
-    UpdateRecipeRequest,
+    CreateRecipeRequest, DripperShape, EquipmentItem, EquipmentKind, GrindSpec, PourStep, Recipe,
+    SwitchState, UpdateRecipeRequest,
 };
 use leptos::prelude::*;
 use uuid::Uuid;
 
 use crate::api::ApiClient;
+use crate::components::combobox::{ComboBox, ComboOption};
 use crate::components::confirm_dialog::ConfirmDialog;
 
 #[derive(Debug, Clone)]
@@ -49,6 +50,7 @@ pub fn RecipesView(
     let temp_max_c = RwSignal::new(String::new());
 
     let ref_coffee_g = RwSignal::new("16".to_string());
+    let ref_yield_g = RwSignal::new(String::new());
     let memo = RwSignal::new(String::new());
     let next_row_key = RwSignal::new(5u64);
     let pours = RwSignal::new(default_pour_drafts());
@@ -58,26 +60,100 @@ pub fn RecipesView(
     let (confirm_message, set_confirm_message) = signal(String::new());
     let delete_target = RwSignal::new(Option::<Uuid>::None);
 
-    let grinders = Memo::new(move |_| {
+    let grinder_options = Signal::derive(move || {
         equipment
             .get()
             .into_iter()
             .filter(|e| e.kind == EquipmentKind::Grinder)
+            .map(|g| ComboOption {
+                value: g.name,
+                badge: None,
+            })
             .collect::<Vec<_>>()
     });
-    let drippers = Memo::new(move |_| {
+
+    let dripper_options = Signal::derive(move || {
         equipment
             .get()
             .into_iter()
             .filter(|e| e.kind == EquipmentKind::Dripper)
+            .map(|d| {
+                let mut tags = Vec::new();
+                if let Some(shape) = d.dripper_shape {
+                    tags.push(shape.short_label_ko());
+                }
+                if d.is_switch {
+                    tags.push("스위치");
+                }
+                ComboOption {
+                    value: d.name,
+                    badge: (!tags.is_empty()).then(|| tags.join(" · ")),
+                }
+            })
             .collect::<Vec<_>>()
     });
-    let filters = Memo::new(move |_| {
+
+    let selected_dripper_shape = Memo::new(move |_| {
+        let current = dripper.get().trim().to_lowercase();
+        if current.is_empty() {
+            return None;
+        }
+        equipment
+            .get()
+            .into_iter()
+            .find(|e| e.kind == EquipmentKind::Dripper && e.name.trim().to_lowercase() == current)
+            .and_then(|d| d.dripper_shape)
+    });
+
+    let filter_options = Signal::derive(move || {
+        let shape_opt = selected_dripper_shape.get();
         equipment
             .get()
             .into_iter()
             .filter(|e| e.kind == EquipmentKind::Filter)
+            .filter(|f| match shape_opt {
+                Some(d_shape) => d_shape.accepts_filter(f.filter_shape),
+                None => true,
+            })
+            .map(|f| ComboOption {
+                value: f.name,
+                badge: f.filter_shape.map(|s| s.label_ko().to_string()),
+            })
             .collect::<Vec<_>>()
+    });
+
+    let filter_hint = Signal::derive(move || match selected_dripper_shape.get() {
+        Some(DripperShape::Cone) => "콘 드리퍼 호환 필터(콘 필터)만 표시됩니다.".to_string(),
+        Some(DripperShape::FlatBottom) => {
+            "플랫바텀 드리퍼 호환 필터(플랫바텀 필터)만 표시됩니다.".to_string()
+        }
+        Some(DripperShape::Hybrid) => {
+            "하이브리드 드리퍼 호환 필터(콘·플랫바텀)가 표시됩니다.".to_string()
+        }
+        None => String::new(),
+    });
+
+    let on_dripper_select = Callback::new(move |val: String| {
+        let matched = equipment
+            .get_untracked()
+            .into_iter()
+            .find(|e| e.kind == EquipmentKind::Dripper && e.name.eq_ignore_ascii_case(val.trim()));
+        if let Some(d) = matched {
+            is_switch_dripper.set(d.is_switch);
+            // If current filter is incompatible with the chosen dripper shape, clear it gently.
+            if let Some(d_shape) = d.dripper_shape {
+                let current_filter = filter.get_untracked().trim().to_lowercase();
+                if !current_filter.is_empty()
+                    && let Some(f_item) = equipment.get_untracked().into_iter().find(|e| {
+                        e.kind == EquipmentKind::Filter
+                            && e.name.trim().to_lowercase() == current_filter
+                    })
+                    && !d_shape.accepts_filter(f_item.filter_shape)
+                {
+                    filter.set(String::new());
+                }
+            }
+        }
     });
 
     let open_create = move |_| {
@@ -94,6 +170,7 @@ pub fn RecipesView(
         temp_min_c.set(String::new());
         temp_max_c.set(String::new());
         ref_coffee_g.set("16".to_string());
+        ref_yield_g.set(String::new());
         memo.set(String::new());
         pours.set(default_pour_drafts());
         next_row_key.set(5);
@@ -136,6 +213,7 @@ pub fn RecipesView(
                 .unwrap_or_default(),
         );
         ref_coffee_g.set(format_input_num(recipe.ref_coffee_g));
+        ref_yield_g.set(recipe.ref_yield_g.map(format_input_num).unwrap_or_default());
         memo.set(recipe.memo.unwrap_or_default());
         let rows: Vec<PourRowDraft> = recipe
             .pours
@@ -179,6 +257,12 @@ pub fn RecipesView(
 
     let preview_summary = Memo::new(move |_| {
         let coffee = ref_coffee_g.get().trim().parse::<f64>().unwrap_or(0.0);
+        let yield_opt = ref_yield_g
+            .get()
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|&y| y > 0.0 && y.is_finite());
         let list = pours.get();
         let total_water: f64 = list
             .iter()
@@ -189,7 +273,14 @@ pub fn RecipesView(
         } else {
             "-".to_string()
         };
-        (total_water, ratio, list.len())
+        let yield_label = yield_opt.map(|y| {
+            if coffee > 0.0 {
+                format!("기준 추출량 {y:.1}g (1 : {:.1})", y / coffee)
+            } else {
+                format!("기준 추출량 {y:.1}g")
+            }
+        });
+        (total_water, ratio, list.len(), yield_label)
     });
 
     let handle_submit = move |ev: leptos::ev::SubmitEvent| {
@@ -202,6 +293,21 @@ pub fn RecipesView(
             Ok(v) if v > 0.0 && v.is_finite() => v,
             _ => {
                 on_notify.run(("기준 커피 양은 0보다 큰 숫자여야 합니다.".to_string(), true));
+                return;
+            }
+        };
+
+        let yield_opt = match parse_opt_f64(&ref_yield_g.get_untracked()) {
+            Ok(Some(v)) if v <= 0.0 => {
+                on_notify.run((
+                    "기준 최종 추출량은 0보다 큰 숫자여야 합니다.".to_string(),
+                    true,
+                ));
+                return;
+            }
+            Ok(v) => v,
+            Err(_) => {
+                on_notify.run(("기준 최종 추출량은 숫자여야 합니다.".to_string(), true));
                 return;
             }
         };
@@ -337,6 +443,7 @@ pub fn RecipesView(
                         water_temp_min_c: t_min,
                         water_temp_max_c: t_max,
                         ref_coffee_g: coffee_val,
+                        ref_yield_g: yield_opt,
                         pours: steps,
                         memo: memo_opt,
                     })
@@ -355,6 +462,7 @@ pub fn RecipesView(
                             water_temp_min_c: t_min,
                             water_temp_max_c: t_max,
                             ref_coffee_g: coffee_val,
+                            ref_yield_g: yield_opt,
                             pours: steps,
                             memo: memo_opt,
                         },
@@ -422,20 +530,10 @@ pub fn RecipesView(
 
     view! {
         <section>
-            <datalist id="grinder-options">
-                {move || grinders.get().into_iter().map(|g| view! { <option value=g.name /> }).collect_view()}
-            </datalist>
-            <datalist id="dripper-options">
-                {move || drippers.get().into_iter().map(|d| view! { <option value=d.name /> }).collect_view()}
-            </datalist>
-            <datalist id="filter-options">
-                {move || filters.get().into_iter().map(|f| view! { <option value=f.name /> }).collect_view()}
-            </datalist>
-
             <div class="page-header">
                 <div>
                     <h1>"고정 레시피"</h1>
-                    <p>"기물 선택/자동 등록, 분쇄도·마이크론·온도 범위, 교반·스위치·구간 온도 변화를 세밀하게 관리합니다."</p>
+                    <p>"기물 호환 선택/자동 등록, 분쇄도·온도 범위, 기준 추출량, 교반·스위치·구간 온도를 관리합니다."</p>
                 </div>
                 <button type="button" class="btn btn-primary" on:click=open_create>
                     "+ 새 레시피"
@@ -469,7 +567,7 @@ pub fn RecipesView(
                         </button>
                     </div>
 
-                    <div class="form-grid">
+                    <div class="form-grid-2">
                         <div class="field">
                             <label for="recipe-name">"레시피명 *"</label>
                             <input
@@ -483,47 +581,32 @@ pub fn RecipesView(
                         </div>
                         <div class="field">
                             <label for="recipe-dripper">"드리퍼 *"</label>
-                            <input
+                            <ComboBox
                                 id="recipe-dripper"
-                                type="text"
-                                list="dripper-options"
-                                required
-                                placeholder="선택 또는 새 이름 입력 (자동 저장)"
-                                prop:value=move || dripper.get()
-                                on:input=move |ev| {
-                                    let val = event_target_value(&ev);
-                                    let matched_switch = drippers
-                                        .get_untracked()
-                                        .iter()
-                                        .find(|d| d.name.eq_ignore_ascii_case(val.trim()))
-                                        .map(|d| d.is_switch);
-                                    if let Some(sw) = matched_switch {
-                                        is_switch_dripper.set(sw);
-                                    }
-                                    dripper.set(val);
-                                }
+                                value=dripper
+                                options=dripper_options
+                                placeholder="검색·선택 또는 새 드리퍼 입력"
+                                required=true
+                                on_select=on_dripper_select
                             />
                         </div>
                         <div class="field">
                             <label for="recipe-grinder">"그라인더 (선택)"</label>
-                            <input
+                            <ComboBox
                                 id="recipe-grinder"
-                                type="text"
-                                list="grinder-options"
-                                placeholder="비워두면 커핑 노트에서 선택"
-                                prop:value=move || grinder.get()
-                                on:input=move |ev| grinder.set(event_target_value(&ev))
+                                value=grinder
+                                options=grinder_options
+                                placeholder="검색·선택 또는 비워두기"
                             />
                         </div>
                         <div class="field">
                             <label for="recipe-filter">"필터 (선택)"</label>
-                            <input
+                            <ComboBox
                                 id="recipe-filter"
-                                type="text"
-                                list="filter-options"
-                                placeholder="비워두면 커핑 노트에서 선택"
-                                prop:value=move || filter.get()
-                                on:input=move |ev| filter.set(event_target_value(&ev))
+                                value=filter
+                                options=filter_options
+                                placeholder="검색·선택 또는 비워두기"
+                                hint=filter_hint
                             />
                         </div>
                         <div class="field">
@@ -538,12 +621,25 @@ pub fn RecipesView(
                                 on:input=move |ev| ref_coffee_g.set(event_target_value(&ev))
                             />
                         </div>
+                        <div class="field">
+                            <label for="recipe-yield">"기준 최종 추출량 (g, 선택)"</label>
+                            <input
+                                id="recipe-yield"
+                                type="number"
+                                step="0.1"
+                                min="0.1"
+                                placeholder="예: 210 (레시피에 안내된 경우)"
+                                prop:value=move || ref_yield_g.get()
+                                on:input=move |ev| ref_yield_g.set(event_target_value(&ev))
+                            />
+                        </div>
                     </div>
 
                     <label class="checkbox-inline" for="recipe-switch-toggle">
                         <input
                             id="recipe-switch-toggle"
                             type="checkbox"
+                            class="checkbox-custom"
                             prop:checked=move || is_switch_dripper.get()
                             on:change=move |ev| is_switch_dripper.set(event_target_checked(&ev))
                         />
@@ -551,26 +647,42 @@ pub fn RecipesView(
                     </label>
 
                     <div class="sub-panel stack">
-                        <strong>"분쇄도 및 물 온도 범위 (선택)"</strong>
-                        <div class="form-grid">
+                        <div class="stack" style="gap: 0.2rem;">
+                            <strong>"분쇄도 및 물 온도 범위 (선택)"</strong>
+                            <span class="hint-accent">"분쇄도는 사용 그라인더와 상관없이 EK43 또는 코만단테 C40 기준으로 작성해 주세요."</span>
+                        </div>
+                        <div class="form-grid-3">
                             <div class="field">
-                                <label for="grind-min">"분쇄도 최소"</label>
+                                <label for="grind-min">"분쇄도 최소 (EK43 / C40)"</label>
                                 <input
                                     id="grind-min"
                                     type="text"
-                                    placeholder="예: 22 클릭"
+                                    placeholder="예: C40 22 / EK43 7"
                                     prop:value=move || grind_min_setting.get()
                                     on:input=move |ev| grind_min_setting.set(event_target_value(&ev))
                                 />
                             </div>
                             <div class="field">
-                                <label for="grind-max">"분쇄도 최대"</label>
+                                <label for="grind-max">"분쇄도 최대 (EK43 / C40)"</label>
                                 <input
                                     id="grind-max"
                                     type="text"
-                                    placeholder="예: 26 클릭"
+                                    placeholder="예: C40 26 / EK43 8.5"
                                     prop:value=move || grind_max_setting.get()
                                     on:input=move |ev| grind_max_setting.set(event_target_value(&ev))
+                                />
+                            </div>
+                            <div class="field">
+                                <label for="temp-min">"물 온도 최소 (°C)"</label>
+                                <input
+                                    id="temp-min"
+                                    type="number"
+                                    step="0.5"
+                                    min="0"
+                                    max="100"
+                                    placeholder="예: 90"
+                                    prop:value=move || temp_min_c.get()
+                                    on:input=move |ev| temp_min_c.set(event_target_value(&ev))
                                 />
                             </div>
                             <div class="field">
@@ -595,19 +707,6 @@ pub fn RecipesView(
                                     placeholder="예: 750"
                                     prop:value=move || grind_max_micron.get()
                                     on:input=move |ev| grind_max_micron.set(event_target_value(&ev))
-                                />
-                            </div>
-                            <div class="field">
-                                <label for="temp-min">"물 온도 최소 (°C)"</label>
-                                <input
-                                    id="temp-min"
-                                    type="number"
-                                    step="0.5"
-                                    min="0"
-                                    max="100"
-                                    placeholder="예: 90"
-                                    prop:value=move || temp_min_c.get()
-                                    on:input=move |ev| temp_min_c.set(event_target_value(&ev))
                                 />
                             </div>
                             <div class="field">
@@ -651,7 +750,7 @@ pub fn RecipesView(
                                                     id=format!("pour-w-{row_key}")
                                                     type="number"
                                                     step="0.5"
-                                                    min="1"
+                                                    min="0.5"
                                                     required
                                                     prop:value=move || {
                                                         pours.get().iter().find(|r| r.key == row_key).map(|r| r.water_g.clone()).unwrap_or_default()
@@ -734,6 +833,7 @@ pub fn RecipesView(
                                                 <input
                                                     id=format!("pour-ag-{row_key}")
                                                     type="checkbox"
+                                                    class="checkbox-custom"
                                                     prop:checked=move || {
                                                         pours.get().iter().find(|r| r.key == row_key).map(|r| r.agitate).unwrap_or(false)
                                                     }
@@ -836,11 +936,14 @@ pub fn RecipesView(
 
                         <div class="metric-strip">
                             {move || {
-                                let (total_water, ratio, count) = preview_summary.get();
+                                let (total_water, ratio, count, yield_label) = preview_summary.get();
                                 view! {
                                     <span class="metric-chip">{format!("총 {count}차")}</span>
                                     <span class="metric-chip">{format!("기준 총 물량: {total_water:.1}g")}</span>
                                     <span class="metric-chip positive">{format!("기준 비율: {ratio}")}</span>
+                                    {yield_label.map(|yl| view! {
+                                        <span class="metric-chip positive">{yl}</span>
+                                    })}
                                 }
                             }}
                         </div>
@@ -887,6 +990,8 @@ pub fn RecipesView(
                                     let recipe_name_for_del = recipe.name.clone();
                                     let total_water = recipe.ref_total_water_g();
                                     let ratio = recipe.ref_ratio_formatted();
+                                    let ref_yield = recipe.ref_yield_g;
+                                    let ref_yield_ratio = recipe.ref_yield_ratio_formatted();
                                     let summary = recipe.pour_summary();
                                     let grind_summary = recipe.grind.summary();
                                     let temp_summary = recipe.temp_range_formatted();
@@ -917,6 +1022,14 @@ pub fn RecipesView(
                                                 <span class="metric-chip">{format!("원두 {:.1}g", recipe.ref_coffee_g)}</span>
                                                 <span class="metric-chip">{format!("물 {total_water:.1}g")}</span>
                                                 <span class="metric-chip positive">{ratio}</span>
+                                                {ref_yield.map(|y| view! {
+                                                    <span class="metric-chip positive">
+                                                        {match ref_yield_ratio {
+                                                            Some(yr) => format!("추출량 {y:.1}g ({yr})"),
+                                                            None => format!("추출량 {y:.1}g"),
+                                                        }}
+                                                    </span>
+                                                })}
                                                 {temp_summary.map(|t| view! { <span class="metric-chip">{format!("온도 {t}")}</span> })}
                                                 {grind_summary.map(|g| view! { <span class="metric-chip">{format!("분쇄 {g}")}</span> })}
                                                 {has_agitation.then(|| view! { <span class="metric-chip warn">"교반 포함"</span> })}
