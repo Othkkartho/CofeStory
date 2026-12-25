@@ -70,10 +70,14 @@ CofeStoryProject/
 | :--- | :--- | :--- | :--- |
 | `id` | `Uuid` | 레시피 고유 식별자 | PK |
 | `name` | `String` | 레시피명 (예: V60 4:6 20g) | 필수 |
-| `grinder` | `String` | 그라인더 모델명 | 고정 변수, 필수 |
-| `dripper` | `String` | 드리퍼 모델명 | 고정 변수, 필수 |
+| `grinder` | `Option<String>` | 그라인더 모델명 | 선택 (입력 시 기물 자동 저장) |
+| `dripper` | `String` | 드리퍼 모델명 | 필수 (입력 시 기물 자동 저장) |
+| `filter` | `Option<String>` | 필터명 | 선택 (입력 시 기물 자동 저장) |
+| `is_switch_dripper` | `bool` | 스위치/침출식 밸브 드리퍼 여부 | 기본 `false` |
+| `grind` | `GrindSpec` | 분쇄도 최소/최대 및 마이크론(µm) 최소/최대 | 선택 |
+| `water_temp_min_c` / `max_c` | `Option<f64>` | 물 온도 범위 (°C) | 선택, `0..=100` |
 | `ref_coffee_g` | `f64` | 기준 커피 양 (g) | 고정 변수, `> 0` |
-| `pours` | `Vec<PourStep>` | 차수별 물량 및 간격 리스트 | 1~N차 유연 지원, 최소 1개 |
+| `pours` | `Vec<PourStep>` | 차수별 물량·간격·교반·스위치·구간온도 리스트 | 1~N차 유연 지원, 최소 1개 |
 | `memo` | `Option<String>` | 레시피 메모 | 선택 |
 | `created_at` | `DateTime<Utc>` | 생성 일시 | 동기화 기준 |
 | `updated_at` | `DateTime<Utc>` | 수정 일시 | 동기화 기준 |
@@ -87,6 +91,9 @@ CofeStoryProject/
   * **1차(뜸들이기/블룸)**는 항상 `interval_sec = 0`입니다.
   * **2~N차**는 직전 차수 시작 시점으로부터의 경과/대기 시간을 기록합니다.
   * 따라서 4차 추출 레시피는 물량 4개(`45-60-60-75g`)와 간격 3개(`45-45-45초`)로 표현됩니다.
+* `agitate: bool` (교반 진행 여부, 기본 `false`) 및 `agitation_note: Option<String>`
+* `switch_state: Option<SwitchState>` (`open` / `closed`) 및 `switch_open_after_sec: Option<u32>`
+* `water_temp_c: Option<f64>` (특정 구간 물 온도 변경, 선택)
 
 **자동 계산 파생 필드 (Core 로직, DB 비저장):**
 
@@ -112,17 +119,22 @@ CofeStoryProject/
 | `total_time_sec` | `Option<u32>` | 총 추출 시간 (초) | 브루잉 타이머 연동 가능 |
 | `actual_coffee_g` | `f64` | 실제 사용된 커피 양 (g) | 오차 계산용, `> 0` |
 | `actual_water_g` | `f64` | 실제 부은 총 물량 (g) | 오차 계산용, `> 0` |
-| `scores` | `CuppingScores` | 항목별 점수 (`1.0..=5.0`, UI 0.5점 단위) | 향, 산미, 단맛, 쓴맛, 바디, 밸런스, 종합 |
-| `tasting_notes` | `Option<String>` | 향미 노트 | 선택 |
-| `next_adjustment` | `Option<String>` | 다음 추출 시 조절할 메모 | 선택 |
+| `scores` | `CuppingScores` | 맛 평가 (`산미`, `단맛`, `쓴맛` `1.0..=5.0`) + **종합 점수 (`0.0..=100.0`)** | 3축 삼각형 차트 |
+| `tasting_notes` | `Option<String>` | 향미 노트 (SCA 플레이버 휠 선택 연동) | 선택 |
+| `cupping_memo` | `Option<String>` | 커핑 메모 | 선택 |
+| `actual_grinder` / `actual_filter` | `Option<String>` | 실제 사용 그라인더 / 필터 | 선택 (자동 저장) |
+| `actual_micron` | `Option<u32>` | 실제 분쇄 입도 (µm) | 선택 |
+| `actual_yield_g` | `Option<f64>` | 최종 추출량 / 커피 나온 양 (g) | 수율비 계산용 |
+| `roast_date` / `bean_id` | `Option<String>` / `Option<Uuid>` | 로스팅 날짜(`YYYY-MM-DD`) / 저장 원두 참조 | 선택 |
 | `created_at` | `DateTime<Utc>` | 생성 일시 | 동기화/감사 기준 |
 | `updated_at` | `DateTime<Utc>` | 수정 일시 | 동기화 기준 |
 | `is_deleted` | `bool` | 소프트 삭제 여부 | 클라우드 동기화용 Tombstone |
 
-**`CuppingScores` 구조체 (각 필드 `f64`, 유효 범위 `1.0..=5.0`):**
+**`CuppingScores` 구조체:**
 
-* `aroma` (향), `acidity` (산미), `sweetness` (단맛), `bitterness` (쓴맛), `body` (바디), `balance` (밸런스), `overall` (종합)
-* 파생 계산: `total()` (7개 합계), `average()` (7개 평균), `as_labeled_axes()` (레이더 차트용 좌표 배열)
+* `acidity` (산미), `sweetness` (단맛), `bitterness` (쓴맛): 각 `1.0..=5.0` (UI 0.5점 단위)
+* `overall_score` (종합 점수): `0.0..=100.0` (100점 만점, 기본 `80.0`)
+* 파생 계산: `taste_average()` (3개 맛 평균), `as_taste_axes()` (3축 차트용 좌표)
 
 **자동 계산 파생 필드 (Core 로직, DB 비저장):**
 
@@ -130,7 +142,12 @@ CofeStoryProject/
 * `water_diff_g`: `actual_water_g - recipe.ref_total_water_g`
 * `actual_ratio`: `actual_water_g / actual_coffee_g` (표시 형식: `1 : 15.0`)
 
-### 3.3 브루잉 타이머 (Brew Timer)
+### 3.3 기물(`EquipmentItem`) 및 원두(`Bean`) 관리
+
+* **`EquipmentItem`**: `kind`(`grinder`, `dripper`, `filter`), `name`, `is_switch`(스위치 드리퍼 여부), `memo`, `is_deleted`. 레시피·커핑 노트 작성 시 입력한 새 기물명은 대소문자 구분 없이 중복을 피해 자동 등록됩니다.
+* **`Bean`**: `name`, `roastery`, `roast_date`(`YYYY-MM-DD`), `roast_level`, `memo`, `is_deleted`. 커핑 노트 작성 시 드롭다운으로 바로 불러올 수 있습니다.
+
+### 3.4 브루잉 타이머 (Brew Timer)
 
 * 선택한 `Recipe`의 `cumulative_water_schedule()`을 기반으로 차수별 시작 시간과 누적 목표 물량을 실시간 안내합니다.
 * 진행률(`<progress>`), 현재/다음 차수 하이라이트, 시작/일시정지/초기화 제어, **"이 추출로 커핑 노트 작성"** 액션(선택된 `recipe_id`와 측정된 `total_time_sec`, 기준 커피/물량 프리필)을 제공합니다.
