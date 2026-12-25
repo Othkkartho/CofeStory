@@ -134,6 +134,7 @@ mod tests {
             water_temp_min_c: Some(90.0),
             water_temp_max_c: Some(93.0),
             ref_coffee_g: 16.0,
+            ref_yield_g: Some(208.0),
             pours: vec![simple_pour(1, 45.0, 0), simple_pour(2, 195.0, 45)],
             memo: None,
         };
@@ -173,7 +174,7 @@ mod tests {
             roastery: Some("Coffee Lab".to_string()),
             roast_date: Some("2026-12-20".to_string()),
             roast_level: Some(RoastLevel::MediumLight),
-            memo: None,
+            ..CreateBeanRequest::default()
         };
         let res = app
             .clone()

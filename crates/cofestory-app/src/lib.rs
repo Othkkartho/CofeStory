@@ -86,6 +86,7 @@ mod tests {
                 water_temp_min_c: Some(92.0),
                 water_temp_max_c: None,
                 ref_coffee_g: 15.0,
+                ref_yield_g: None,
                 pours: vec![PourStep {
                     step_order: 1,
                     water_g: 225.0,

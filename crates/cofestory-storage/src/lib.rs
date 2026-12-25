@@ -48,6 +48,7 @@ mod tests {
             water_temp_min_c: Some(90.0),
             water_temp_max_c: Some(93.0),
             ref_coffee_g: 16.0,
+            ref_yield_g: Some(210.0),
             pours: vec![
                 PourStep {
                     agitate: true,
@@ -150,6 +151,7 @@ mod tests {
                     water_temp_min_c: Some(90.0),
                     water_temp_max_c: Some(92.0),
                     ref_coffee_g: 16.0,
+                    ref_yield_g: Some(205.0),
                     pours: recipe.pours.clone(),
                     memo: Some("Updated".to_string()),
                 },
@@ -172,7 +174,20 @@ mod tests {
                 roastery: Some("Roast Lab".to_string()),
                 roast_date: Some("2026-12-20".to_string()),
                 roast_level: Some(RoastLevel::Light),
-                memo: None,
+                flavor_notes: Some("Jasmine, peach".to_string()),
+                memo: Some("Clean washed".to_string()),
+                acidity: Some(4),
+                body: Some(3),
+                fermentation: Some(1),
+                recommended_degassing_date: Some("2026-12-28".to_string()),
+                is_archived: false,
+                image_data_url: Some("data:image/png;base64,iVBORw0KGgo=".to_string()),
+                purchase_url: Some("https://example.com/guji".to_string()),
+                region: Some("Guji".to_string()),
+                farm: Some("Uraga".to_string()),
+                washing_station: Some("Worka".to_string()),
+                producer: Some("Smallholders".to_string()),
+                altitude: Some("2100m".to_string()),
             })
             .await
             .unwrap();
@@ -248,7 +263,9 @@ mod tests {
                 roastery: Some("Roaster".to_string()),
                 roast_date: Some("2026-12-18".to_string()),
                 roast_level: Some(RoastLevel::MediumLight),
-                memo: None,
+                is_archived: true,
+                flavor_notes: Some("Blackcurrant".to_string()),
+                ..CreateBeanRequest::default()
             })
             .await
             .unwrap();
@@ -264,7 +281,17 @@ mod tests {
         CloudSyncService::sync(&device_a, &backend).await.unwrap();
         CloudSyncService::sync(&device_b, &backend).await.unwrap();
         assert_eq!(device_b.list_recipes().await.unwrap().len(), 1);
-        assert_eq!(device_b.list_beans().await.unwrap().len(), 1);
+        assert_eq!(
+            device_b.list_recipes().await.unwrap()[0].ref_yield_g,
+            Some(210.0)
+        );
+        let synced_beans = device_b.list_beans().await.unwrap();
+        assert_eq!(synced_beans.len(), 1);
+        assert!(synced_beans[0].is_archived);
+        assert_eq!(
+            synced_beans[0].flavor_notes.as_deref(),
+            Some("Blackcurrant")
+        );
         assert!(device_b.list_equipment(None).await.unwrap().len() >= 3);
 
         tokio::time::sleep(std::time::Duration::from_millis(15)).await;

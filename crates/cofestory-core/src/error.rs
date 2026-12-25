@@ -36,6 +36,12 @@ pub enum CoreError {
     #[error("Invalid equipment kind value: '{value}'.")]
     InvalidEquipmentKind { value: String },
 
+    #[error("Invalid equipment shape value for '{field}': '{value}'.")]
+    InvalidEquipmentShape { field: &'static str, value: String },
+
+    #[error("Bean rating '{field}' must be between 1 and 5 (got {value}).")]
+    InvalidBeanRating { field: &'static str, value: u8 },
+
     #[error("Invalid date format for '{field}' (expected YYYY-MM-DD, got '{value}').")]
     InvalidDateFormat { field: &'static str, value: String },
 }

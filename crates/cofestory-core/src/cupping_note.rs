@@ -145,11 +145,13 @@ impl CuppingScores {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BrewMetrics {
     pub ref_total_water_g: f64,
+    pub ref_yield_g: Option<f64>,
     pub ref_ratio: Option<f64>,
     pub actual_ratio: Option<f64>,
     pub yield_ratio: Option<f64>,
     pub coffee_diff_g: f64,
     pub water_diff_g: f64,
+    pub yield_diff_g: Option<f64>,
     pub taste_average: f64,
     pub overall_score: f64,
 }
@@ -382,15 +384,22 @@ impl CuppingNote {
         self.yield_ratio().map(|r| format_ratio(Some(r)))
     }
 
+    /// Difference between actual and reference beverage yield (`actual_yield_g - ref_yield_g`, g).
+    pub fn yield_diff_g(&self, recipe: &Recipe) -> Option<f64> {
+        Some(self.actual_yield_g? - recipe.ref_yield_g?)
+    }
+
     /// Computes all derived brew metrics relative to the given base recipe.
     pub fn metrics(&self, recipe: &Recipe) -> BrewMetrics {
         BrewMetrics {
             ref_total_water_g: recipe.ref_total_water_g(),
+            ref_yield_g: recipe.ref_yield_g,
             ref_ratio: recipe.ref_ratio(),
             actual_ratio: self.actual_ratio(),
             yield_ratio: self.yield_ratio(),
             coffee_diff_g: self.coffee_diff_g(recipe),
             water_diff_g: self.water_diff_g(recipe),
+            yield_diff_g: self.yield_diff_g(recipe),
             taste_average: self.scores.taste_average(),
             overall_score: self.scores.overall_score,
         }

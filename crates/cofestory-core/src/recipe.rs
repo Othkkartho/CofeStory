@@ -148,6 +148,8 @@ pub struct Recipe {
     #[serde(default)]
     pub water_temp_max_c: Option<f64>,
     pub ref_coffee_g: f64,
+    #[serde(default)]
+    pub ref_yield_g: Option<f64>,
     pub pours: Vec<PourStep>,
     pub memo: Option<String>,
     pub created_at: DateTime<Utc>,
@@ -173,6 +175,8 @@ pub struct CreateRecipeRequest {
     #[serde(default)]
     pub water_temp_max_c: Option<f64>,
     pub ref_coffee_g: f64,
+    #[serde(default)]
+    pub ref_yield_g: Option<f64>,
     pub pours: Vec<PourStep>,
     pub memo: Option<String>,
 }
@@ -195,6 +199,8 @@ pub struct UpdateRecipeRequest {
     #[serde(default)]
     pub water_temp_max_c: Option<f64>,
     pub ref_coffee_g: f64,
+    #[serde(default)]
+    pub ref_yield_g: Option<f64>,
     pub pours: Vec<PourStep>,
     pub memo: Option<String>,
 }
@@ -230,6 +236,7 @@ impl Recipe {
             water_temp_min_c: req.water_temp_min_c,
             water_temp_max_c: req.water_temp_max_c,
             ref_coffee_g: req.ref_coffee_g,
+            ref_yield_g: req.ref_yield_g,
             pours,
             memo: normalize_optional(req.memo),
             created_at: now,
@@ -258,6 +265,7 @@ impl Recipe {
         candidate.water_temp_min_c = req.water_temp_min_c;
         candidate.water_temp_max_c = req.water_temp_max_c;
         candidate.ref_coffee_g = req.ref_coffee_g;
+        candidate.ref_yield_g = req.ref_yield_g;
         candidate.pours = req
             .pours
             .into_iter()
@@ -281,6 +289,9 @@ impl Recipe {
         validate_non_empty("name", &self.name)?;
         validate_non_empty("dripper", &self.dripper)?;
         validate_positive("ref_coffee_g", self.ref_coffee_g)?;
+        if let Some(y) = self.ref_yield_g {
+            validate_positive("ref_yield_g", y)?;
+        }
         self.grind.validate()?;
 
         if let Some(t) = self.water_temp_min_c {
@@ -344,6 +355,21 @@ impl Recipe {
     /// Human-readable reference brew ratio, e.g. `"1 : 15.0"`.
     pub fn ref_ratio_formatted(&self) -> String {
         format_ratio(self.ref_ratio())
+    }
+
+    /// Reference beverage yield-to-coffee ratio (`ref_yield_g / ref_coffee_g`).
+    pub fn ref_yield_ratio(&self) -> Option<f64> {
+        let y = self.ref_yield_g?;
+        if self.ref_coffee_g > 0.0 && self.ref_coffee_g.is_finite() && y > 0.0 {
+            Some(y / self.ref_coffee_g)
+        } else {
+            None
+        }
+    }
+
+    /// Human-readable reference yield ratio, e.g. `"1 : 13.1"`.
+    pub fn ref_yield_ratio_formatted(&self) -> Option<String> {
+        self.ref_yield_ratio().map(|r| format_ratio(Some(r)))
     }
 
     /// Human-readable water temperature range, e.g. `"90~93°C"` or `"92°C"`.
