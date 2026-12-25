@@ -1,8 +1,10 @@
 use std::sync::Arc;
 
 use cofestory_core::{
-    CloudBackendConfig, CreateCuppingNoteRequest, CreateRecipeRequest, CuppingNote, HealthStatus,
-    NoteFilter, Recipe, SyncResultDto, SyncSnapshot, UpdateCuppingNoteRequest, UpdateRecipeRequest,
+    Bean, CloudBackendConfig, CreateBeanRequest, CreateCuppingNoteRequest, CreateEquipmentRequest,
+    CreateRecipeRequest, CuppingNote, EquipmentItem, EquipmentKind, HealthStatus, NoteFilter,
+    Recipe, SyncResultDto, SyncSnapshot, UpdateBeanRequest, UpdateCuppingNoteRequest,
+    UpdateEquipmentRequest, UpdateRecipeRequest,
 };
 use cofestory_storage::{CloudSyncService, SqliteRepository, StorageRepository};
 use tauri::State;
@@ -118,6 +120,83 @@ pub async fn update_cupping_note(
 #[tauri::command]
 pub async fn delete_cupping_note(state: State<'_, AppState>, id: Uuid) -> Result<(), String> {
     state.repo.delete_note(id).await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn list_equipment(
+    state: State<'_, AppState>,
+    kind: Option<EquipmentKind>,
+) -> Result<Vec<EquipmentItem>, String> {
+    state
+        .repo
+        .list_equipment(kind)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn create_equipment(
+    state: State<'_, AppState>,
+    req: CreateEquipmentRequest,
+) -> Result<EquipmentItem, String> {
+    state
+        .repo
+        .create_equipment(req)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn update_equipment(
+    state: State<'_, AppState>,
+    id: Uuid,
+    req: UpdateEquipmentRequest,
+) -> Result<EquipmentItem, String> {
+    state
+        .repo
+        .update_equipment(id, req)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn delete_equipment(state: State<'_, AppState>, id: Uuid) -> Result<(), String> {
+    state
+        .repo
+        .delete_equipment(id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn list_beans(state: State<'_, AppState>) -> Result<Vec<Bean>, String> {
+    state.repo.list_beans().await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn create_bean(
+    state: State<'_, AppState>,
+    req: CreateBeanRequest,
+) -> Result<Bean, String> {
+    state.repo.create_bean(req).await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn update_bean(
+    state: State<'_, AppState>,
+    id: Uuid,
+    req: UpdateBeanRequest,
+) -> Result<Bean, String> {
+    state
+        .repo
+        .update_bean(id, req)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn delete_bean(state: State<'_, AppState>, id: Uuid) -> Result<(), String> {
+    state.repo.delete_bean(id).await.map_err(|e| e.to_string())
 }
 
 #[tauri::command]

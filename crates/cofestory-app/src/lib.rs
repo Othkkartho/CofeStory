@@ -39,6 +39,14 @@ pub fn run() {
             commands::create_cupping_note,
             commands::update_cupping_note,
             commands::delete_cupping_note,
+            commands::list_equipment,
+            commands::create_equipment,
+            commands::update_equipment,
+            commands::delete_equipment,
+            commands::list_beans,
+            commands::create_bean,
+            commands::update_bean,
+            commands::delete_bean,
             commands::export_sync_snapshot,
             commands::run_cloud_sync,
         ]);
@@ -51,7 +59,7 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cofestory_core::{CreateRecipeRequest, PourStep};
+    use cofestory_core::{CreateRecipeRequest, GrindSpec, PourStep};
     use cofestory_storage::StorageRepository;
 
     #[test]
@@ -70,13 +78,23 @@ mod tests {
             .repo
             .create_recipe(CreateRecipeRequest {
                 name: "Origami".to_string(),
-                grinder: "DF64".to_string(),
+                grinder: Some("DF64".to_string()),
                 dripper: "Origami M".to_string(),
+                filter: None,
+                is_switch_dripper: false,
+                grind: GrindSpec::default(),
+                water_temp_min_c: Some(92.0),
+                water_temp_max_c: None,
                 ref_coffee_g: 15.0,
                 pours: vec![PourStep {
                     step_order: 1,
                     water_g: 225.0,
                     interval_sec: 0,
+                    agitate: false,
+                    agitation_note: None,
+                    switch_state: None,
+                    switch_open_after_sec: None,
+                    water_temp_c: None,
                 }],
                 memo: None,
             })

@@ -5,9 +5,10 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderValue, StatusCode, Uri, header};
 use axum::response::{Html, IntoResponse, Response};
 use cofestory_core::{
-    CloudBackendConfig, CreateCuppingNoteRequest, CreateRecipeRequest, CuppingNote, HealthStatus,
-    NoteFilter, Recipe, RoastLevel, SyncResultDto, SyncSnapshot, UpdateCuppingNoteRequest,
-    UpdateRecipeRequest,
+    Bean, CloudBackendConfig, CreateBeanRequest, CreateCuppingNoteRequest, CreateEquipmentRequest,
+    CreateRecipeRequest, CuppingNote, EquipmentItem, EquipmentKind, HealthStatus, NoteFilter,
+    Recipe, RoastLevel, SyncResultDto, SyncSnapshot, UpdateBeanRequest, UpdateCuppingNoteRequest,
+    UpdateEquipmentRequest, UpdateRecipeRequest,
 };
 use cofestory_storage::{CloudSyncService, SqliteRepository, StorageRepository};
 use rust_embed::RustEmbed;
@@ -32,6 +33,11 @@ pub struct NotesQueryParams {
     pub q: Option<String>,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct EquipmentQueryParams {
+    pub kind: Option<String>,
+}
+
 pub async fn health() -> Json<HealthStatus> {
     Json(HealthStatus {
         status: "ok".to_string(),
@@ -42,24 +48,24 @@ pub async fn health() -> Json<HealthStatus> {
 }
 
 pub async fn list_recipes(State(state): State<AppState>) -> Result<Json<Vec<Recipe>>, ApiError> {
-    let recipes = state.repo.list_recipes().await?;
-    Ok(Json(recipes))
+    Ok(Json(state.repo.list_recipes().await?))
 }
 
 pub async fn get_recipe(
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Recipe>, ApiError> {
-    let recipe = state.repo.get_recipe(id).await?;
-    Ok(Json(recipe))
+    Ok(Json(state.repo.get_recipe(id).await?))
 }
 
 pub async fn create_recipe(
     State(state): State<AppState>,
     Json(req): Json<CreateRecipeRequest>,
 ) -> Result<(StatusCode, Json<Recipe>), ApiError> {
-    let recipe = state.repo.create_recipe(req).await?;
-    Ok((StatusCode::CREATED, Json(recipe)))
+    Ok((
+        StatusCode::CREATED,
+        Json(state.repo.create_recipe(req).await?),
+    ))
 }
 
 pub async fn update_recipe(
@@ -67,8 +73,7 @@ pub async fn update_recipe(
     Path(id): Path<Uuid>,
     Json(req): Json<UpdateRecipeRequest>,
 ) -> Result<Json<Recipe>, ApiError> {
-    let recipe = state.repo.update_recipe(id, req).await?;
-    Ok(Json(recipe))
+    Ok(Json(state.repo.update_recipe(id, req).await?))
 }
 
 pub async fn delete_recipe(
@@ -105,24 +110,24 @@ pub async fn list_notes(
         q: params.q,
     };
 
-    let notes = state.repo.list_notes(&filter).await?;
-    Ok(Json(notes))
+    Ok(Json(state.repo.list_notes(&filter).await?))
 }
 
 pub async fn get_note(
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
 ) -> Result<Json<CuppingNote>, ApiError> {
-    let note = state.repo.get_note(id).await?;
-    Ok(Json(note))
+    Ok(Json(state.repo.get_note(id).await?))
 }
 
 pub async fn create_note(
     State(state): State<AppState>,
     Json(req): Json<CreateCuppingNoteRequest>,
 ) -> Result<(StatusCode, Json<CuppingNote>), ApiError> {
-    let note = state.repo.create_note(req).await?;
-    Ok((StatusCode::CREATED, Json(note)))
+    Ok((
+        StatusCode::CREATED,
+        Json(state.repo.create_note(req).await?),
+    ))
 }
 
 pub async fn update_note(
@@ -130,8 +135,7 @@ pub async fn update_note(
     Path(id): Path<Uuid>,
     Json(req): Json<UpdateCuppingNoteRequest>,
 ) -> Result<Json<CuppingNote>, ApiError> {
-    let note = state.repo.update_note(id, req).await?;
-    Ok(Json(note))
+    Ok(Json(state.repo.update_note(id, req).await?))
 }
 
 pub async fn delete_note(
@@ -142,17 +146,87 @@ pub async fn delete_note(
     Ok(StatusCode::NO_CONTENT)
 }
 
+pub async fn list_equipment(
+    State(state): State<AppState>,
+    Query(params): Query<EquipmentQueryParams>,
+) -> Result<Json<Vec<EquipmentItem>>, ApiError> {
+    let kind = params
+        .kind
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.parse::<EquipmentKind>())
+        .transpose()?;
+    Ok(Json(state.repo.list_equipment(kind).await?))
+}
+
+pub async fn create_equipment(
+    State(state): State<AppState>,
+    Json(req): Json<CreateEquipmentRequest>,
+) -> Result<(StatusCode, Json<EquipmentItem>), ApiError> {
+    Ok((
+        StatusCode::CREATED,
+        Json(state.repo.create_equipment(req).await?),
+    ))
+}
+
+pub async fn update_equipment(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    Json(req): Json<UpdateEquipmentRequest>,
+) -> Result<Json<EquipmentItem>, ApiError> {
+    Ok(Json(state.repo.update_equipment(id, req).await?))
+}
+
+pub async fn delete_equipment(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+) -> Result<StatusCode, ApiError> {
+    state.repo.delete_equipment(id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn list_beans(State(state): State<AppState>) -> Result<Json<Vec<Bean>>, ApiError> {
+    Ok(Json(state.repo.list_beans().await?))
+}
+
+pub async fn create_bean(
+    State(state): State<AppState>,
+    Json(req): Json<CreateBeanRequest>,
+) -> Result<(StatusCode, Json<Bean>), ApiError> {
+    Ok((
+        StatusCode::CREATED,
+        Json(state.repo.create_bean(req).await?),
+    ))
+}
+
+pub async fn update_bean(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    Json(req): Json<UpdateBeanRequest>,
+) -> Result<Json<Bean>, ApiError> {
+    Ok(Json(state.repo.update_bean(id, req).await?))
+}
+
+pub async fn delete_bean(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+) -> Result<StatusCode, ApiError> {
+    state.repo.delete_bean(id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 pub async fn export_sync(State(state): State<AppState>) -> Result<Json<SyncSnapshot>, ApiError> {
-    let snapshot = state.repo.export_snapshot().await?;
-    Ok(Json(snapshot))
+    Ok(Json(state.repo.export_snapshot().await?))
 }
 
 pub async fn run_sync(
     State(state): State<AppState>,
     Json(config): Json<CloudBackendConfig>,
 ) -> Result<Json<SyncResultDto>, ApiError> {
-    let result = CloudSyncService::sync(state.repo.as_ref(), &config).await?;
-    Ok(Json(result))
+    Ok(Json(
+        CloudSyncService::sync(state.repo.as_ref(), &config).await?,
+    ))
 }
 
 /// Serves embedded Trunk WASM UI static assets, falling back to `index.html` for SPA routes.
