@@ -3,13 +3,13 @@ use std::f64::consts::PI;
 use cofestory_core::CuppingScores;
 use leptos::prelude::*;
 
-/// Pure 7-axis SVG radar chart visualizing [`CuppingScores`] (`1.0..=5.0`).
+/// Pure 3-axis SVG taste triangle chart visualizing 산미, 단맛, 쓴맛 (`1.0..=5.0`).
 #[component]
 pub fn RadarChart(scores: CuppingScores) -> impl IntoView {
-    let cx = 120.0_f64;
-    let cy = 115.0_f64;
-    let radius = 78.0_f64;
-    let axes = scores.as_labeled_axes();
+    let cx = 110.0_f64;
+    let cy = 112.0_f64;
+    let radius = 68.0_f64;
+    let axes = scores.as_taste_axes();
     let count = axes.len();
 
     let ring_points = |level: f64| -> String {
@@ -25,36 +25,39 @@ pub fn RadarChart(scores: CuppingScores) -> impl IntoView {
             .join(" ")
     };
 
-    let data_coords: Vec<(f64, f64, &'static str, f64)> = axes
+    let data_coords: Vec<(f64, f64)> = axes
         .iter()
         .enumerate()
-        .map(|(i, (label, val))| {
+        .map(|(i, (_, val))| {
             let angle = -PI / 2.0 + (2.0 * PI * i as f64 / count as f64);
             let clamped = val.clamp(0.0, 5.0);
             let r = radius * (clamped / 5.0);
-            (cx + r * angle.cos(), cy + r * angle.sin(), *label, *val)
+            (cx + r * angle.cos(), cy + r * angle.sin())
         })
         .collect();
 
     let data_polygon = data_coords
         .iter()
-        .map(|(x, y, _, _)| format!("{x:.1},{y:.1}"))
+        .map(|(x, y)| format!("{x:.1},{y:.1}"))
         .collect::<Vec<_>>()
         .join(" ");
 
-    let aria_summary = axes
-        .iter()
-        .map(|(label, val)| format!("{label} {val:.1}"))
-        .collect::<Vec<_>>()
-        .join(", ");
+    let aria_summary = format!(
+        "종합 {:.1}점, 산미 {:.1}, 단맛 {:.1}, 쓴맛 {:.1}",
+        scores.overall_score, scores.acidity, scores.sweetness, scores.bitterness
+    );
 
     view! {
-        <div class="radar-wrap">
+        <div class="radar-wrap stack" style="gap: 0.35rem; align-items: center;">
+            <div class="score-badge-lg">
+                <span class="score-badge-value">{format!("{:.1}", scores.overall_score)}</span>
+                <span class="score-badge-max">"/ 100"</span>
+            </div>
             <svg
                 class="radar-svg"
-                viewBox="0 0 240 230"
+                viewBox="0 0 220 195"
                 role="img"
-                aria-label=format!("커핑 점수 레이더 차트: {aria_summary}")
+                aria-label=format!("맛 평가 차트: {aria_summary}")
             >
                 {(1..=5)
                     .map(|lvl| {
@@ -96,13 +99,13 @@ pub fn RadarChart(scores: CuppingScores) -> impl IntoView {
 
                 {data_coords
                     .into_iter()
-                    .map(|(x, y, _, _)| {
+                    .map(|(x, y)| {
                         view! {
                             <circle
                                 class="radar-dot"
                                 cx=format!("{x:.1}")
                                 cy=format!("{y:.1}")
-                                r="3.2"
+                                r="3.5"
                             />
                         }
                     })

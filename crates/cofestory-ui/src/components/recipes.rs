@@ -1,4 +1,7 @@
-use cofestory_core::{CreateRecipeRequest, PourStep, Recipe, UpdateRecipeRequest};
+use cofestory_core::{
+    CreateRecipeRequest, EquipmentItem, EquipmentKind, GrindSpec, PourStep, Recipe, SwitchState,
+    UpdateRecipeRequest,
+};
 use leptos::prelude::*;
 use uuid::Uuid;
 
@@ -10,12 +13,18 @@ struct PourRowDraft {
     key: u64,
     water_g: String,
     interval_sec: String,
+    agitate: bool,
+    agitation_note: String,
+    switch_state: SwitchState,
+    switch_open_after_sec: String,
+    water_temp_c: String,
 }
 
 #[component]
 pub fn RecipesView(
     api: RwSignal<ApiClient>,
     recipes: RwSignal<Vec<Recipe>>,
+    equipment: RwSignal<Vec<EquipmentItem>>,
     on_reload: Callback<()>,
     on_notify: Callback<(String, bool)>,
     on_start_brew: Callback<Uuid>,
@@ -28,6 +37,17 @@ pub fn RecipesView(
     let name = RwSignal::new(String::new());
     let grinder = RwSignal::new(String::new());
     let dripper = RwSignal::new(String::new());
+    let filter = RwSignal::new(String::new());
+    let is_switch_dripper = RwSignal::new(false);
+
+    let grind_min_setting = RwSignal::new(String::new());
+    let grind_max_setting = RwSignal::new(String::new());
+    let grind_min_micron = RwSignal::new(String::new());
+    let grind_max_micron = RwSignal::new(String::new());
+
+    let temp_min_c = RwSignal::new(String::new());
+    let temp_max_c = RwSignal::new(String::new());
+
     let ref_coffee_g = RwSignal::new("16".to_string());
     let memo = RwSignal::new(String::new());
     let next_row_key = RwSignal::new(5u64);
@@ -38,11 +58,41 @@ pub fn RecipesView(
     let (confirm_message, set_confirm_message) = signal(String::new());
     let delete_target = RwSignal::new(Option::<Uuid>::None);
 
+    let grinders = Memo::new(move |_| {
+        equipment
+            .get()
+            .into_iter()
+            .filter(|e| e.kind == EquipmentKind::Grinder)
+            .collect::<Vec<_>>()
+    });
+    let drippers = Memo::new(move |_| {
+        equipment
+            .get()
+            .into_iter()
+            .filter(|e| e.kind == EquipmentKind::Dripper)
+            .collect::<Vec<_>>()
+    });
+    let filters = Memo::new(move |_| {
+        equipment
+            .get()
+            .into_iter()
+            .filter(|e| e.kind == EquipmentKind::Filter)
+            .collect::<Vec<_>>()
+    });
+
     let open_create = move |_| {
         editing_id.set(None);
         name.set(String::new());
         grinder.set(String::new());
         dripper.set(String::new());
+        filter.set(String::new());
+        is_switch_dripper.set(false);
+        grind_min_setting.set(String::new());
+        grind_max_setting.set(String::new());
+        grind_min_micron.set(String::new());
+        grind_max_micron.set(String::new());
+        temp_min_c.set(String::new());
+        temp_max_c.set(String::new());
         ref_coffee_g.set("16".to_string());
         memo.set(String::new());
         pours.set(default_pour_drafts());
@@ -53,8 +103,38 @@ pub fn RecipesView(
     let open_edit = move |recipe: Recipe| {
         editing_id.set(Some(recipe.id));
         name.set(recipe.name);
-        grinder.set(recipe.grinder);
+        grinder.set(recipe.grinder.unwrap_or_default());
         dripper.set(recipe.dripper);
+        filter.set(recipe.filter.unwrap_or_default());
+        is_switch_dripper.set(recipe.is_switch_dripper);
+        grind_min_setting.set(recipe.grind.min_setting.unwrap_or_default());
+        grind_max_setting.set(recipe.grind.max_setting.unwrap_or_default());
+        grind_min_micron.set(
+            recipe
+                .grind
+                .min_micron
+                .map(|v| v.to_string())
+                .unwrap_or_default(),
+        );
+        grind_max_micron.set(
+            recipe
+                .grind
+                .max_micron
+                .map(|v| v.to_string())
+                .unwrap_or_default(),
+        );
+        temp_min_c.set(
+            recipe
+                .water_temp_min_c
+                .map(format_input_num)
+                .unwrap_or_default(),
+        );
+        temp_max_c.set(
+            recipe
+                .water_temp_max_c
+                .map(format_input_num)
+                .unwrap_or_default(),
+        );
         ref_coffee_g.set(format_input_num(recipe.ref_coffee_g));
         memo.set(recipe.memo.unwrap_or_default());
         let rows: Vec<PourRowDraft> = recipe
@@ -65,6 +145,14 @@ pub fn RecipesView(
                 key: i as u64 + 1,
                 water_g: format_input_num(p.water_g),
                 interval_sec: p.interval_sec.to_string(),
+                agitate: p.agitate,
+                agitation_note: p.agitation_note.unwrap_or_default(),
+                switch_state: p.switch_state.unwrap_or(SwitchState::Open),
+                switch_open_after_sec: p
+                    .switch_open_after_sec
+                    .map(|v| v.to_string())
+                    .unwrap_or_default(),
+                water_temp_c: p.water_temp_c.map(format_input_num).unwrap_or_default(),
             })
             .collect();
         next_row_key.set(rows.len() as u64 + 1);
@@ -80,33 +168,28 @@ pub fn RecipesView(
                 key,
                 water_g: "60".to_string(),
                 interval_sec: "45".to_string(),
+                agitate: false,
+                agitation_note: String::new(),
+                switch_state: SwitchState::Open,
+                switch_open_after_sec: String::new(),
+                water_temp_c: String::new(),
             });
         });
     };
 
     let preview_summary = Memo::new(move |_| {
         let coffee = ref_coffee_g.get().trim().parse::<f64>().unwrap_or(0.0);
-        let parsed_pours: Vec<PourStep> = pours
-            .get()
-            .into_iter()
-            .enumerate()
-            .map(|(idx, row)| PourStep {
-                step_order: u8::try_from(idx + 1).unwrap_or(u8::MAX),
-                water_g: row.water_g.trim().parse::<f64>().unwrap_or(0.0),
-                interval_sec: if idx == 0 {
-                    0
-                } else {
-                    row.interval_sec.trim().parse::<u32>().unwrap_or(0)
-                },
-            })
-            .collect();
-        let total_water: f64 = parsed_pours.iter().map(|p| p.water_g).sum();
+        let list = pours.get();
+        let total_water: f64 = list
+            .iter()
+            .map(|row| row.water_g.trim().parse::<f64>().unwrap_or(0.0))
+            .sum();
         let ratio = if coffee > 0.0 {
             format!("1 : {:.1}", total_water / coffee)
         } else {
             "-".to_string()
         };
-        (total_water, ratio, parsed_pours.len())
+        (total_water, ratio, list.len())
     });
 
     let handle_submit = move |ev: leptos::ev::SubmitEvent| {
@@ -123,6 +206,36 @@ pub fn RecipesView(
             }
         };
 
+        let min_micron = match parse_opt_u32(&grind_min_micron.get_untracked()) {
+            Ok(v) => v,
+            Err(_) => {
+                on_notify.run(("최소 마이크론은 정수(µm)여야 합니다.".to_string(), true));
+                return;
+            }
+        };
+        let max_micron = match parse_opt_u32(&grind_max_micron.get_untracked()) {
+            Ok(v) => v,
+            Err(_) => {
+                on_notify.run(("최대 마이크론은 정수(µm)여야 합니다.".to_string(), true));
+                return;
+            }
+        };
+        let t_min = match parse_opt_f64(&temp_min_c.get_untracked()) {
+            Ok(v) => v,
+            Err(_) => {
+                on_notify.run(("최소 물 온도는 숫자여야 합니다.".to_string(), true));
+                return;
+            }
+        };
+        let t_max = match parse_opt_f64(&temp_max_c.get_untracked()) {
+            Ok(v) => v,
+            Err(_) => {
+                on_notify.run(("최대 물 온도는 숫자여야 합니다.".to_string(), true));
+                return;
+            }
+        };
+
+        let switch_enabled = is_switch_dripper.get_untracked();
         let mut steps = Vec::new();
         for (idx, row) in pours.get_untracked().into_iter().enumerate() {
             let water_g = match row.water_g.trim().parse::<f64>() {
@@ -149,6 +262,30 @@ pub fn RecipesView(
                     }
                 }
             };
+            let step_temp = match parse_opt_f64(&row.water_temp_c) {
+                Ok(v) => v,
+                Err(_) => {
+                    on_notify.run((
+                        format!("{}차 구간 물 온도는 숫자여야 합니다.", idx + 1),
+                        true,
+                    ));
+                    return;
+                }
+            };
+            let open_after = if switch_enabled && row.switch_state == SwitchState::Closed {
+                match parse_opt_u32(&row.switch_open_after_sec) {
+                    Ok(v) => v,
+                    Err(_) => {
+                        on_notify.run((
+                            format!("{}차 스위치 오픈 시간은 정수(초)여야 합니다.", idx + 1),
+                            true,
+                        ));
+                        return;
+                    }
+                }
+            } else {
+                None
+            };
             let step_order = match u8::try_from(idx + 1) {
                 Ok(o) => o,
                 Err(_) => {
@@ -160,50 +297,70 @@ pub fn RecipesView(
                 step_order,
                 water_g,
                 interval_sec,
+                agitate: row.agitate,
+                agitation_note: non_empty(row.agitation_note),
+                switch_state: if switch_enabled {
+                    Some(row.switch_state)
+                } else {
+                    None
+                },
+                switch_open_after_sec: open_after,
+                water_temp_c: step_temp,
             });
         }
 
-        let memo_opt = {
-            let m = memo.get_untracked();
-            if m.trim().is_empty() { None } else { Some(m) }
+        let grind = GrindSpec {
+            min_setting: non_empty(grind_min_setting.get_untracked()),
+            max_setting: non_empty(grind_max_setting.get_untracked()),
+            min_micron,
+            max_micron,
         };
         let target_id = editing_id.get_untracked();
         let client = api.get_untracked();
         let name_val = name.get_untracked();
-        let grinder_val = grinder.get_untracked();
+        let grinder_opt = non_empty(grinder.get_untracked());
         let dripper_val = dripper.get_untracked();
+        let filter_opt = non_empty(filter.get_untracked());
+        let memo_opt = non_empty(memo.get_untracked());
 
         saving.set(true);
         leptos::task::spawn_local(async move {
             let result = match target_id {
-                None => {
-                    let req = CreateRecipeRequest {
+                None => client
+                    .create_recipe(&CreateRecipeRequest {
                         name: name_val,
-                        grinder: grinder_val,
+                        grinder: grinder_opt,
                         dripper: dripper_val,
+                        filter: filter_opt,
+                        is_switch_dripper: switch_enabled,
+                        grind,
+                        water_temp_min_c: t_min,
+                        water_temp_max_c: t_max,
                         ref_coffee_g: coffee_val,
                         pours: steps,
                         memo: memo_opt,
-                    };
-                    client
-                        .create_recipe(&req)
-                        .await
-                        .map(|_| "레시피를 저장했습니다.")
-                }
-                Some(id) => {
-                    let req = UpdateRecipeRequest {
-                        name: name_val,
-                        grinder: grinder_val,
-                        dripper: dripper_val,
-                        ref_coffee_g: coffee_val,
-                        pours: steps,
-                        memo: memo_opt,
-                    };
-                    client
-                        .update_recipe(id, &req)
-                        .await
-                        .map(|_| "레시피를 수정했습니다.")
-                }
+                    })
+                    .await
+                    .map(|_| "레시피를 저장했습니다. 새 기물명은 기물 관리에 자동 등록되었습니다."),
+                Some(id) => client
+                    .update_recipe(
+                        id,
+                        &UpdateRecipeRequest {
+                            name: name_val,
+                            grinder: grinder_opt,
+                            dripper: dripper_val,
+                            filter: filter_opt,
+                            is_switch_dripper: switch_enabled,
+                            grind,
+                            water_temp_min_c: t_min,
+                            water_temp_max_c: t_max,
+                            ref_coffee_g: coffee_val,
+                            pours: steps,
+                            memo: memo_opt,
+                        },
+                    )
+                    .await
+                    .map(|_| "레시피를 수정했습니다."),
             };
             saving.set(false);
             match result {
@@ -225,8 +382,17 @@ pub fn RecipesView(
             .filter(|r| {
                 q.is_empty()
                     || r.name.to_lowercase().contains(&q)
-                    || r.grinder.to_lowercase().contains(&q)
                     || r.dripper.to_lowercase().contains(&q)
+                    || r.grinder
+                        .as_deref()
+                        .unwrap_or("")
+                        .to_lowercase()
+                        .contains(&q)
+                    || r.filter
+                        .as_deref()
+                        .unwrap_or("")
+                        .to_lowercase()
+                        .contains(&q)
                     || r.memo.as_deref().unwrap_or("").to_lowercase().contains(&q)
             })
             .collect::<Vec<_>>()
@@ -256,10 +422,20 @@ pub fn RecipesView(
 
     view! {
         <section>
+            <datalist id="grinder-options">
+                {move || grinders.get().into_iter().map(|g| view! { <option value=g.name /> }).collect_view()}
+            </datalist>
+            <datalist id="dripper-options">
+                {move || drippers.get().into_iter().map(|d| view! { <option value=d.name /> }).collect_view()}
+            </datalist>
+            <datalist id="filter-options">
+                {move || filters.get().into_iter().map(|f| view! { <option value=f.name /> }).collect_view()}
+            </datalist>
+
             <div class="page-header">
                 <div>
                     <h1>"고정 레시피"</h1>
-                    <p>"그라인더, 드리퍼, 기준 커피 양과 차수별 물량·간격을 관리합니다."</p>
+                    <p>"기물 선택/자동 등록, 분쇄도·마이크론·온도 범위, 교반·스위치·구간 온도 변화를 세밀하게 관리합니다."</p>
                 </div>
                 <button type="button" class="btn btn-primary" on:click=open_create>
                     "+ 새 레시피"
@@ -274,7 +450,7 @@ pub fn RecipesView(
                             id="recipe-search"
                             name="q"
                             type="search"
-                            placeholder="레시피명, 그라인더, 드리퍼로 검색..."
+                            placeholder="레시피명, 드리퍼, 그라인더, 필터로 검색..."
                             prop:value=move || search_q.get()
                             on:input=move |ev| search_q.set(event_target_value(&ev))
                         />
@@ -298,7 +474,6 @@ pub fn RecipesView(
                             <label for="recipe-name">"레시피명 *"</label>
                             <input
                                 id="recipe-name"
-                                name="name"
                                 type="text"
                                 required
                                 placeholder="예: V60 4:6 16g"
@@ -307,34 +482,54 @@ pub fn RecipesView(
                             />
                         </div>
                         <div class="field">
-                            <label for="recipe-grinder">"그라인더 *"</label>
+                            <label for="recipe-dripper">"드리퍼 *"</label>
+                            <input
+                                id="recipe-dripper"
+                                type="text"
+                                list="dripper-options"
+                                required
+                                placeholder="선택 또는 새 이름 입력 (자동 저장)"
+                                prop:value=move || dripper.get()
+                                on:input=move |ev| {
+                                    let val = event_target_value(&ev);
+                                    let matched_switch = drippers
+                                        .get_untracked()
+                                        .iter()
+                                        .find(|d| d.name.eq_ignore_ascii_case(val.trim()))
+                                        .map(|d| d.is_switch);
+                                    if let Some(sw) = matched_switch {
+                                        is_switch_dripper.set(sw);
+                                    }
+                                    dripper.set(val);
+                                }
+                            />
+                        </div>
+                        <div class="field">
+                            <label for="recipe-grinder">"그라인더 (선택)"</label>
                             <input
                                 id="recipe-grinder"
-                                name="grinder"
                                 type="text"
-                                required
-                                placeholder="예: Comandante C40"
+                                list="grinder-options"
+                                placeholder="비워두면 커핑 노트에서 선택"
                                 prop:value=move || grinder.get()
                                 on:input=move |ev| grinder.set(event_target_value(&ev))
                             />
                         </div>
                         <div class="field">
-                            <label for="recipe-dripper">"드리퍼 *"</label>
+                            <label for="recipe-filter">"필터 (선택)"</label>
                             <input
-                                id="recipe-dripper"
-                                name="dripper"
+                                id="recipe-filter"
                                 type="text"
-                                required
-                                placeholder="예: Hario V60"
-                                prop:value=move || dripper.get()
-                                on:input=move |ev| dripper.set(event_target_value(&ev))
+                                list="filter-options"
+                                placeholder="비워두면 커핑 노트에서 선택"
+                                prop:value=move || filter.get()
+                                on:input=move |ev| filter.set(event_target_value(&ev))
                             />
                         </div>
                         <div class="field">
                             <label for="recipe-coffee">"기준 커피 양 (g) *"</label>
                             <input
                                 id="recipe-coffee"
-                                name="ref_coffee_g"
                                 type="number"
                                 step="0.1"
                                 min="0.1"
@@ -345,14 +540,100 @@ pub fn RecipesView(
                         </div>
                     </div>
 
+                    <label class="checkbox-inline" for="recipe-switch-toggle">
+                        <input
+                            id="recipe-switch-toggle"
+                            type="checkbox"
+                            prop:checked=move || is_switch_dripper.get()
+                            on:change=move |ev| is_switch_dripper.set(event_target_checked(&ev))
+                        />
+                        <span>"스위치 드리퍼 사용 (각 차수별로 스위치 열림/닫힘 및 오픈 시간 설정)"</span>
+                    </label>
+
+                    <div class="sub-panel stack">
+                        <strong>"분쇄도 및 물 온도 범위 (선택)"</strong>
+                        <div class="form-grid">
+                            <div class="field">
+                                <label for="grind-min">"분쇄도 최소"</label>
+                                <input
+                                    id="grind-min"
+                                    type="text"
+                                    placeholder="예: 22 클릭"
+                                    prop:value=move || grind_min_setting.get()
+                                    on:input=move |ev| grind_min_setting.set(event_target_value(&ev))
+                                />
+                            </div>
+                            <div class="field">
+                                <label for="grind-max">"분쇄도 최대"</label>
+                                <input
+                                    id="grind-max"
+                                    type="text"
+                                    placeholder="예: 26 클릭"
+                                    prop:value=move || grind_max_setting.get()
+                                    on:input=move |ev| grind_max_setting.set(event_target_value(&ev))
+                                />
+                            </div>
+                            <div class="field">
+                                <label for="micron-min">"마이크론 최소 (µm)"</label>
+                                <input
+                                    id="micron-min"
+                                    type="number"
+                                    min="1"
+                                    step="1"
+                                    placeholder="예: 600"
+                                    prop:value=move || grind_min_micron.get()
+                                    on:input=move |ev| grind_min_micron.set(event_target_value(&ev))
+                                />
+                            </div>
+                            <div class="field">
+                                <label for="micron-max">"마이크론 최대 (µm)"</label>
+                                <input
+                                    id="micron-max"
+                                    type="number"
+                                    min="1"
+                                    step="1"
+                                    placeholder="예: 750"
+                                    prop:value=move || grind_max_micron.get()
+                                    on:input=move |ev| grind_max_micron.set(event_target_value(&ev))
+                                />
+                            </div>
+                            <div class="field">
+                                <label for="temp-min">"물 온도 최소 (°C)"</label>
+                                <input
+                                    id="temp-min"
+                                    type="number"
+                                    step="0.5"
+                                    min="0"
+                                    max="100"
+                                    placeholder="예: 90"
+                                    prop:value=move || temp_min_c.get()
+                                    on:input=move |ev| temp_min_c.set(event_target_value(&ev))
+                                />
+                            </div>
+                            <div class="field">
+                                <label for="temp-max">"물 온도 최대 (°C)"</label>
+                                <input
+                                    id="temp-max"
+                                    type="number"
+                                    step="0.5"
+                                    min="0"
+                                    max="100"
+                                    placeholder="예: 93"
+                                    prop:value=move || temp_max_c.get()
+                                    on:input=move |ev| temp_max_c.set(event_target_value(&ev))
+                                />
+                            </div>
+                        </div>
+                    </div>
+
                     <div class="stack">
                         <div class="row-between">
-                            <strong>"차수별 물량 및 간격"</strong>
+                            <strong>"차수별 물량 · 간격 · 교반 · 스위치 · 온도"</strong>
                             <button type="button" class="btn btn-sm" on:click=add_pour>
                                 "+ 차수 추가"
                             </button>
                         </div>
-                        <span class="hint">"1차(뜸들이기)의 간격은 0초로 고정되며, 2차부터는 직전 차수와의 대기 시간(초)을 입력합니다."</span>
+                        <span class="hint">"1차(뜸들이기) 간격은 0초 고정입니다. 교반은 기본 해제 상태이며, 특정 구간에서만 온도를 바꿀 경우 '구간 온도'를 입력하세요."</span>
 
                         <For
                             each={move || pours.get().into_iter().enumerate().collect::<Vec<_>>()}
@@ -361,68 +642,193 @@ pub fn RecipesView(
                                 let row_key = row.key;
                                 let is_first = idx == 0;
                                 view! {
-                                    <div class="pour-row">
-                                        <span class="metric-chip">{format!("{}차", idx + 1)}</span>
-                                        <div class="field">
-                                            <label for=format!("pour-w-{row_key}")>"물량 (g)"</label>
-                                            <input
-                                                id=format!("pour-w-{row_key}")
-                                                type="number"
-                                                step="0.5"
-                                                min="1"
-                                                required
-                                                prop:value=move || {
-                                                    pours.get().iter().find(|r| r.key == row_key).map(|r| r.water_g.clone()).unwrap_or_default()
-                                                }
-                                                on:input=move |ev| {
-                                                    let val = event_target_value(&ev);
+                                    <div class="pour-card stack">
+                                        <div class="pour-row">
+                                            <span class="metric-chip">{format!("{}차", idx + 1)}</span>
+                                            <div class="field">
+                                                <label for=format!("pour-w-{row_key}")>"물량 (g)"</label>
+                                                <input
+                                                    id=format!("pour-w-{row_key}")
+                                                    type="number"
+                                                    step="0.5"
+                                                    min="1"
+                                                    required
+                                                    prop:value=move || {
+                                                        pours.get().iter().find(|r| r.key == row_key).map(|r| r.water_g.clone()).unwrap_or_default()
+                                                    }
+                                                    on:input=move |ev| {
+                                                        let val = event_target_value(&ev);
+                                                        pours.update(|list| {
+                                                            if let Some(item) = list.iter_mut().find(|r| r.key == row_key) {
+                                                                item.water_g = val;
+                                                            }
+                                                        });
+                                                    }
+                                                />
+                                            </div>
+                                            <div class="field">
+                                                <label for=format!("pour-i-{row_key}")>"간격 (초)"</label>
+                                                <input
+                                                    id=format!("pour-i-{row_key}")
+                                                    type="number"
+                                                    step="1"
+                                                    min="0"
+                                                    disabled=is_first
+                                                    prop:value=move || {
+                                                        if is_first {
+                                                            "0".to_string()
+                                                        } else {
+                                                            pours.get().iter().find(|r| r.key == row_key).map(|r| r.interval_sec.clone()).unwrap_or_default()
+                                                        }
+                                                    }
+                                                    on:input=move |ev| {
+                                                        let val = event_target_value(&ev);
+                                                        pours.update(|list| {
+                                                            if let Some(item) = list.iter_mut().find(|r| r.key == row_key) {
+                                                                item.interval_sec = val;
+                                                            }
+                                                        });
+                                                    }
+                                                />
+                                            </div>
+                                            <div class="field">
+                                                <label for=format!("pour-t-{row_key}")>"구간 온도 (°C)"</label>
+                                                <input
+                                                    id=format!("pour-t-{row_key}")
+                                                    type="number"
+                                                    step="0.5"
+                                                    min="0"
+                                                    max="100"
+                                                    placeholder="유지"
+                                                    prop:value=move || {
+                                                        pours.get().iter().find(|r| r.key == row_key).map(|r| r.water_temp_c.clone()).unwrap_or_default()
+                                                    }
+                                                    on:input=move |ev| {
+                                                        let val = event_target_value(&ev);
+                                                        pours.update(|list| {
+                                                            if let Some(item) = list.iter_mut().find(|r| r.key == row_key) {
+                                                                item.water_temp_c = val;
+                                                            }
+                                                        });
+                                                    }
+                                                />
+                                            </div>
+                                            <button
+                                                type="button"
+                                                class="btn btn-sm btn-danger"
+                                                disabled=move || pours.get().len() <= 1
+                                                on:click=move |_| {
                                                     pours.update(|list| {
-                                                        if let Some(item) = list.iter_mut().find(|r| r.key == row_key) {
-                                                            item.water_g = val;
+                                                        if list.len() > 1 {
+                                                            list.retain(|r| r.key != row_key);
                                                         }
                                                     });
                                                 }
-                                            />
+                                            >
+                                                "삭제"
+                                            </button>
                                         </div>
-                                        <div class="field">
-                                            <label for=format!("pour-i-{row_key}")>"간격 (초)"</label>
-                                            <input
-                                                id=format!("pour-i-{row_key}")
-                                                type="number"
-                                                step="1"
-                                                min="0"
-                                                disabled=is_first
-                                                prop:value=move || {
-                                                    if is_first {
-                                                        "0".to_string()
-                                                    } else {
-                                                        pours.get().iter().find(|r| r.key == row_key).map(|r| r.interval_sec.clone()).unwrap_or_default()
+
+                                        <div class="row">
+                                            <label class="checkbox-inline" for=format!("pour-ag-{row_key}")>
+                                                <input
+                                                    id=format!("pour-ag-{row_key}")
+                                                    type="checkbox"
+                                                    prop:checked=move || {
+                                                        pours.get().iter().find(|r| r.key == row_key).map(|r| r.agitate).unwrap_or(false)
                                                     }
-                                                }
-                                                on:input=move |ev| {
-                                                    let val = event_target_value(&ev);
-                                                    pours.update(|list| {
-                                                        if let Some(item) = list.iter_mut().find(|r| r.key == row_key) {
-                                                            item.interval_sec = val;
+                                                    on:change=move |ev| {
+                                                        let checked = event_target_checked(&ev);
+                                                        pours.update(|list| {
+                                                            if let Some(item) = list.iter_mut().find(|r| r.key == row_key) {
+                                                                item.agitate = checked;
+                                                            }
+                                                        });
+                                                    }
+                                                />
+                                                <span>"교반 진행"</span>
+                                            </label>
+
+                                            <Show when=move || pours.get().iter().find(|r| r.key == row_key).map(|r| r.agitate).unwrap_or(false)>
+                                                <input
+                                                    type="text"
+                                                    class="inline-input"
+                                                    placeholder="교반 방법 (예: 스월링 2회)"
+                                                    prop:value=move || {
+                                                        pours.get().iter().find(|r| r.key == row_key).map(|r| r.agitation_note.clone()).unwrap_or_default()
+                                                    }
+                                                    on:input=move |ev| {
+                                                        let val = event_target_value(&ev);
+                                                        pours.update(|list| {
+                                                            if let Some(item) = list.iter_mut().find(|r| r.key == row_key) {
+                                                                item.agitation_note = val;
+                                                            }
+                                                        });
+                                                    }
+                                                />
+                                            </Show>
+                                        </div>
+
+                                        <Show when=move || is_switch_dripper.get()>
+                                            <div class="row">
+                                                <label for=format!("pour-sw-{row_key}") style="font-size: 0.85rem; font-weight: 700;">
+                                                    "스위치 상태"
+                                                </label>
+                                                <select
+                                                    id=format!("pour-sw-{row_key}")
+                                                    class="inline-select"
+                                                    on:change=move |ev| {
+                                                        let st = if event_target_value(&ev) == "closed" {
+                                                            SwitchState::Closed
+                                                        } else {
+                                                            SwitchState::Open
+                                                        };
+                                                        pours.update(|list| {
+                                                            if let Some(item) = list.iter_mut().find(|r| r.key == row_key) {
+                                                                item.switch_state = st;
+                                                            }
+                                                        });
+                                                    }
+                                                >
+                                                    <option
+                                                        value="open"
+                                                        prop:selected=move || pours.get().iter().find(|r| r.key == row_key).map(|r| r.switch_state == SwitchState::Open).unwrap_or(true)
+                                                    >
+                                                        "열림 (Open)"
+                                                    </option>
+                                                    <option
+                                                        value="closed"
+                                                        prop:selected=move || pours.get().iter().find(|r| r.key == row_key).map(|r| r.switch_state == SwitchState::Closed).unwrap_or(false)
+                                                    >
+                                                        "닫힘 (Closed)"
+                                                    </option>
+                                                </select>
+                                                <Show when=move || pours.get().iter().find(|r| r.key == row_key).map(|r| r.switch_state == SwitchState::Closed).unwrap_or(false)>
+                                                    <label for=format!("pour-swo-{row_key}") style="font-size: 0.85rem;">
+                                                        "오픈 시점 (초 후)"
+                                                    </label>
+                                                    <input
+                                                        id=format!("pour-swo-{row_key}")
+                                                        type="number"
+                                                        min="0"
+                                                        step="1"
+                                                        class="inline-input-sm"
+                                                        placeholder="예: 40"
+                                                        prop:value=move || {
+                                                            pours.get().iter().find(|r| r.key == row_key).map(|r| r.switch_open_after_sec.clone()).unwrap_or_default()
                                                         }
-                                                    });
-                                                }
-                                            />
-                                        </div>
-                                        <button
-                                            type="button"
-                                            class="btn btn-sm btn-danger"
-                                            disabled=move || pours.get().len() <= 1
-                                            on:click=move |_| {
-                                                pours.update(|list| {
-                                                    if list.len() > 1 {
-                                                        list.retain(|r| r.key != row_key);
-                                                    }
-                                                });
-                                            }
-                                        >
-                                            "삭제"
-                                        </button>
+                                                        on:input=move |ev| {
+                                                            let val = event_target_value(&ev);
+                                                            pours.update(|list| {
+                                                                if let Some(item) = list.iter_mut().find(|r| r.key == row_key) {
+                                                                    item.switch_open_after_sec = val;
+                                                                }
+                                                            });
+                                                        }
+                                                    />
+                                                </Show>
+                                            </div>
+                                        </Show>
                                     </div>
                                 }
                             }}
@@ -444,8 +850,7 @@ pub fn RecipesView(
                         <label for="recipe-memo">"메모"</label>
                         <textarea
                             id="recipe-memo"
-                            name="memo"
-                            placeholder="필터 종류, 푸어 스타일, 주의사항 등..."
+                            placeholder="푸어 스타일, 주의사항 등..."
                             prop:value=move || memo.get()
                             on:input=move |ev| memo.set(event_target_value(&ev))
                         ></textarea>
@@ -483,19 +888,39 @@ pub fn RecipesView(
                                     let total_water = recipe.ref_total_water_g();
                                     let ratio = recipe.ref_ratio_formatted();
                                     let summary = recipe.pour_summary();
+                                    let grind_summary = recipe.grind.summary();
+                                    let temp_summary = recipe.temp_range_formatted();
+                                    let has_agitation = recipe.pours.iter().any(|p| p.agitate);
+                                    let has_step_temp = recipe.pours.iter().any(|p| p.water_temp_c.is_some());
+                                    let meta_parts = [
+                                        Some(recipe.dripper.clone()),
+                                        recipe.grinder.clone(),
+                                        recipe.filter.clone(),
+                                    ]
+                                    .into_iter()
+                                    .flatten()
+                                    .collect::<Vec<_>>()
+                                    .join(" · ");
                                     view! {
                                         <article class="card stack">
                                             <div>
-                                                <h2 class="card-title">{recipe.name}</h2>
-                                                <p class="card-meta" style="margin: 0.2rem 0 0;">
-                                                    {format!("{} · {}", recipe.dripper, recipe.grinder)}
-                                                </p>
+                                                <div class="row-between">
+                                                    <h2 class="card-title">{recipe.name}</h2>
+                                                    {recipe.is_switch_dripper.then(|| view! {
+                                                        <span class="metric-chip positive">"스위치"</span>
+                                                    })}
+                                                </div>
+                                                <p class="card-meta" style="margin: 0.2rem 0 0;">{meta_parts}</p>
                                             </div>
 
                                             <div class="metric-strip">
                                                 <span class="metric-chip">{format!("원두 {:.1}g", recipe.ref_coffee_g)}</span>
                                                 <span class="metric-chip">{format!("물 {total_water:.1}g")}</span>
                                                 <span class="metric-chip positive">{ratio}</span>
+                                                {temp_summary.map(|t| view! { <span class="metric-chip">{format!("온도 {t}")}</span> })}
+                                                {grind_summary.map(|g| view! { <span class="metric-chip">{format!("분쇄 {g}")}</span> })}
+                                                {has_agitation.then(|| view! { <span class="metric-chip warn">"교반 포함"</span> })}
+                                                {has_step_temp.then(|| view! { <span class="metric-chip warn">"구간 온도 변경"</span> })}
                                             </div>
 
                                             <p class="pour-summary">{summary}</p>
@@ -526,7 +951,7 @@ pub fn RecipesView(
                                                         delete_target.set(Some(recipe_id));
                                                         set_confirm_title.set("레시피 삭제".to_string());
                                                         set_confirm_message.set(format!(
-                                                            "'{recipe_name_for_del}' 레시피를 삭제하시겠습니까? 동기화 충돌 방지를 위해 소프트 삭제됩니다."
+                                                            "'{recipe_name_for_del}' 레시피를 삭제하시겠습니까?"
                                                         ));
                                                         set_confirm_open.set(true);
                                                     }
@@ -557,27 +982,21 @@ pub fn RecipesView(
 }
 
 fn default_pour_drafts() -> Vec<PourRowDraft> {
+    let mk = |key, water_g: &str, interval_sec: &str| PourRowDraft {
+        key,
+        water_g: water_g.to_string(),
+        interval_sec: interval_sec.to_string(),
+        agitate: false,
+        agitation_note: String::new(),
+        switch_state: SwitchState::Open,
+        switch_open_after_sec: String::new(),
+        water_temp_c: String::new(),
+    };
     vec![
-        PourRowDraft {
-            key: 1,
-            water_g: "45".to_string(),
-            interval_sec: "0".to_string(),
-        },
-        PourRowDraft {
-            key: 2,
-            water_g: "60".to_string(),
-            interval_sec: "45".to_string(),
-        },
-        PourRowDraft {
-            key: 3,
-            water_g: "60".to_string(),
-            interval_sec: "45".to_string(),
-        },
-        PourRowDraft {
-            key: 4,
-            water_g: "75".to_string(),
-            interval_sec: "45".to_string(),
-        },
+        mk(1, "45", "0"),
+        mk(2, "60", "45"),
+        mk(3, "60", "45"),
+        mk(4, "75", "45"),
     ]
 }
 
@@ -586,5 +1005,36 @@ fn format_input_num(value: f64) -> String {
         format!("{:.0}", value.round())
     } else {
         format!("{value:.1}")
+    }
+}
+
+fn non_empty(raw: String) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+fn parse_opt_u32(raw: &str) -> Result<Option<u32>, ()> {
+    let t = raw.trim();
+    if t.is_empty() {
+        Ok(None)
+    } else {
+        t.parse::<u32>().map(Some).map_err(|_| ())
+    }
+}
+
+fn parse_opt_f64(raw: &str) -> Result<Option<f64>, ()> {
+    let t = raw.trim();
+    if t.is_empty() {
+        Ok(None)
+    } else {
+        t.parse::<f64>()
+            .ok()
+            .filter(|v| v.is_finite())
+            .map(Some)
+            .ok_or(())
     }
 }

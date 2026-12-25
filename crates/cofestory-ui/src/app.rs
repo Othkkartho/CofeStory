@@ -1,10 +1,12 @@
-use cofestory_core::{CuppingNote, HealthStatus, NoteFilter, Recipe};
+use cofestory_core::{Bean, CuppingNote, EquipmentItem, HealthStatus, NoteFilter, Recipe};
 use leptos::prelude::*;
 use uuid::Uuid;
 
 use crate::api::ApiClient;
 use crate::components::brew_timer::BrewTimerView;
 use crate::components::cupping_notes::{BrewDraftPrefill, CuppingNotesView};
+use crate::components::flavor_wheel::FlavorWheelView;
+use crate::components::inventory::InventoryView;
 use crate::components::recipes::RecipesView;
 use crate::components::settings::SettingsView;
 
@@ -13,12 +15,21 @@ enum Tab {
     Recipes,
     Timer,
     Notes,
+    Inventory,
+    FlavorWheel,
     Settings,
 }
 
 impl Tab {
-    const fn all() -> [Self; 4] {
-        [Self::Recipes, Self::Timer, Self::Notes, Self::Settings]
+    const fn all() -> [Self; 6] {
+        [
+            Self::Recipes,
+            Self::Timer,
+            Self::Notes,
+            Self::Inventory,
+            Self::FlavorWheel,
+            Self::Settings,
+        ]
     }
 
     const fn label(self) -> &'static str {
@@ -26,6 +37,19 @@ impl Tab {
             Self::Recipes => "레시피",
             Self::Timer => "타이머",
             Self::Notes => "커핑 노트",
+            Self::Inventory => "기물/원두",
+            Self::FlavorWheel => "플레이버 휠",
+            Self::Settings => "설정",
+        }
+    }
+
+    const fn short_label(self) -> &'static str {
+        match self {
+            Self::Recipes => "레시피",
+            Self::Timer => "타이머",
+            Self::Notes => "노트",
+            Self::Inventory => "기물/원두",
+            Self::FlavorWheel => "휠",
             Self::Settings => "설정",
         }
     }
@@ -35,6 +59,8 @@ impl Tab {
             Self::Recipes => "▤",
             Self::Timer => "◷",
             Self::Notes => "✎",
+            Self::Inventory => "☕",
+            Self::FlavorWheel => "◔",
             Self::Settings => "⚙",
         }
     }
@@ -46,6 +72,8 @@ pub fn App() -> impl IntoView {
     let api = RwSignal::new(ApiClient::from_stored_config());
     let recipes = RwSignal::new(Vec::<Recipe>::new());
     let notes = RwSignal::new(Vec::<CuppingNote>::new());
+    let equipment = RwSignal::new(Vec::<EquipmentItem>::new());
+    let beans = RwSignal::new(Vec::<Bean>::new());
     let health = RwSignal::new(Option::<HealthStatus>::None);
     let selected_timer_recipe = RwSignal::new(Option::<Uuid>::None);
     let note_prefill = RwSignal::new(Option::<BrewDraftPrefill>::None);
@@ -77,6 +105,12 @@ pub fn App() -> impl IntoView {
             match client.list_notes(&NoteFilter::default()).await {
                 Ok(list) => notes.set(list),
                 Err(err) => status.set(Some((err, true))),
+            }
+            if let Ok(list) = client.list_equipment(None).await {
+                equipment.set(list);
+            }
+            if let Ok(list) = client.list_beans().await {
+                beans.set(list);
             }
         });
     });
@@ -136,7 +170,13 @@ pub fn App() -> impl IntoView {
                 <div class="sidebar-footer stack" style="gap: 0.45rem;">
                     <span class="mode-pill">{move || api.get().mode().label()}</span>
                     <span>
-                        {move || format!("레시피 {} · 노트 {}", recipes.get().len(), notes.get().len())}
+                        {move || format!(
+                            "레시피 {} · 노트 {} · 기물 {} · 원두 {}",
+                            recipes.get().len(),
+                            notes.get().len(),
+                            equipment.get().len(),
+                            beans.get().len()
+                        )}
                     </span>
                 </div>
             </aside>
@@ -162,6 +202,7 @@ pub fn App() -> impl IntoView {
                         <RecipesView
                             api=api
                             recipes=recipes
+                            equipment=equipment
                             on_reload=reload_all
                             on_notify=on_notify
                             on_start_brew=on_start_brew
@@ -179,10 +220,24 @@ pub fn App() -> impl IntoView {
                             api=api
                             recipes=recipes
                             notes=notes
+                            equipment=equipment
+                            beans=beans
                             prefill=note_prefill
                             on_reload=reload_all
                             on_notify=on_notify
                         />
+                    }.into_any(),
+                    Tab::Inventory => view! {
+                        <InventoryView
+                            api=api
+                            equipment=equipment
+                            beans=beans
+                            on_reload=reload_all
+                            on_notify=on_notify
+                        />
+                    }.into_any(),
+                    Tab::FlavorWheel => view! {
+                        <FlavorWheelView on_notify=on_notify />
                     }.into_any(),
                     Tab::Settings => view! {
                         <SettingsView
@@ -207,7 +262,7 @@ pub fn App() -> impl IntoView {
                                 on:click=move |_| active_tab.set(tab)
                             >
                                 <span aria-hidden="true">{tab.short_icon()}</span>
-                                <span>{tab.label()}</span>
+                                <span>{tab.short_label()}</span>
                             </button>
                         }
                     })

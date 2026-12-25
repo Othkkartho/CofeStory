@@ -1,4 +1,4 @@
-use cofestory_core::{Recipe, format_duration_mmss};
+use cofestory_core::{Recipe, SwitchState, format_duration_mmss};
 use leptos::prelude::*;
 use uuid::Uuid;
 
@@ -12,7 +12,6 @@ pub fn BrewTimerView(
     let elapsed_sec = RwSignal::new(0u32);
     let running = RwSignal::new(false);
 
-    // 1-second tick loop on WASM.
     #[cfg(target_arch = "wasm32")]
     {
         Effect::new(move |_| {
@@ -70,7 +69,7 @@ pub fn BrewTimerView(
             <div class="page-header">
                 <div>
                     <h1>"브루잉 타이머"</h1>
-                    <p>"레시피의 차수별 시간과 누적 목표 물량을 실시간으로 안내합니다."</p>
+                    <p>"차수별 시간, 누적 목표 물량, 교반·스위치·구간 온도 안내를 실시간으로 표시합니다."</p>
                 </div>
             </div>
 
@@ -132,11 +131,34 @@ pub fn BrewTimerView(
                                     {format_duration_mmss(elapsed)}
                                 </div>
                                 {current_pt.map(|pt| view! {
-                                    <div class="timer-target">
-                                        {format!(
-                                            "{}차 푸어 · 이번 +{:.0}g · 누적 목표 {:.0}g",
-                                            pt.step_order, pt.water_g, pt.cumulative_water_g
-                                        )}
+                                    <div class="stack" style="gap: 0.45rem; align-items: center;">
+                                        <div class="timer-target">
+                                            {format!(
+                                                "{}차 푸어 · 이번 +{:.0}g · 누적 목표 {:.0}g",
+                                                pt.step_order, pt.water_g, pt.cumulative_water_g
+                                            )}
+                                        </div>
+                                        <div class="metric-strip" style="justify-content: center;">
+                                            {pt.water_temp_c.map(|t| view! {
+                                                <span class="metric-chip warn">{format!("온도 {t:.1}°C")}</span>
+                                            })}
+                                            {pt.agitate.then(|| view! {
+                                                <span class="metric-chip warn">
+                                                    {match pt.agitation_note {
+                                                        Some(n) => format!("교반: {n}"),
+                                                        None => "교반 진행".to_string(),
+                                                    }}
+                                                </span>
+                                            })}
+                                            {pt.switch_state.map(|sw| {
+                                                let txt = match (sw, pt.switch_open_after_sec) {
+                                                    (SwitchState::Closed, Some(open_s)) => format!("스위치 닫힘 ({open_s}초 후 열기)"),
+                                                    (SwitchState::Closed, None) => "스위치 닫힘".to_string(),
+                                                    (SwitchState::Open, _) => "스위치 열림".to_string(),
+                                                };
+                                                view! { <span class="metric-chip positive">{txt}</span> }
+                                            })}
+                                        </div>
                                     </div>
                                 })}
                                 <progress
@@ -194,9 +216,27 @@ pub fn BrewTimerView(
                                     };
                                     view! {
                                         <li class=cls>
-                                            <span>
-                                                {format!("{}차 · 시작 {}", pt.step_order, format_duration_mmss(pt.start_sec))}
-                                            </span>
+                                            <div class="stack" style="gap: 0.25rem;">
+                                                <span>
+                                                    {format!("{}차 · 시작 {}", pt.step_order, format_duration_mmss(pt.start_sec))}
+                                                </span>
+                                                <div class="metric-strip">
+                                                    {pt.water_temp_c.map(|t| view! { <span class="metric-chip warn">{format!("{t:.1}°C")}</span> })}
+                                                    {pt.agitate.then(|| view! {
+                                                        <span class="metric-chip warn">
+                                                            {pt.agitation_note.clone().map(|n| format!("교반: {n}")).unwrap_or_else(|| "교반".to_string())}
+                                                        </span>
+                                                    })}
+                                                    {pt.switch_state.map(|sw| {
+                                                        let txt = match (sw, pt.switch_open_after_sec) {
+                                                            (SwitchState::Closed, Some(open_s)) => format!("닫힘→{} 열기", format_duration_mmss(pt.start_sec + open_s)),
+                                                            (SwitchState::Closed, None) => "닫힘".to_string(),
+                                                            (SwitchState::Open, _) => "열림".to_string(),
+                                                        };
+                                                        view! { <span class="metric-chip positive">{txt}</span> }
+                                                    })}
+                                                </div>
+                                            </div>
                                             <span>
                                                 {format!("+{:.1}g → 누적 {:.1}g", pt.water_g, pt.cumulative_water_g)}
                                             </span>

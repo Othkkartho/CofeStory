@@ -1,6 +1,8 @@
 use cofestory_core::{
-    CloudBackendConfig, CreateCuppingNoteRequest, CreateRecipeRequest, CuppingNote, HealthStatus,
-    NoteFilter, Recipe, SyncResultDto, UpdateCuppingNoteRequest, UpdateRecipeRequest,
+    Bean, CloudBackendConfig, CreateBeanRequest, CreateCuppingNoteRequest, CreateEquipmentRequest,
+    CreateRecipeRequest, CuppingNote, EquipmentItem, EquipmentKind, HealthStatus, NoteFilter,
+    Recipe, SyncResultDto, UpdateBeanRequest, UpdateCuppingNoteRequest, UpdateEquipmentRequest,
+    UpdateRecipeRequest,
 };
 use serde::Serialize;
 use uuid::Uuid;
@@ -216,6 +218,148 @@ impl ApiClient {
                     id: Uuid,
                 }
                 tauri_invoke("delete_cupping_note", &Args { id }).await
+            }
+        }
+    }
+
+    pub async fn list_equipment(
+        &self,
+        kind: Option<EquipmentKind>,
+    ) -> Result<Vec<EquipmentItem>, String> {
+        let path = match kind {
+            Some(k) => format!("/api/equipment?kind={}", k.as_str()),
+            None => "/api/equipment".to_string(),
+        };
+        match &self.mode {
+            #[cfg(not(feature = "tauri"))]
+            ApiMode::WebRelative => http_get(&path).await,
+            ApiMode::RemoteHttp(base) => http_get(&join_url(base, &path)).await,
+            #[cfg(feature = "tauri")]
+            ApiMode::TauriLocal => {
+                #[derive(Serialize)]
+                struct Args {
+                    kind: Option<EquipmentKind>,
+                }
+                tauri_invoke("list_equipment", &Args { kind }).await
+            }
+        }
+    }
+
+    pub async fn create_equipment(
+        &self,
+        req: &CreateEquipmentRequest,
+    ) -> Result<EquipmentItem, String> {
+        match &self.mode {
+            #[cfg(not(feature = "tauri"))]
+            ApiMode::WebRelative => http_post("/api/equipment", req).await,
+            ApiMode::RemoteHttp(base) => http_post(&join_url(base, "/api/equipment"), req).await,
+            #[cfg(feature = "tauri")]
+            ApiMode::TauriLocal => {
+                #[derive(Serialize)]
+                struct Args<'a> {
+                    req: &'a CreateEquipmentRequest,
+                }
+                tauri_invoke("create_equipment", &Args { req }).await
+            }
+        }
+    }
+
+    pub async fn update_equipment(
+        &self,
+        id: Uuid,
+        req: &UpdateEquipmentRequest,
+    ) -> Result<EquipmentItem, String> {
+        let path = format!("/api/equipment/{id}");
+        match &self.mode {
+            #[cfg(not(feature = "tauri"))]
+            ApiMode::WebRelative => http_put(&path, req).await,
+            ApiMode::RemoteHttp(base) => http_put(&join_url(base, &path), req).await,
+            #[cfg(feature = "tauri")]
+            ApiMode::TauriLocal => {
+                #[derive(Serialize)]
+                struct Args<'a> {
+                    id: Uuid,
+                    req: &'a UpdateEquipmentRequest,
+                }
+                tauri_invoke("update_equipment", &Args { id, req }).await
+            }
+        }
+    }
+
+    pub async fn delete_equipment(&self, id: Uuid) -> Result<(), String> {
+        let path = format!("/api/equipment/{id}");
+        match &self.mode {
+            #[cfg(not(feature = "tauri"))]
+            ApiMode::WebRelative => http_delete(&path).await,
+            ApiMode::RemoteHttp(base) => http_delete(&join_url(base, &path)).await,
+            #[cfg(feature = "tauri")]
+            ApiMode::TauriLocal => {
+                #[derive(Serialize)]
+                struct Args {
+                    id: Uuid,
+                }
+                tauri_invoke("delete_equipment", &Args { id }).await
+            }
+        }
+    }
+
+    pub async fn list_beans(&self) -> Result<Vec<Bean>, String> {
+        match &self.mode {
+            #[cfg(not(feature = "tauri"))]
+            ApiMode::WebRelative => http_get("/api/beans").await,
+            ApiMode::RemoteHttp(base) => http_get(&join_url(base, "/api/beans")).await,
+            #[cfg(feature = "tauri")]
+            ApiMode::TauriLocal => tauri_invoke("list_beans", &EmptyArgs {}).await,
+        }
+    }
+
+    pub async fn create_bean(&self, req: &CreateBeanRequest) -> Result<Bean, String> {
+        match &self.mode {
+            #[cfg(not(feature = "tauri"))]
+            ApiMode::WebRelative => http_post("/api/beans", req).await,
+            ApiMode::RemoteHttp(base) => http_post(&join_url(base, "/api/beans"), req).await,
+            #[cfg(feature = "tauri")]
+            ApiMode::TauriLocal => {
+                #[derive(Serialize)]
+                struct Args<'a> {
+                    req: &'a CreateBeanRequest,
+                }
+                tauri_invoke("create_bean", &Args { req }).await
+            }
+        }
+    }
+
+    pub async fn update_bean(&self, id: Uuid, req: &UpdateBeanRequest) -> Result<Bean, String> {
+        let path = format!("/api/beans/{id}");
+        match &self.mode {
+            #[cfg(not(feature = "tauri"))]
+            ApiMode::WebRelative => http_put(&path, req).await,
+            ApiMode::RemoteHttp(base) => http_put(&join_url(base, &path), req).await,
+            #[cfg(feature = "tauri")]
+            ApiMode::TauriLocal => {
+                #[derive(Serialize)]
+                struct Args<'a> {
+                    id: Uuid,
+                    req: &'a UpdateBeanRequest,
+                }
+                tauri_invoke("update_bean", &Args { id, req }).await
+            }
+        }
+    }
+
+    pub async fn delete_bean(&self, id: Uuid) -> Result<(), String> {
+        let path = format!("/api/beans/{id}");
+        match &self.mode {
+            #[cfg(not(feature = "tauri"))]
+            ApiMode::WebRelative => http_delete(&path).await,
+            ApiMode::RemoteHttp(base) => http_delete(&join_url(base, &path)).await,
+            #[cfg(feature = "tauri")]
+            ApiMode::TauriLocal => {
+                #[derive(Serialize)]
+                struct Args {
+                    id: Uuid,
+                }
+                tauri_invoke("delete_bean", &Args { id }).await
             }
         }
     }
