@@ -11,8 +11,8 @@ env:
   GIT_DEFAULT_HASH: sha256
 
 jobs:
-  verify:
-    name: Format, Clippy, Test & WASM Build
+  verify-linux:
+    name: Linux (Fmt, Clippy, Test, WASM & Server Build)
     runs-on: ubuntu-latest
 
     steps:
@@ -39,9 +39,9 @@ jobs:
       - name: Install Trunk
         uses: jetli/trunk-action@v0.4.0
 
-      - name: Build Leptos WASM UI (release)
+      - name: Build Leptos WASM UI (Web mode)
         working-directory: crates/cofestory-ui
-        run: trunk build --release
+        run: trunk build --release --no-default-features --features web
 
       - name: Check formatting
         run: cargo fmt --all -- --check
@@ -57,3 +57,51 @@ jobs:
           cargo check -p cofestory-core --target wasm32-unknown-unknown
           cargo check -p cofestory-ui --target wasm32-unknown-unknown --no-default-features --features web
           cargo check -p cofestory-ui --target wasm32-unknown-unknown --no-default-features --features tauri
+
+      - name: Build cofestory-server (release)
+        run: cargo build --release -p cofestory-server
+
+  verify-desktop:
+    name: Release Env Test (${{ matrix.label }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: windows-x86_64
+            os: windows-latest
+            rust_targets: wasm32-unknown-unknown,x86_64-pc-windows-msvc
+            target_triple: x86_64-pc-windows-msvc
+          - label: macos-arm64
+            os: macos-latest
+            rust_targets: wasm32-unknown-unknown,aarch64-apple-darwin
+            target_triple: aarch64-apple-darwin
+          - label: macos-x86_64
+            os: macos-latest
+            rust_targets: wasm32-unknown-unknown,x86_64-apple-darwin
+            target_triple: x86_64-apple-darwin
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_targets }}
+
+      - name: Cache Cargo registry and target
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install Trunk
+        uses: jetli/trunk-action@v0.4.0
+
+      - name: Build Leptos WASM UI (Tauri mode)
+        working-directory: crates/cofestory-ui
+        run: trunk build --release --no-default-features --features tauri
+
+      - name: Run workspace tests
+        run: cargo test --workspace
+
+      - name: Build cofestory-app (release, ${{ matrix.target_triple }})
+        run: cargo build --release -p cofestory-app --features custom-protocol --target ${{ matrix.target_triple }}
