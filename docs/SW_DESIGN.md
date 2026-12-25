@@ -77,6 +77,7 @@ CofeStoryProject/
 | `grind` | `GrindSpec` | 분쇄도 최소/최대 및 마이크론(µm) 최소/최대 | 선택 |
 | `water_temp_min_c` / `max_c` | `Option<f64>` | 물 온도 범위 (°C) | 선택, `0..=100` |
 | `ref_coffee_g` | `f64` | 기준 커피 양 (g) | 고정 변수, `> 0` |
+| `ref_yield_g` | `Option<f64>` | 기준 최종 추출량 (g) | 선택, `> 0` (오차/수율비 기준) |
 | `pours` | `Vec<PourStep>` | 차수별 물량·간격·교반·스위치·구간온도 리스트 | 1~N차 유연 지원, 최소 1개 |
 | `memo` | `Option<String>` | 레시피 메모 | 선택 |
 | `created_at` | `DateTime<Utc>` | 생성 일시 | 동기화 기준 |
@@ -120,7 +121,7 @@ CofeStoryProject/
 | `actual_coffee_g` | `f64` | 실제 사용된 커피 양 (g) | 오차 계산용, `> 0` |
 | `actual_water_g` | `f64` | 실제 부은 총 물량 (g) | 오차 계산용, `> 0` |
 | `scores` | `CuppingScores` | 맛 평가 (`산미`, `단맛`, `쓴맛` `1.0..=5.0`) + **종합 점수 (`0.0..=100.0`)** | 3축 삼각형 차트 |
-| `tasting_notes` | `Option<String>` | 향미 노트 (SCA 플레이버 휠 선택 연동) | 선택 |
+| `tasting_notes` | `Option<String>` | 향미 노트 (직접 기록, 플레이버 휠은 별도 참고 탭) | 선택 |
 | `cupping_memo` | `Option<String>` | 커핑 메모 | 선택 |
 | `actual_grinder` / `actual_filter` | `Option<String>` | 실제 사용 그라인더 / 필터 | 선택 (자동 저장) |
 | `actual_micron` | `Option<u32>` | 실제 분쇄 입도 (µm) | 선택 |
@@ -140,12 +141,18 @@ CofeStoryProject/
 
 * `coffee_diff_g`: `actual_coffee_g - recipe.ref_coffee_g`
 * `water_diff_g`: `actual_water_g - recipe.ref_total_water_g`
+* `yield_diff_g`: `actual_yield_g - recipe.ref_yield_g` (둘 다 존재할 때 계산)
 * `actual_ratio`: `actual_water_g / actual_coffee_g` (표시 형식: `1 : 15.0`)
+* `yield_ratio`: `actual_yield_g / actual_coffee_g`
 
 ### 3.3 기물(`EquipmentItem`) 및 원두(`Bean`) 관리
 
-* **`EquipmentItem`**: `kind`(`grinder`, `dripper`, `filter`), `name`, `is_switch`(스위치 드리퍼 여부), `memo`, `is_deleted`. 레시피·커핑 노트 작성 시 입력한 새 기물명은 대소문자 구분 없이 중복을 피해 자동 등록됩니다.
-* **`Bean`**: `name`, `roastery`, `roast_date`(`YYYY-MM-DD`), `roast_level`, `memo`, `is_deleted`. 커핑 노트 작성 시 드롭다운으로 바로 불러올 수 있습니다.
+* **`EquipmentItem`**: `kind`(`grinder`, `dripper`, `filter`), `name`, `is_switch`(스위치 드리퍼 여부), `dripper_shape`(`cone` / `flat_bottom` / `hybrid`, 선택), `filter_shape`(`cone` / `flat_bottom`, 선택), `memo`, `is_deleted`.
+  * 레시피·커핑 노트 작성 시 입력한 새 기물명은 대소문자 구분 없이 중복을 피해 자동 등록됩니다.
+  * 드리퍼에 형태가 지정되어 있으면 필터 `ComboBox`에는 호환 필터만 표시됩니다(`cone` → `cone`, `flat_bottom` → `flat_bottom`, `hybrid` → `cone` & `flat_bottom`).
+* **`Bean`**: `name`, `roastery`, `roast_date`(`YYYY-MM-DD`), `roast_level`, `flavor_notes`, `memo`, `recommended_degassing_date`(`YYYY-MM-DD`), `is_archived`(다 마심/아카이빙), 로스터 지표 5단계(`acidity`, `body`, `fermentation`), 세부 산지(`region`, `farm`, `washing_station`, `producer`, `altitude`), `image_data_url`(클립보드 붙여넣기/파일), `purchase_url`, `is_deleted`.
+  * 기본 카드에는 핵심 정보 + 로스팅 경과일(`D+N일`) + `다 마심` 토글만 표시하고, 이미지·링크·산지·로스터 지표는 **`자세히 보기`** 모달에서 확인합니다.
+  * 아카이빙된 원두는 커핑 노트의 원두 선택 목록에서 자동으로 제외됩니다.
 
 ### 3.4 브루잉 타이머 (Brew Timer)
 

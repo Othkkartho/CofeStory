@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.1] - 2026-12-25
+
+### Added
+- **Dripper & filter shape compatibility** (`DripperShape`: `Cone`/`FlatBottom`/`Hybrid`, `FilterShape`: `Cone`/`FlatBottom`): optional selection in Equipment Management; selecting a typed dripper in Recipes (and Cupping Notes) dynamically filters compatible filters (`Cone` → `Cone`, `FlatBottom` → `FlatBottom`, `Hybrid` → `Cone` & `FlatBottom`).
+- **Bean archiving & extended metadata**: optional roaster-provided 5-level sensory ratings (`acidity`, `body`, `fermentation`), recommended degassing date (`recommended_degassing_date`), elapsed days since roast (`D+N일`), finished/archive flag (`is_archived`), clipboard-pasteable image (`image_data_url`), product URL (`purchase_url`), detailed origin fields (`region`, `farm`, `washing_station`, `producer`, `altitude`), and separate `flavor_notes` vs `memo`. Default bean cards stay minimal and reveal extended details in a native `<dialog>` via **`자세히 보기`**.
+- **Recipe reference beverage yield** (`ref_yield_g`): optional target yield weight with derived yield ratio and `yield_diff_g` comparison inside Cupping Notes.
+- **Custom UI-matched searchable `ComboBox`** replacing native `<datalist>` for grinder, dripper, and filter selection with exact width alignment, keyboard navigation, and inline create hint.
+- **Light & dark app icons**: cropped squircle brand icons for both native Tauri bundles (`crates/cofestory-app/icons/`) and automatic light/dark switching in the UI sidebar and favicon.
+- **SQLite migration `0003_v0_2_1_extensions.sql`**.
+
+### Changed
+- **Streamlined Cupping Notes**: require selecting an active (non-archived) saved bean and remove duplicate manual bean inputs, remove the `"실제"` prefix from labels/metrics, group grinder + grind setting + micron together, accept total brew time in `분:초` (`MM:SS`), switch overall/taste scores to direct numeric inputs (removing sliders), and remove the embedded flavor wheel picker button/modal (Flavor Wheel remains in its dedicated tab).
+- **Recipes**: added EK43 / Comandante C40 reference guidance under grind settings.
+- **Design System**: unified styling for custom checkboxes (`appearance: none` + SVG mask), branded `<select>` (`appearance: base-select` with native fallback), `<input type="date">`, and symmetric 2-/3-column form grids.
+
 ## [0.2.0] - 2026-12-25
 
 ### Added
