@@ -133,7 +133,7 @@ impl SqliteRepository {
     async fn get_bean_including_deleted(&self, id: Uuid) -> Result<Option<Bean>, StorageError> {
         let row = sqlx::query(
             "SELECT id, name, roastery, roast_date, roast_level, flavor_notes, memo, \
-                    acidity, body, fermentation, recommended_degassing_date, is_archived, \
+                    CAST(acidity AS REAL) AS acidity, CAST(body AS REAL) AS body, CAST(fermentation AS REAL) AS fermentation, recommended_degassing_date, is_archived, \
                     image_data_url, purchase_url, region, farm, washing_station, producer, \
                     altitude, created_at, updated_at, is_deleted \
              FROM beans WHERE id = ?1",
@@ -616,7 +616,7 @@ impl StorageRepository for SqliteRepository {
     async fn list_beans(&self) -> Result<Vec<Bean>, StorageError> {
         let rows = sqlx::query(
             "SELECT id, name, roastery, roast_date, roast_level, flavor_notes, memo, \
-                    acidity, body, fermentation, recommended_degassing_date, is_archived, \
+                    CAST(acidity AS REAL) AS acidity, CAST(body AS REAL) AS body, CAST(fermentation AS REAL) AS fermentation, recommended_degassing_date, is_archived, \
                     image_data_url, purchase_url, region, farm, washing_station, producer, \
                     altitude, created_at, updated_at, is_deleted \
              FROM beans \
@@ -653,9 +653,9 @@ impl StorageRepository for SqliteRepository {
         .bind(bean.roast_level.map(|rl| rl.as_str()))
         .bind(&bean.flavor_notes)
         .bind(&bean.memo)
-        .bind(bean.acidity.map(i64::from))
-        .bind(bean.body.map(i64::from))
-        .bind(bean.fermentation.map(i64::from))
+        .bind(bean.acidity)
+        .bind(bean.body)
+        .bind(bean.fermentation)
         .bind(&bean.recommended_degassing_date)
         .bind(i64::from(bean.is_archived))
         .bind(&bean.image_data_url)
@@ -693,9 +693,9 @@ impl StorageRepository for SqliteRepository {
         .bind(bean.roast_level.map(|rl| rl.as_str()))
         .bind(&bean.flavor_notes)
         .bind(&bean.memo)
-        .bind(bean.acidity.map(i64::from))
-        .bind(bean.body.map(i64::from))
-        .bind(bean.fermentation.map(i64::from))
+        .bind(bean.acidity)
+        .bind(bean.body)
+        .bind(bean.fermentation)
         .bind(&bean.recommended_degassing_date)
         .bind(i64::from(bean.is_archived))
         .bind(&bean.image_data_url)
@@ -757,7 +757,7 @@ impl StorageRepository for SqliteRepository {
 
         let bean_rows = sqlx::query(
             "SELECT id, name, roastery, roast_date, roast_level, flavor_notes, memo, \
-                    acidity, body, fermentation, recommended_degassing_date, is_archived, \
+                    CAST(acidity AS REAL) AS acidity, CAST(body AS REAL) AS body, CAST(fermentation AS REAL) AS fermentation, recommended_degassing_date, is_archived, \
                     image_data_url, purchase_url, region, farm, washing_station, producer, \
                     altitude, created_at, updated_at, is_deleted \
              FROM beans ORDER BY created_at ASC",
@@ -859,9 +859,9 @@ impl StorageRepository for SqliteRepository {
             .bind(bean.roast_level.map(|rl| rl.as_str()))
             .bind(&bean.flavor_notes)
             .bind(&bean.memo)
-            .bind(bean.acidity.map(i64::from))
-            .bind(bean.body.map(i64::from))
-            .bind(bean.fermentation.map(i64::from))
+            .bind(bean.acidity)
+            .bind(bean.body)
+            .bind(bean.fermentation)
             .bind(&bean.recommended_degassing_date)
             .bind(i64::from(bean.is_archived))
             .bind(&bean.image_data_url)
@@ -1166,22 +1166,12 @@ fn row_to_equipment(row: SqliteRow) -> Result<EquipmentItem, StorageError> {
     })
 }
 
-fn opt_rating_from_i64(field: &'static str, raw: Option<i64>) -> Result<Option<u8>, StorageError> {
-    raw.map(|v| {
-        u8::try_from(v).map_err(|_| StorageError::DataCorruption {
-            field,
-            message: format!("out of u8 range: {v}"),
-        })
-    })
-    .transpose()
-}
-
 fn row_to_bean(row: SqliteRow) -> Result<Bean, StorageError> {
     let id_str: String = row.try_get("id")?;
     let roast_opt: Option<String> = row.try_get("roast_level")?;
-    let acidity_raw: Option<i64> = row.try_get("acidity")?;
-    let body_raw: Option<i64> = row.try_get("body")?;
-    let fermentation_raw: Option<i64> = row.try_get("fermentation")?;
+    let acidity: Option<f64> = row.try_get("acidity")?;
+    let body: Option<f64> = row.try_get("body")?;
+    let fermentation: Option<f64> = row.try_get("fermentation")?;
     let is_archived_int: i64 = row.try_get("is_archived")?;
     let created_str: String = row.try_get("created_at")?;
     let updated_str: String = row.try_get("updated_at")?;
@@ -1201,9 +1191,9 @@ fn row_to_bean(row: SqliteRow) -> Result<Bean, StorageError> {
         roast_level,
         flavor_notes: row.try_get("flavor_notes")?,
         memo: row.try_get("memo")?,
-        acidity: opt_rating_from_i64("beans.acidity", acidity_raw)?,
-        body: opt_rating_from_i64("beans.body", body_raw)?,
-        fermentation: opt_rating_from_i64("beans.fermentation", fermentation_raw)?,
+        acidity,
+        body,
+        fermentation,
         recommended_degassing_date: row.try_get("recommended_degassing_date")?,
         is_archived: is_archived_int != 0,
         image_data_url: row.try_get("image_data_url")?,

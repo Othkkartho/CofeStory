@@ -7,7 +7,7 @@ use crate::error::CoreError;
 use crate::recipe::{normalize_optional, validate_non_empty};
 
 /// Saved coffee bean inventory entry with optional archiving, sensory, and origin metadata.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Bean {
     pub id: Uuid,
     pub name: String,
@@ -18,15 +18,15 @@ pub struct Bean {
     #[serde(default)]
     pub flavor_notes: Option<String>,
     pub memo: Option<String>,
-    /// Roaster-provided sensory indicator (`1..=5`).
+    /// Roaster-provided sensory indicator (`0.5..=5.0` in `0.5` steps).
     #[serde(default)]
-    pub acidity: Option<u8>,
-    /// Roaster-provided weight/body indicator (`1..=5`).
+    pub acidity: Option<f64>,
+    /// Roaster-provided weight/body indicator (`0.5..=5.0` in `0.5` steps).
     #[serde(default)]
-    pub body: Option<u8>,
-    /// Roaster-provided fermentation indicator (`1..=5`).
+    pub body: Option<f64>,
+    /// Roaster-provided fermentation indicator (`0.5..=5.0` in `0.5` steps).
     #[serde(default)]
-    pub fermentation: Option<u8>,
+    pub fermentation: Option<f64>,
     /// Roaster-recommended degassing completion date (`YYYY-MM-DD`).
     #[serde(default)]
     pub recommended_degassing_date: Option<String>,
@@ -55,7 +55,7 @@ pub struct Bean {
 }
 
 /// Payload for creating a [`Bean`].
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct CreateBeanRequest {
     pub name: String,
     pub roastery: Option<String>,
@@ -65,11 +65,11 @@ pub struct CreateBeanRequest {
     pub flavor_notes: Option<String>,
     pub memo: Option<String>,
     #[serde(default)]
-    pub acidity: Option<u8>,
+    pub acidity: Option<f64>,
     #[serde(default)]
-    pub body: Option<u8>,
+    pub body: Option<f64>,
     #[serde(default)]
-    pub fermentation: Option<u8>,
+    pub fermentation: Option<f64>,
     #[serde(default)]
     pub recommended_degassing_date: Option<String>,
     #[serde(default)]
@@ -91,7 +91,7 @@ pub struct CreateBeanRequest {
 }
 
 /// Payload for updating a [`Bean`].
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct UpdateBeanRequest {
     pub name: String,
     pub roastery: Option<String>,
@@ -101,11 +101,11 @@ pub struct UpdateBeanRequest {
     pub flavor_notes: Option<String>,
     pub memo: Option<String>,
     #[serde(default)]
-    pub acidity: Option<u8>,
+    pub acidity: Option<f64>,
     #[serde(default)]
-    pub body: Option<u8>,
+    pub body: Option<f64>,
     #[serde(default)]
-    pub fermentation: Option<u8>,
+    pub fermentation: Option<f64>,
     #[serde(default)]
     pub recommended_degassing_date: Option<String>,
     #[serde(default)]
@@ -243,7 +243,8 @@ impl Bean {
 
     /// Returns true if any extended detail (shown inside the detail modal) is populated.
     pub fn has_detail_info(&self) -> bool {
-        self.image_data_url.is_some()
+        self.memo.is_some()
+            || self.image_data_url.is_some()
             || self.purchase_url.is_some()
             || self.region.is_some()
             || self.farm.is_some()
@@ -272,11 +273,12 @@ pub(crate) fn validate_iso_date(field: &'static str, value: &str) -> Result<(), 
     }
 }
 
-fn validate_rating(field: &'static str, value: Option<u8>) -> Result<(), CoreError> {
-    if let Some(v) = value
-        && !(1..=5).contains(&v)
-    {
-        return Err(CoreError::InvalidBeanRating { field, value: v });
+fn validate_rating(field: &'static str, value: Option<f64>) -> Result<(), CoreError> {
+    if let Some(v) = value {
+        let is_half_step = ((v * 2.0) - (v * 2.0).round()).abs() <= 1e-6;
+        if !v.is_finite() || !(0.5..=5.0).contains(&v) || !is_half_step {
+            return Err(CoreError::InvalidBeanRating { field, value: v });
+        }
     }
     Ok(())
 }

@@ -927,29 +927,101 @@ textarea:user-invalid {
   padding: 0.25rem 1rem 1rem;
 }
 
-.rating-pills {
-  display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
-  gap: 0.3rem;
-}
-
-.rating-pill {
+.sphere-rating {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
   min-height: 44px;
-  padding: 0.3rem 0.2rem;
+  padding: 0.45rem 0.75rem;
   border: 1.5px solid var(--border-strong);
   border-radius: var(--radius-sm);
   background: var(--bg-canvas);
-  color: var(--text-primary);
-  font: inherit;
-  font-size: 0.9rem;
+}
+
+.sphere-readout {
+  font-size: 0.8rem;
   font-weight: 700;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.sphere-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.sphere-item {
+  position: relative;
+  display: inline-grid;
+  grid-template-columns: 1fr 1fr;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  border: 2px solid var(--border-strong);
+  background: transparent;
+  overflow: hidden;
+  flex-shrink: 0;
+  transition: transform 0.1s ease, border-color 0.12s ease, background 0.12s ease;
+}
+
+.sphere-item.full {
+  border-color: var(--brand);
+  background: var(--brand);
+}
+
+.sphere-item.half {
+  border-color: var(--brand);
+  background: linear-gradient(90deg, var(--brand) 50%, transparent 50%);
+}
+
+.sphere-group:not(.sphere-group-readonly) .sphere-item:hover {
+  transform: scale(1.1);
+}
+
+.sphere-group-readonly .sphere-item {
+  width: 18px;
+  height: 18px;
+  display: inline-block;
+}
+
+.sphere-half-left,
+.sphere-half-right {
+  appearance: none;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  background: transparent;
+  cursor: pointer;
+  width: 100%;
+  height: 100%;
+}
+
+.sphere-half-left:focus-visible,
+.sphere-half-right:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: -2px;
+}
+
+.sphere-clear-btn {
+  margin-inline-start: auto;
+  width: 26px;
+  height: 26px;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  background: var(--bg-surface-alt);
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 0.95rem;
+  line-height: 1;
   cursor: pointer;
 }
 
-.rating-pill.active {
-  background: var(--brand);
-  border-color: var(--brand);
-  color: var(--brand-text);
+.sphere-clear-btn:hover {
+  color: var(--text-primary);
+  border-color: var(--border-strong);
 }
 
 .paste-zone {
@@ -988,10 +1060,21 @@ textarea:user-invalid {
   gap: 1rem;
 }
 
+.paste-thumb-btn {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: zoom-in;
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  display: block;
+}
+
 .paste-thumb {
   width: 112px;
   height: 112px;
   object-fit: cover;
+  display: block;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border);
 }
@@ -1007,18 +1090,60 @@ dialog.confirm-dialog.bean-detail-dialog {
   scrollbar-gutter: stable;
 }
 
+.bean-detail-image-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.bean-detail-image-btn {
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-surface-alt);
+  cursor: zoom-in;
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+}
+
 .bean-detail-image {
   width: 100%;
-  max-height: 260px;
-  object-fit: cover;
+  max-height: 300px;
+  object-fit: contain;
+  display: block;
+}
+
+dialog.confirm-dialog.image-lightbox-dialog {
+  width: min(96vw, 1100px);
+  max-width: 96vw;
+  max-height: 94vh;
+  padding: 1rem 1.15rem;
+  gap: 0.75rem;
+}
+
+.lightbox-body {
+  display: grid;
+  place-items: center;
+  overflow: auto;
+  max-height: calc(90vh - 5rem);
   border-radius: var(--radius-md);
-  border: 1px solid var(--border);
   background: var(--bg-surface-alt);
+  padding: 0.5rem;
+}
+
+.lightbox-img {
+  max-width: 92vw;
+  max-height: calc(86vh - 5.5rem);
+  width: auto;
+  height: auto;
+  object-fit: contain;
+  border-radius: var(--radius-sm);
 }
 
 .rating-bar-row {
   display: grid;
-  grid-template-columns: 120px minmax(0, 1fr) 48px;
+  grid-template-columns: 120px minmax(0, 1fr) 52px;
   align-items: center;
   gap: 0.65rem;
 }
@@ -1026,22 +1151,6 @@ dialog.confirm-dialog.bean-detail-dialog {
 .rating-bar-label {
   font-size: 0.9rem;
   font-weight: 700;
-}
-
-.rating-bar-dots {
-  display: grid;
-  grid-template-columns: repeat(5, 1fr);
-  gap: 0.35rem;
-}
-
-.rating-dot {
-  height: 10px;
-  border-radius: 999px;
-  background: var(--border);
-}
-
-.rating-dot.filled {
-  background: var(--brand);
 }
 
 .rating-bar-num {

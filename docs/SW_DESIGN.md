@@ -150,8 +150,8 @@ CofeStoryProject/
 * **`EquipmentItem`**: `kind`(`grinder`, `dripper`, `filter`), `name`, `is_switch`(스위치 드리퍼 여부), `dripper_shape`(`cone` / `flat_bottom` / `hybrid`, 선택), `filter_shape`(`cone` / `flat_bottom`, 선택), `memo`, `is_deleted`.
   * 레시피·커핑 노트 작성 시 입력한 새 기물명은 대소문자 구분 없이 중복을 피해 자동 등록됩니다.
   * 드리퍼에 형태가 지정되어 있으면 필터 `ComboBox`에는 호환 필터만 표시됩니다(`cone` → `cone`, `flat_bottom` → `flat_bottom`, `hybrid` → `cone` & `flat_bottom`).
-* **`Bean`**: `name`, `roastery`, `roast_date`(`YYYY-MM-DD`), `roast_level`, `flavor_notes`, `memo`, `recommended_degassing_date`(`YYYY-MM-DD`), `is_archived`(다 마심/아카이빙), 로스터 지표 5단계(`acidity`, `body`, `fermentation`), 세부 산지(`region`, `farm`, `washing_station`, `producer`, `altitude`), `image_data_url`(클립보드 붙여넣기/파일), `purchase_url`, `is_deleted`.
-  * 기본 카드에는 핵심 정보 + 로스팅 경과일(`D+N일`) + `다 마심` 토글만 표시하고, 이미지·링크·산지·로스터 지표는 **`자세히 보기`** 모달에서 확인합니다.
+* **`Bean`**: `name`, `roastery`, `roast_date`(`YYYY-MM-DD`), `roast_level`, `flavor_notes`, `memo`, `recommended_degassing_date`(`YYYY-MM-DD`), `is_archived`(다 마심/아카이빙), 로스터 지표 5단계 구 형태·0.5 단위(`acidity`, `body`, `fermentation`, `0.5..=5.0`), 세부 산지(`region`, `farm`, `washing_station`, `producer`, `altitude`), `image_data_url`(무압축 원본 클립보드 붙여넣기/파일, 최대 30MB, 클릭 시 원본 크기 라이트박스 확대), `purchase_url`, `is_deleted`.
+  * 기본 카드에는 핵심 정보 + 로스팅 경과일(`D+N일`) + 향미 + `다 마심` 토글만 표시하고, 메모·이미지·링크·산지·로스터 지표는 **`자세히 보기`** 모달에서 확인합니다.
   * 아카이빙된 원두는 커핑 노트의 원두 선택 목록에서 자동으로 제외됩니다.
 
 ### 3.4 브루잉 타이머 (Brew Timer)

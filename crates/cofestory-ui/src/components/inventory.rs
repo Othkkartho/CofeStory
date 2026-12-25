@@ -510,9 +510,9 @@ fn BeansPanel(
     let roast_level = RwSignal::new(String::new());
     let flavor_notes = RwSignal::new(String::new());
     let memo = RwSignal::new(String::new());
-    let acidity = RwSignal::new(Option::<u8>::None);
-    let body = RwSignal::new(Option::<u8>::None);
-    let fermentation = RwSignal::new(Option::<u8>::None);
+    let acidity = RwSignal::new(Option::<f64>::None);
+    let body = RwSignal::new(Option::<f64>::None);
+    let fermentation = RwSignal::new(Option::<f64>::None);
     let is_archived = RwSignal::new(false);
     let image_data_url = RwSignal::new(Option::<String>::None);
     let purchase_url = RwSignal::new(String::new());
@@ -523,9 +523,11 @@ fn BeansPanel(
     let altitude = RwSignal::new(String::new());
     let saving = RwSignal::new(false);
 
-    // Detail dialog state
+    // Detail & full-size image lightbox dialog state
     let detail_bean = RwSignal::new(Option::<Bean>::None);
     let detail_dialog_ref = NodeRef::<leptos::html::Dialog>::new();
+    let lightbox_img = RwSignal::new(Option::<(String, String)>::None);
+    let lightbox_dialog_ref = NodeRef::<leptos::html::Dialog>::new();
 
     let (confirm_open, set_confirm_open) = signal(false);
     let (confirm_title, set_confirm_title) = signal(String::new());
@@ -590,6 +592,40 @@ fn BeansPanel(
             }
         }
         detail_bean.set(None);
+    };
+
+    let open_lightbox = move |src: String, alt: String| {
+        lightbox_img.set(Some((src, alt)));
+        if let Some(el) = lightbox_dialog_ref.get() {
+            #[cfg(target_arch = "wasm32")]
+            {
+                let dialog: &web_sys::HtmlDialogElement = &el;
+                if !dialog.open() {
+                    let _ = dialog.show_modal();
+                }
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let _ = el;
+            }
+        }
+    };
+
+    let close_lightbox = move || {
+        if let Some(el) = lightbox_dialog_ref.get() {
+            #[cfg(target_arch = "wasm32")]
+            {
+                let dialog: &web_sys::HtmlDialogElement = &el;
+                if dialog.open() {
+                    dialog.close();
+                }
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let _ = el;
+            }
+        }
+        lightbox_img.set(None);
     };
 
     let handle_submit = move |ev: leptos::ev::SubmitEvent| {
@@ -860,24 +896,24 @@ fn BeansPanel(
                     </div>
                 </div>
 
-                <div class="field">
-                    <label for="bean-memo">"메모"</label>
-                    <input
-                        id="bean-memo"
-                        type="text"
-                        placeholder="가공 방식, 추출 팁, 보관 상태 등..."
-                        prop:value=move || memo.get()
-                        on:input=move |ev| memo.set(event_target_value(&ev))
-                    />
-                </div>
-
                 <details class="detail-disclosure">
-                    <summary>"상세 정보 추가 (로스터 지표 · 산지 · 링크 · 이미지 — 선택)"</summary>
+                    <summary>"상세 정보 추가 (메모 · 로스터 지표 · 산지 · 링크 · 이미지 — 선택)"</summary>
                     <div class="detail-disclosure-body stack">
+                        <div class="field">
+                            <label for="bean-memo">"메모"</label>
+                            <input
+                                id="bean-memo"
+                                type="text"
+                                placeholder="가공 방식, 추출 팁, 보관 상태 등..."
+                                prop:value=move || memo.get()
+                                on:input=move |ev| memo.set(event_target_value(&ev))
+                            />
+                        </div>
+
                         <div class="form-grid-3">
-                            <RatingPills label="산미 (Acidity)" value=acidity />
-                            <RatingPills label="무게감 / 바디감 (Body)" value=body />
-                            <RatingPills label="발효도 (Fermentation)" value=fermentation />
+                            <SphereRatingInput label="산미 (Acidity)" value=acidity />
+                            <SphereRatingInput label="무게감 / 바디감 (Body)" value=body />
+                            <SphereRatingInput label="발효도 (Fermentation)" value=fermentation />
                         </div>
 
                         <div class="form-grid-3">
@@ -970,12 +1006,42 @@ fn BeansPanel(
                                     }
                                 >
                                     <div class="paste-zone-preview">
-                                        <img
-                                            class="paste-thumb"
-                                            src=move || image_data_url.get().unwrap_or_default()
-                                            alt="원두 이미지 미리보기"
-                                        />
+                                        <button
+                                            type="button"
+                                            class="paste-thumb-btn"
+                                            aria-label="이미지 크게 보기"
+                                            on:click=move |_| {
+                                                if let Some(src) = image_data_url.get_untracked() {
+                                                    let alt = {
+                                                        let n = name.get_untracked();
+                                                        if n.trim().is_empty() { "원두 이미지".to_string() } else { n }
+                                                    };
+                                                    open_lightbox(src, alt);
+                                                }
+                                            }
+                                        >
+                                            <img
+                                                class="paste-thumb"
+                                                src=move || image_data_url.get().unwrap_or_default()
+                                                alt="원두 이미지 미리보기"
+                                            />
+                                        </button>
                                         <div class="row">
+                                            <button
+                                                type="button"
+                                                class="btn btn-sm"
+                                                on:click=move |_| {
+                                                    if let Some(src) = image_data_url.get_untracked() {
+                                                        let alt = {
+                                                            let n = name.get_untracked();
+                                                            if n.trim().is_empty() { "원두 이미지".to_string() } else { n }
+                                                        };
+                                                        open_lightbox(src, alt);
+                                                    }
+                                                }
+                                            >
+                                                "크게 보기"
+                                            </button>
                                             <label class="btn btn-sm">
                                                 "이미지 변경"
                                                 <input
@@ -1087,9 +1153,6 @@ fn BeansPanel(
                                             </div>
                                             {bean.flavor_notes.map(|fl| view! {
                                                 <p class="card-meta" style="margin: 0;"><strong>"향미: "</strong>{fl}</p>
-                                            })}
-                                            {bean.memo.map(|m| view! {
-                                                <p class="card-meta" style="margin: 0;"><strong>"메모: "</strong>{m}</p>
                                             })}
 
                                             <label class="checkbox-inline" for=archive_chk_id.clone() style="margin-block-start: auto;">
@@ -1207,8 +1270,33 @@ fn BeansPanel(
                             </button>
                         </div>
 
-                        {bean.image_data_url.map(|src| view! {
-                            <img class="bean-detail-image" src=src alt=bean.name.clone() />
+                        {bean.image_data_url.map(|src| {
+                            let src_click = src.clone();
+                            let src_btn = src.clone();
+                            let alt_click = bean.name.clone();
+                            let alt_btn = bean.name.clone();
+                            view! {
+                                <div class="bean-detail-image-wrap">
+                                    <button
+                                        type="button"
+                                        class="bean-detail-image-btn"
+                                        aria-label="원본 크기로 크게 보기"
+                                        on:click=move |_| open_lightbox(src_click.clone(), alt_click.clone())
+                                    >
+                                        <img class="bean-detail-image" src=src alt=bean.name.clone() />
+                                    </button>
+                                    <div class="row-between">
+                                        <span class="hint">"이미지를 클릭하면 원본 크기로 크게 볼 수 있습니다."</span>
+                                        <button
+                                            type="button"
+                                            class="btn btn-sm"
+                                            on:click=move |_| open_lightbox(src_btn.clone(), alt_btn.clone())
+                                        >
+                                            "크게 보기"
+                                        </button>
+                                    </div>
+                                </div>
+                            }
                         })}
 
                         <div class="metric-strip">
@@ -1262,6 +1350,41 @@ fn BeansPanel(
                 })}
             </dialog>
 
+            <dialog
+                node_ref=lightbox_dialog_ref
+                class="confirm-dialog image-lightbox-dialog"
+                aria-label="원두 이미지 원본 보기"
+                on:click=move |ev| {
+                    #[cfg(target_arch = "wasm32")]
+                    {
+                        use wasm_bindgen::JsCast;
+                        if let Some(target) = ev.target()
+                            && let Some(dlg) = lightbox_dialog_ref.get()
+                        {
+                            let dlg_el: &web_sys::Element = dlg.as_ref();
+                            if target.dyn_ref::<web_sys::Element>() == Some(dlg_el) {
+                                close_lightbox();
+                            }
+                        }
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    let _ = ev;
+                }
+                on:close=move |_| lightbox_img.set(None)
+            >
+                {move || lightbox_img.get().map(|(src, alt)| view! {
+                    <div class="row-between">
+                        <h2 class="card-title" style="margin: 0;">{alt.clone()}</h2>
+                        <button type="button" class="btn btn-sm" on:click=move |_| close_lightbox()>
+                            "닫기"
+                        </button>
+                    </div>
+                    <div class="lightbox-body">
+                        <img class="lightbox-img" src=src alt=alt />
+                    </div>
+                })}
+            </dialog>
+
             <ConfirmDialog
                 open=confirm_open
                 title=confirm_title
@@ -1275,50 +1398,110 @@ fn BeansPanel(
 }
 
 #[component]
-fn RatingPills(label: &'static str, value: RwSignal<Option<u8>>) -> impl IntoView {
+fn SphereRatingInput(label: &'static str, value: RwSignal<Option<f64>>) -> impl IntoView {
     view! {
         <div class="field">
-            <label>{label}</label>
-            <div class="rating-pills" role="group" aria-label=label>
-                <button
-                    type="button"
-                    class=move || if value.get().is_none() { "rating-pill active" } else { "rating-pill" }
-                    on:click=move |_| value.set(None)
-                >
-                    "-"
-                </button>
-                {(1u8..=5u8)
-                    .map(|n| {
-                        view! {
-                            <button
-                                type="button"
-                                class=move || if value.get() == Some(n) { "rating-pill active" } else { "rating-pill" }
-                                on:click=move |_| value.set(Some(n))
-                            >
-                                {n.to_string()}
-                            </button>
-                        }
-                    })
-                    .collect_view()}
+            <div class="row-between" style="gap: 0.35rem;">
+                <label>{label}</label>
+                <span class="sphere-readout">
+                    {move || match value.get() {
+                        Some(v) => format!("{} / 5", format_half_score(v)),
+                        None => "미지정".to_string(),
+                    }}
+                </span>
+            </div>
+            <div class="sphere-rating" role="group" aria-label=label>
+                <div class="sphere-group">
+                    {(1u8..=5u8)
+                        .map(|i| {
+                            let half_val = f64::from(i) - 0.5;
+                            let full_val = f64::from(i);
+                            let state_class = move || match value.get() {
+                                Some(v) if v + 1e-6 >= full_val => "sphere-item full",
+                                Some(v) if v + 1e-6 >= half_val => "sphere-item half",
+                                _ => "sphere-item empty",
+                            };
+                            view! {
+                                <span class=state_class>
+                                    <button
+                                        type="button"
+                                        class="sphere-half-left"
+                                        aria-label=format!("{label} {half_val}점")
+                                        title=format!("{half_val}점")
+                                        on:click=move |_| {
+                                            if value.get_untracked().is_some_and(|v| (v - half_val).abs() < 1e-6) {
+                                                value.set(None);
+                                            } else {
+                                                value.set(Some(half_val));
+                                            }
+                                        }
+                                    ></button>
+                                    <button
+                                        type="button"
+                                        class="sphere-half-right"
+                                        aria-label=format!("{label} {full_val}점")
+                                        title=format!("{full_val}점")
+                                        on:click=move |_| {
+                                            if value.get_untracked().is_some_and(|v| (v - full_val).abs() < 1e-6) {
+                                                value.set(None);
+                                            } else {
+                                                value.set(Some(full_val));
+                                            }
+                                        }
+                                    ></button>
+                                </span>
+                            }
+                        })
+                        .collect_view()}
+                </div>
+                <Show when=move || value.get().is_some()>
+                    <button
+                        type="button"
+                        class="sphere-clear-btn"
+                        aria-label=format!("{label} 초기화")
+                        title="초기화"
+                        on:click=move |_| value.set(None)
+                    >
+                        "×"
+                    </button>
+                </Show>
             </div>
         </div>
     }
 }
 
 #[component]
-fn RatingBar(label: &'static str, value: u8) -> impl IntoView {
+fn RatingBar(label: &'static str, value: f64) -> impl IntoView {
+    let formatted = format_half_score(value);
     view! {
         <div class="rating-bar-row">
             <span class="rating-bar-label">{label}</span>
-            <div class="rating-bar-dots" aria-label=format!("{label} {value} / 5")>
+            <div class="sphere-group sphere-group-readonly" aria-label=format!("{label} {formatted} / 5")>
                 {(1u8..=5u8)
-                    .map(|i| view! {
-                        <span class=if i <= value { "rating-dot filled" } else { "rating-dot" }></span>
+                    .map(|i| {
+                        let half_val = f64::from(i) - 0.5;
+                        let full_val = f64::from(i);
+                        let cls = if value + 1e-6 >= full_val {
+                            "sphere-item full"
+                        } else if value + 1e-6 >= half_val {
+                            "sphere-item half"
+                        } else {
+                            "sphere-item empty"
+                        };
+                        view! { <span class=cls aria-hidden="true"></span> }
                     })
                     .collect_view()}
             </div>
-            <span class="rating-bar-num">{format!("{value} / 5")}</span>
+            <span class="rating-bar-num">{format!("{formatted} / 5")}</span>
         </div>
+    }
+}
+
+fn format_half_score(value: f64) -> String {
+    if (value - value.round()).abs() < 1e-6 {
+        format!("{:.0}", value.round())
+    } else {
+        format!("{value:.1}")
     }
 }
 
@@ -1331,9 +1514,9 @@ fn read_image_file(
     use wasm_bindgen::JsCast;
     use wasm_bindgen::closure::Closure;
 
-    const MAX_BYTES: f64 = 5.0 * 1024.0 * 1024.0;
+    const MAX_BYTES: f64 = 30.0 * 1024.0 * 1024.0;
     if file.size() > MAX_BYTES {
-        on_notify.run(("이미지는 5MB 이하만 등록할 수 있습니다.".to_string(), true));
+        on_notify.run(("이미지는 30MB 이하만 등록할 수 있습니다.".to_string(), true));
         return;
     }
 

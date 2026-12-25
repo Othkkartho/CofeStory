@@ -176,9 +176,9 @@ mod tests {
                 roast_level: Some(RoastLevel::Light),
                 flavor_notes: Some("Jasmine, peach".to_string()),
                 memo: Some("Clean washed".to_string()),
-                acidity: Some(4),
-                body: Some(3),
-                fermentation: Some(1),
+                acidity: Some(4.5),
+                body: Some(3.5),
+                fermentation: Some(1.5),
                 recommended_degassing_date: Some("2026-12-28".to_string()),
                 is_archived: false,
                 image_data_url: Some("data:image/png;base64,iVBORw0KGgo=".to_string()),
@@ -192,6 +192,30 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(repo.list_beans().await.unwrap(), vec![bean]);
+
+        let mixed_bean = repo
+            .create_bean(CreateBeanRequest {
+                name: "Mixed Ratings Bean".to_string(),
+                acidity: Some(3.0),
+                body: Some(2.5),
+                fermentation: None,
+                ..CreateBeanRequest::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(repo.get_bean(mixed_bean.id).await.unwrap(), mixed_bean);
+        assert!(
+            repo.list_beans()
+                .await
+                .unwrap()
+                .iter()
+                .any(|b| b.id == mixed_bean.id
+                    && b.acidity == Some(3.0)
+                    && b.body == Some(2.5)
+                    && b.fermentation.is_none())
+        );
+        let snap = repo.export_snapshot().await.unwrap();
+        assert!(snap.beans.iter().any(|b| b.id == mixed_bean.id));
 
         // Creating note auto-saves new filter "Cafec T-90"
         let note_eth = repo

@@ -362,9 +362,9 @@ mod tests {
                 roast_level: Some(RoastLevel::Light),
                 flavor_notes: Some("Jasmine, bergamot".to_string()),
                 memo: Some("Rest 7 days".to_string()),
-                acidity: Some(5),
-                body: Some(2),
-                fermentation: Some(1),
+                acidity: Some(4.5),
+                body: Some(2.5),
+                fermentation: Some(1.0),
                 recommended_degassing_date: Some("2026-12-27".to_string()),
                 is_archived: false,
                 image_data_url: Some("data:image/png;base64,AAAA".to_string()),
@@ -499,7 +499,7 @@ mod tests {
         let bad_rating = Bean::from_create_request(
             CreateBeanRequest {
                 name: "Bad Rating".to_string(),
-                acidity: Some(6),
+                acidity: Some(5.5),
                 ..CreateBeanRequest::default()
             },
             now,
@@ -508,14 +508,30 @@ mod tests {
             bad_rating,
             Err(CoreError::InvalidBeanRating {
                 field: "bean.acidity",
-                value: 6
-            })
+                value
+            }) if (value - 5.5).abs() < 1e-6
+        ));
+
+        let non_half_rating = Bean::from_create_request(
+            CreateBeanRequest {
+                name: "Non Half Rating".to_string(),
+                body: Some(2.3),
+                ..CreateBeanRequest::default()
+            },
+            now,
+        );
+        assert!(matches!(
+            non_half_rating,
+            Err(CoreError::InvalidBeanRating {
+                field: "bean.body",
+                value
+            }) if (value - 2.3).abs() < 1e-6
         ));
 
         let zero_rating = Bean::from_create_request(
             CreateBeanRequest {
                 name: "Zero Rating".to_string(),
-                fermentation: Some(0),
+                fermentation: Some(0.0),
                 ..CreateBeanRequest::default()
             },
             now,
@@ -524,9 +540,21 @@ mod tests {
             zero_rating,
             Err(CoreError::InvalidBeanRating {
                 field: "bean.fermentation",
-                value: 0
-            })
+                value
+            }) if value.abs() < 1e-6
         ));
+
+        let valid_half = Bean::from_create_request(
+            CreateBeanRequest {
+                name: "Valid Half Step".to_string(),
+                acidity: Some(0.5),
+                body: Some(3.5),
+                fermentation: Some(4.5),
+                ..CreateBeanRequest::default()
+            },
+            now,
+        );
+        assert!(valid_half.is_ok());
 
         let bad_degas = Bean::from_create_request(
             CreateBeanRequest {

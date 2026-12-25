@@ -106,11 +106,13 @@ pub fn App() -> impl IntoView {
                 Ok(list) => notes.set(list),
                 Err(err) => status.set(Some((err, true))),
             }
-            if let Ok(list) = client.list_equipment(None).await {
-                equipment.set(list);
+            match client.list_equipment(None).await {
+                Ok(list) => equipment.set(list),
+                Err(err) => status.set(Some((err, true))),
             }
-            if let Ok(list) = client.list_beans().await {
-                beans.set(list);
+            match client.list_beans().await {
+                Ok(list) => beans.set(list),
+                Err(err) => status.set(Some((err, true))),
             }
         });
     });
