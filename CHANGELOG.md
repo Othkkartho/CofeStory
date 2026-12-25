@@ -5,6 +5,46 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.1] - 2026-12-25
+
+### Added
+- **Dripper & filter shape compatibility** (`DripperShape`: `Cone`/`FlatBottom`/`Hybrid`, `FilterShape`: `Cone`/`FlatBottom`): optional selection in Equipment Management; selecting a typed dripper in Recipes (and Cupping Notes) dynamically filters compatible filters (`Cone` → `Cone`, `FlatBottom` → `FlatBottom`, `Hybrid` → `Cone` & `FlatBottom`).
+- **Bean archiving & extended metadata**: optional roaster-provided `0.5`-step 5-sphere sensory ratings (`acidity`, `body`, `fermentation`, `0.5..=5.0`), recommended degassing date (`recommended_degassing_date`), elapsed days since roast (`D+N일`), finished/archive flag (`is_archived`), lossless clipboard-pasteable/original image storage (`image_data_url`, up to 30MB) with full-size lightbox viewer, product URL (`purchase_url`), detailed origin fields (`region`, `farm`, `washing_station`, `producer`, `altitude`), and separate `flavor_notes` vs `memo`. Default bean cards stay minimal and reveal `memo`, images, links, origin, and sensory spheres inside a native `<dialog>` via **`자세히 보기`**.
+- **Recipe reference beverage yield** (`ref_yield_g`): optional target yield weight with derived yield ratio and `yield_diff_g` comparison inside Cupping Notes.
+- **Custom UI-matched searchable `ComboBox`** replacing native `<datalist>` for grinder, dripper, and filter selection with exact width alignment, keyboard navigation, and inline create hint.
+- **Light & dark app icons**: cropped squircle brand icons for both native Tauri bundles (`crates/cofestory-app/icons/`) and automatic light/dark switching in the UI sidebar and favicon.
+- **SQLite migration `0003_v0_2_1_extensions.sql`**.
+
+### Changed
+- **Streamlined Cupping Notes**: require selecting an active (non-archived) saved bean and remove duplicate manual bean inputs, remove the `"실제"` prefix from labels/metrics, group grinder + grind setting + micron together, accept total brew time in `분:초` (`MM:SS`), switch overall/taste scores to direct numeric inputs (removing sliders), and remove the embedded flavor wheel picker button/modal (Flavor Wheel remains in its dedicated tab).
+- **Recipes**: added EK43 / Comandante C40 reference guidance under grind settings.
+- **Design System**: unified styling for custom checkboxes (`appearance: none` + SVG mask), branded `<select>` (`appearance: base-select` with native fallback), `<input type="date">`, and symmetric 2-/3-column form grids.
+
+## [0.2.0] - 2026-12-25
+
+### Added
+- **Equipment & Bean Management tab** (`기물/원두`): CRUD for owned grinders, drippers (with switch-dripper flag), filters, and coffee beans (name, roastery, roast date, roast level, memo).
+- **Auto-saving equipment** (`ensure_equipment`): typing a new grinder, dripper, or filter name in a recipe (or cupping note) automatically stores it in Equipment for reuse (case-insensitive deduplication).
+- **Extended Recipe schema**: optional grinder & filter, grind setting min/max and micron min/max range (`GrindSpec`), water temperature min/max range, per-pour agitation checkbox (default off) + note, switch dripper valve state (`open`/`closed`) + open-after seconds, and per-pour temperature override.
+- **Interactive SCA Coffee Taster's Flavor Wheel** (`플레이버 휠` tab + modal picker inside cupping notes): 3-tier sunburst SVG wheel (9 families, 27 subcategories, ~100 descriptors) with Korean/English live search inspired by [Not Bad Coffee](https://notbadcoffee.com/flavor-wheel-en/).
+- **SQLite migration `0002_v0_2_0_extensions.sql`** and `SyncSnapshot` schema v2 with LWW merge support for `equipment` and `beans`.
+- Brew timer live cues for step agitation, switch state/release timing, and step temperature overrides.
+
+### Changed
+- **Cupping Notes**: optional actual grinder/filter/micron, beverage yield (`actual_yield_g` + derived yield ratio), 3-axis taste scores (`산미`, `단맛`, `쓴맛`, `1.0..=5.0`) with SVG triangle chart, **100-point overall score** (`0.0..=100.0`), and renamed `다음 추출 조절 메모` → **`커핑 메모`** (`cupping_memo`, serde-aliased to `next_adjustment` for backward compatibility).
+- Disabled the default browser context menu across non-editable UI areas (preserving right-click paste inside `<input>` and `<textarea>`).
+
+## [0.1.1] - 2026-12-25
+
+### Fixed
+- Added explicit `script-src 'self' 'wasm-unsafe-eval'` and `style-src 'self' 'unsafe-inline'` directives (plus `tauri:` / `http://tauri.localhost` origins) to `crates/cofestory-app/tauri.conf.json` CSP so the embedded WASM frontend executes inside standalone Tauri v2 binaries instead of hanging on the loading screen.
+- Added `SqliteRepository::connect_path(&Path)` using `SqliteConnectOptions::new().filename(path)` and switched `cofestory-app` to it for reliable Windows path handling (spaces, backslashes, Unicode).
+- Replaced `&()` with an empty object (`EmptyArgs {}`) for zero-argument Tauri IPC calls (`health_check`, `list_recipes`).
+
+### Changed
+- Added `custom-protocol = ["tauri/custom-protocol"]` feature to `crates/cofestory-app/Cargo.toml` for self-contained local release builds via `cargo build --release -p cofestory-app --features custom-protocol`.
+- Removed the Android APK build job from `.github/workflows/release.yml` (temporarily deferred).
+
 ## [0.1.0] - 2026-12-22
 
 ### Added

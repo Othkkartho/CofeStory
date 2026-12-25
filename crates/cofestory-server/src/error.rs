@@ -29,9 +29,10 @@ impl From<StorageError> for ApiError {
     fn from(err: StorageError) -> Self {
         let status = match &err {
             StorageError::Core(_) => StatusCode::BAD_REQUEST,
-            StorageError::RecipeNotFound(_) | StorageError::NoteNotFound(_) => {
-                StatusCode::NOT_FOUND
-            }
+            StorageError::RecipeNotFound(_)
+            | StorageError::NoteNotFound(_)
+            | StorageError::EquipmentNotFound(_)
+            | StorageError::BeanNotFound(_) => StatusCode::NOT_FOUND,
             _ => StatusCode::INTERNAL_SERVER_ERROR,
         };
         Self {

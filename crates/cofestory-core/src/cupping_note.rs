@@ -5,9 +5,11 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::bean::validate_iso_date;
 use crate::error::CoreError;
 use crate::recipe::{
     Recipe, format_ratio, normalize_optional, validate_non_empty, validate_positive,
+    validate_water_temp,
 };
 
 /// Roast level classification for coffee beans.
@@ -79,77 +81,62 @@ impl FromStr for RoastLevel {
     }
 }
 
-/// Seven-axis cupping evaluation scores (`1.0..=5.0`).
+const fn default_overall_score() -> f64 {
+    80.0
+}
+
+/// Cupping taste evaluation scores (3 taste axes `1.0..=5.0` + 100-point overall score).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct CuppingScores {
-    pub aroma: f64,
     pub acidity: f64,
     pub sweetness: f64,
     pub bitterness: f64,
-    pub body: f64,
-    pub balance: f64,
-    pub overall: f64,
+    #[serde(default = "default_overall_score")]
+    pub overall_score: f64,
 }
 
 impl Default for CuppingScores {
     fn default() -> Self {
         Self {
-            aroma: 3.0,
             acidity: 3.0,
             sweetness: 3.0,
             bitterness: 3.0,
-            body: 3.0,
-            balance: 3.0,
-            overall: 3.0,
+            overall_score: default_overall_score(),
         }
     }
 }
 
 impl CuppingScores {
-    /// Validates that every score axis is finite and within `1.0..=5.0`.
+    /// Validates taste axes (`1.0..=5.0`) and overall score (`0.0..=100.0`).
     pub fn validate(&self) -> Result<(), CoreError> {
         for (field, value) in [
-            ("aroma", self.aroma),
             ("acidity", self.acidity),
             ("sweetness", self.sweetness),
             ("bitterness", self.bitterness),
-            ("body", self.body),
-            ("balance", self.balance),
-            ("overall", self.overall),
         ] {
             if !value.is_finite() || !(1.0..=5.0).contains(&value) {
                 return Err(CoreError::InvalidScore { field, value });
             }
         }
+        if !self.overall_score.is_finite() || !(0.0..=100.0).contains(&self.overall_score) {
+            return Err(CoreError::InvalidOverallScore {
+                value: self.overall_score,
+            });
+        }
         Ok(())
     }
 
-    /// Sum of all seven cupping axes (`7.0..=35.0`).
-    pub fn total(&self) -> f64 {
-        self.aroma
-            + self.acidity
-            + self.sweetness
-            + self.bitterness
-            + self.body
-            + self.balance
-            + self.overall
+    /// Mean of the three core taste axes (`1.0..=5.0`).
+    pub fn taste_average(&self) -> f64 {
+        (self.acidity + self.sweetness + self.bitterness) / 3.0
     }
 
-    /// Arithmetic mean of all seven cupping axes (`1.0..=5.0`).
-    pub fn average(&self) -> f64 {
-        self.total() / 7.0
-    }
-
-    /// Ordered Korean labels and score values for radar chart rendering.
-    pub fn as_labeled_axes(&self) -> [(&'static str, f64); 7] {
+    /// Ordered Korean labels and score values for the 3-axis taste triangle chart.
+    pub fn as_taste_axes(&self) -> [(&'static str, f64); 3] {
         [
-            ("향", self.aroma),
             ("산미", self.acidity),
             ("단맛", self.sweetness),
             ("쓴맛", self.bitterness),
-            ("바디", self.body),
-            ("밸런스", self.balance),
-            ("종합", self.overall),
         ]
     }
 }
@@ -158,12 +145,15 @@ impl CuppingScores {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BrewMetrics {
     pub ref_total_water_g: f64,
+    pub ref_yield_g: Option<f64>,
     pub ref_ratio: Option<f64>,
     pub actual_ratio: Option<f64>,
+    pub yield_ratio: Option<f64>,
     pub coffee_diff_g: f64,
     pub water_diff_g: f64,
-    pub score_average: f64,
-    pub score_total: f64,
+    pub yield_diff_g: Option<f64>,
+    pub taste_average: f64,
+    pub overall_score: f64,
 }
 
 /// Cupping note recording variable brew parameters and tasting evaluation.
@@ -172,17 +162,30 @@ pub struct CuppingNote {
     pub id: Uuid,
     pub recipe_id: Uuid,
     pub brewed_at: DateTime<Utc>,
+    #[serde(default)]
+    pub bean_id: Option<Uuid>,
     pub bean_name: String,
     pub roastery: Option<String>,
+    #[serde(default)]
+    pub roast_date: Option<String>,
     pub roast_level: RoastLevel,
+    #[serde(default)]
+    pub actual_grinder: Option<String>,
+    #[serde(default)]
+    pub actual_filter: Option<String>,
     pub grinder_setting: String,
+    #[serde(default)]
+    pub actual_micron: Option<u32>,
     pub water_temp_c: f64,
     pub total_time_sec: Option<u32>,
     pub actual_coffee_g: f64,
     pub actual_water_g: f64,
+    #[serde(default)]
+    pub actual_yield_g: Option<f64>,
     pub scores: CuppingScores,
     pub tasting_notes: Option<String>,
-    pub next_adjustment: Option<String>,
+    #[serde(default, alias = "next_adjustment")]
+    pub cupping_memo: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     pub is_deleted: bool,
@@ -193,17 +196,30 @@ pub struct CuppingNote {
 pub struct CreateCuppingNoteRequest {
     pub recipe_id: Uuid,
     pub brewed_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub bean_id: Option<Uuid>,
     pub bean_name: String,
     pub roastery: Option<String>,
+    #[serde(default)]
+    pub roast_date: Option<String>,
     pub roast_level: RoastLevel,
+    #[serde(default)]
+    pub actual_grinder: Option<String>,
+    #[serde(default)]
+    pub actual_filter: Option<String>,
     pub grinder_setting: String,
+    #[serde(default)]
+    pub actual_micron: Option<u32>,
     pub water_temp_c: f64,
     pub total_time_sec: Option<u32>,
     pub actual_coffee_g: f64,
     pub actual_water_g: f64,
+    #[serde(default)]
+    pub actual_yield_g: Option<f64>,
     pub scores: CuppingScores,
     pub tasting_notes: Option<String>,
-    pub next_adjustment: Option<String>,
+    #[serde(default, alias = "next_adjustment")]
+    pub cupping_memo: Option<String>,
 }
 
 /// Payload for updating an existing [`CuppingNote`].
@@ -211,17 +227,30 @@ pub struct CreateCuppingNoteRequest {
 pub struct UpdateCuppingNoteRequest {
     pub recipe_id: Uuid,
     pub brewed_at: DateTime<Utc>,
+    #[serde(default)]
+    pub bean_id: Option<Uuid>,
     pub bean_name: String,
     pub roastery: Option<String>,
+    #[serde(default)]
+    pub roast_date: Option<String>,
     pub roast_level: RoastLevel,
+    #[serde(default)]
+    pub actual_grinder: Option<String>,
+    #[serde(default)]
+    pub actual_filter: Option<String>,
     pub grinder_setting: String,
+    #[serde(default)]
+    pub actual_micron: Option<u32>,
     pub water_temp_c: f64,
     pub total_time_sec: Option<u32>,
     pub actual_coffee_g: f64,
     pub actual_water_g: f64,
+    #[serde(default)]
+    pub actual_yield_g: Option<f64>,
     pub scores: CuppingScores,
     pub tasting_notes: Option<String>,
-    pub next_adjustment: Option<String>,
+    #[serde(default, alias = "next_adjustment")]
+    pub cupping_memo: Option<String>,
 }
 
 /// Optional filters when querying cupping notes.
@@ -242,17 +271,23 @@ impl CuppingNote {
             id: Uuid::new_v4(),
             recipe_id: req.recipe_id,
             brewed_at: req.brewed_at.unwrap_or(now),
+            bean_id: req.bean_id,
             bean_name: req.bean_name.trim().to_string(),
             roastery: normalize_optional(req.roastery),
+            roast_date: normalize_optional(req.roast_date),
             roast_level: req.roast_level,
+            actual_grinder: normalize_optional(req.actual_grinder),
+            actual_filter: normalize_optional(req.actual_filter),
             grinder_setting: req.grinder_setting.trim().to_string(),
+            actual_micron: req.actual_micron,
             water_temp_c: req.water_temp_c,
             total_time_sec: req.total_time_sec,
             actual_coffee_g: req.actual_coffee_g,
             actual_water_g: req.actual_water_g,
+            actual_yield_g: req.actual_yield_g,
             scores: req.scores,
             tasting_notes: normalize_optional(req.tasting_notes),
-            next_adjustment: normalize_optional(req.next_adjustment),
+            cupping_memo: normalize_optional(req.cupping_memo),
             created_at: now,
             updated_at: now,
             is_deleted: false,
@@ -270,17 +305,23 @@ impl CuppingNote {
         let mut candidate = self.clone();
         candidate.recipe_id = req.recipe_id;
         candidate.brewed_at = req.brewed_at;
+        candidate.bean_id = req.bean_id;
         candidate.bean_name = req.bean_name.trim().to_string();
         candidate.roastery = normalize_optional(req.roastery);
+        candidate.roast_date = normalize_optional(req.roast_date);
         candidate.roast_level = req.roast_level;
+        candidate.actual_grinder = normalize_optional(req.actual_grinder);
+        candidate.actual_filter = normalize_optional(req.actual_filter);
         candidate.grinder_setting = req.grinder_setting.trim().to_string();
+        candidate.actual_micron = req.actual_micron;
         candidate.water_temp_c = req.water_temp_c;
         candidate.total_time_sec = req.total_time_sec;
         candidate.actual_coffee_g = req.actual_coffee_g;
         candidate.actual_water_g = req.actual_water_g;
+        candidate.actual_yield_g = req.actual_yield_g;
         candidate.scores = req.scores;
         candidate.tasting_notes = normalize_optional(req.tasting_notes);
-        candidate.next_adjustment = normalize_optional(req.next_adjustment);
+        candidate.cupping_memo = normalize_optional(req.cupping_memo);
         candidate.updated_at = now;
         candidate.validate()?;
         *self = candidate;
@@ -291,13 +332,15 @@ impl CuppingNote {
     pub fn validate(&self) -> Result<(), CoreError> {
         validate_non_empty("bean_name", &self.bean_name)?;
         validate_non_empty("grinder_setting", &self.grinder_setting)?;
-        if !self.water_temp_c.is_finite() || !(0.0..=100.0).contains(&self.water_temp_c) {
-            return Err(CoreError::InvalidWaterTemperature {
-                value: self.water_temp_c,
-            });
+        if let Some(ref date_str) = self.roast_date {
+            validate_iso_date("roast_date", date_str)?;
         }
+        validate_water_temp(self.water_temp_c)?;
         validate_positive("actual_coffee_g", self.actual_coffee_g)?;
         validate_positive("actual_water_g", self.actual_water_g)?;
+        if let Some(yield_g) = self.actual_yield_g {
+            validate_positive("actual_yield_g", yield_g)?;
+        }
         self.scores.validate()?;
         Ok(())
     }
@@ -326,16 +369,39 @@ impl CuppingNote {
         format_ratio(self.actual_ratio())
     }
 
+    /// Beverage yield-to-coffee ratio (`actual_yield_g / actual_coffee_g`).
+    pub fn yield_ratio(&self) -> Option<f64> {
+        let yield_g = self.actual_yield_g?;
+        if self.actual_coffee_g > 0.0 && self.actual_coffee_g.is_finite() && yield_g > 0.0 {
+            Some(yield_g / self.actual_coffee_g)
+        } else {
+            None
+        }
+    }
+
+    /// Human-readable beverage yield ratio, e.g. `"1 : 13.4"`.
+    pub fn yield_ratio_formatted(&self) -> Option<String> {
+        self.yield_ratio().map(|r| format_ratio(Some(r)))
+    }
+
+    /// Difference between actual and reference beverage yield (`actual_yield_g - ref_yield_g`, g).
+    pub fn yield_diff_g(&self, recipe: &Recipe) -> Option<f64> {
+        Some(self.actual_yield_g? - recipe.ref_yield_g?)
+    }
+
     /// Computes all derived brew metrics relative to the given base recipe.
     pub fn metrics(&self, recipe: &Recipe) -> BrewMetrics {
         BrewMetrics {
             ref_total_water_g: recipe.ref_total_water_g(),
+            ref_yield_g: recipe.ref_yield_g,
             ref_ratio: recipe.ref_ratio(),
             actual_ratio: self.actual_ratio(),
+            yield_ratio: self.yield_ratio(),
             coffee_diff_g: self.coffee_diff_g(recipe),
             water_diff_g: self.water_diff_g(recipe),
-            score_average: self.scores.average(),
-            score_total: self.scores.total(),
+            yield_diff_g: self.yield_diff_g(recipe),
+            taste_average: self.scores.taste_average(),
+            overall_score: self.scores.overall_score,
         }
     }
 

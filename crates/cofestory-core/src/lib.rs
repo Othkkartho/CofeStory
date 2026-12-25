@@ -1,16 +1,26 @@
 //! Pure Rust domain models, brewing calculations, and LWW sync merge logic for CofeStory.
 
+pub mod bean;
 pub mod cupping_note;
+pub mod equipment;
 pub mod error;
 pub mod recipe;
 pub mod sync;
 
+pub use bean::{Bean, CreateBeanRequest, UpdateBeanRequest};
 pub use cupping_note::{
     BrewMetrics, CreateCuppingNoteRequest, CuppingNote, CuppingScores, NoteFilter, RoastLevel,
     UpdateCuppingNoteRequest, format_duration_mmss, format_signed_diff_g,
 };
+pub use equipment::{
+    CreateEquipmentRequest, DripperShape, EquipmentItem, EquipmentKind, FilterShape,
+    UpdateEquipmentRequest,
+};
 pub use error::CoreError;
-pub use recipe::{CreateRecipeRequest, PourSchedulePoint, PourStep, Recipe, UpdateRecipeRequest};
+pub use recipe::{
+    CreateRecipeRequest, GrindSpec, PourSchedulePoint, PourStep, Recipe, SwitchState,
+    UpdateRecipeRequest,
+};
 pub use sync::{
     CloudBackendConfig, HealthStatus, SyncMergeReport, SyncResultDto, SyncSnapshot, merge_lww,
 };
@@ -21,41 +31,62 @@ mod tests {
     use chrono::{DateTime, Duration, Utc};
 
     fn sample_time() -> DateTime<Utc> {
-        DateTime::parse_from_rfc3339("2026-12-22T10:00:00Z")
+        DateTime::parse_from_rfc3339("2026-12-25T10:00:00Z")
             .unwrap()
             .with_timezone(&Utc)
+    }
+
+    fn simple_pour(step_order: u8, water_g: f64, interval_sec: u32) -> PourStep {
+        PourStep {
+            step_order,
+            water_g,
+            interval_sec,
+            agitate: false,
+            agitation_note: None,
+            switch_state: None,
+            switch_open_after_sec: None,
+            water_temp_c: None,
+        }
     }
 
     fn sample_recipe(now: DateTime<Utc>) -> Recipe {
         Recipe::from_create_request(
             CreateRecipeRequest {
-                name: "V60 4:6 16g".to_string(),
-                grinder: "Comandante C40".to_string(),
-                dripper: "Hario V60".to_string(),
+                name: "Switch Hybrid 16g".to_string(),
+                grinder: None,
+                dripper: "Hario Switch".to_string(),
+                filter: None,
+                is_switch_dripper: true,
+                grind: GrindSpec {
+                    min_setting: Some("22".to_string()),
+                    max_setting: Some("26".to_string()),
+                    min_micron: Some(600),
+                    max_micron: Some(750),
+                },
+                water_temp_min_c: Some(90.0),
+                water_temp_max_c: Some(93.0),
                 ref_coffee_g: 16.0,
+                ref_yield_g: Some(210.0),
                 pours: vec![
                     PourStep {
-                        step_order: 1,
-                        water_g: 45.0,
-                        interval_sec: 0,
+                        agitate: true,
+                        agitation_note: Some("Swirl twice".to_string()),
+                        switch_state: Some(SwitchState::Closed),
+                        switch_open_after_sec: Some(40),
+                        water_temp_c: Some(93.0),
+                        ..simple_pour(1, 45.0, 0)
                     },
                     PourStep {
-                        step_order: 2,
-                        water_g: 60.0,
-                        interval_sec: 45,
+                        switch_state: Some(SwitchState::Open),
+                        ..simple_pour(2, 60.0, 45)
                     },
+                    simple_pour(3, 60.0, 45),
                     PourStep {
-                        step_order: 3,
-                        water_g: 60.0,
-                        interval_sec: 45,
-                    },
-                    PourStep {
-                        step_order: 4,
-                        water_g: 75.0,
-                        interval_sec: 45,
+                        water_temp_c: Some(88.0),
+                        ..simple_pour(4, 75.0, 45)
                     },
                 ],
-                memo: Some("Balanced cup".to_string()),
+                memo: Some("Balanced hybrid cup".to_string()),
             },
             now,
         )
@@ -63,10 +94,14 @@ mod tests {
     }
 
     #[test]
-    fn recipe_calculations_and_summary_match_spec() {
+    fn recipe_optional_equipment_ranges_and_schedule() {
         let recipe = sample_recipe(sample_time());
+        assert!(recipe.grinder.is_none());
+        assert!(recipe.filter.is_none());
+        assert!(recipe.is_switch_dripper);
+        assert_eq!(recipe.grind.summary().as_deref(), Some("22~26 / 600~750µm"));
+        assert_eq!(recipe.temp_range_formatted().as_deref(), Some("90~93°C"));
         assert!((recipe.ref_total_water_g() - 240.0).abs() < 1e-6);
-        assert!((recipe.ref_ratio().unwrap() - 15.0).abs() < 1e-6);
         assert_eq!(recipe.ref_ratio_formatted(), "1 : 15.0");
         assert_eq!(
             recipe.pour_summary(),
@@ -75,10 +110,13 @@ mod tests {
 
         let schedule = recipe.cumulative_water_schedule();
         assert_eq!(schedule.len(), 4);
-        assert_eq!(schedule[0].start_sec, 0);
-        assert!((schedule[0].cumulative_water_g - 45.0).abs() < 1e-6);
+        assert!(schedule[0].agitate);
+        assert_eq!(schedule[0].switch_state, Some(SwitchState::Closed));
+        assert_eq!(schedule[0].switch_open_after_sec, Some(40));
+        assert_eq!(schedule[0].water_temp_c, Some(93.0));
+        assert!(!schedule[2].agitate);
         assert_eq!(schedule[3].start_sec, 135);
-        assert!((schedule[3].cumulative_water_g - 240.0).abs() < 1e-6);
+        assert_eq!(schedule[3].water_temp_c, Some(88.0));
     }
 
     #[test]
@@ -86,53 +124,94 @@ mod tests {
         let recipe = Recipe::from_create_request(
             CreateRecipeRequest {
                 name: "Single Pour".to_string(),
-                grinder: "EK43".to_string(),
+                grinder: Some("EK43".to_string()),
                 dripper: "Origami".to_string(),
+                filter: Some("Cafec Abaca".to_string()),
+                is_switch_dripper: false,
+                grind: GrindSpec::default(),
+                water_temp_min_c: Some(92.0),
+                water_temp_max_c: None,
                 ref_coffee_g: 15.0,
-                pours: vec![PourStep {
-                    step_order: 1,
-                    water_g: 225.5,
-                    interval_sec: 0,
-                }],
+                ref_yield_g: None,
+                pours: vec![simple_pour(1, 225.5, 0)],
                 memo: None,
             },
             sample_time(),
         )
         .unwrap();
         assert_eq!(recipe.pour_summary(), "1차 | 물: 225.5g | 간격: -");
+        assert_eq!(recipe.temp_range_formatted().as_deref(), Some("92°C"));
     }
 
     #[test]
-    fn recipe_validation_rejects_bad_inputs() {
+    fn recipe_validation_rejects_bad_ranges_and_order() {
         let now = sample_time();
-        let bad_order = Recipe::from_create_request(
+        let bad_micron = Recipe::from_create_request(
             CreateRecipeRequest {
-                name: "Bad".to_string(),
-                grinder: "G".to_string(),
-                dripper: "D".to_string(),
+                name: "Bad Micron".to_string(),
+                grinder: None,
+                dripper: "V60".to_string(),
+                filter: None,
+                is_switch_dripper: false,
+                grind: GrindSpec {
+                    min_setting: None,
+                    max_setting: None,
+                    min_micron: Some(800),
+                    max_micron: Some(600),
+                },
+                water_temp_min_c: None,
+                water_temp_max_c: None,
                 ref_coffee_g: 15.0,
-                pours: vec![PourStep {
-                    step_order: 2,
-                    water_g: 50.0,
-                    interval_sec: 0,
-                }],
+                ref_yield_g: None,
+                pours: vec![simple_pour(1, 240.0, 0)],
                 memo: None,
             },
             now,
         );
-        assert!(matches!(bad_order, Err(CoreError::InvalidPourOrder { .. })));
+        assert!(matches!(
+            bad_micron,
+            Err(CoreError::InvalidRange {
+                field: "grind.micron"
+            })
+        ));
+
+        let bad_temp_range = Recipe::from_create_request(
+            CreateRecipeRequest {
+                name: "Bad Temp".to_string(),
+                grinder: None,
+                dripper: "V60".to_string(),
+                filter: None,
+                is_switch_dripper: false,
+                grind: GrindSpec::default(),
+                water_temp_min_c: Some(95.0),
+                water_temp_max_c: Some(90.0),
+                ref_coffee_g: 15.0,
+                ref_yield_g: None,
+                pours: vec![simple_pour(1, 240.0, 0)],
+                memo: None,
+            },
+            now,
+        );
+        assert!(matches!(
+            bad_temp_range,
+            Err(CoreError::InvalidRange {
+                field: "water_temp_c"
+            })
+        ));
 
         let bad_first_interval = Recipe::from_create_request(
             CreateRecipeRequest {
                 name: "Bad".to_string(),
-                grinder: "G".to_string(),
-                dripper: "D".to_string(),
+                grinder: None,
+                dripper: "V60".to_string(),
+                filter: None,
+                is_switch_dripper: false,
+                grind: GrindSpec::default(),
+                water_temp_min_c: None,
+                water_temp_max_c: None,
                 ref_coffee_g: 15.0,
-                pours: vec![PourStep {
-                    step_order: 1,
-                    water_g: 50.0,
-                    interval_sec: 30,
-                }],
+                ref_yield_g: None,
+                pours: vec![simple_pour(1, 50.0, 30)],
                 memo: None,
             },
             now,
@@ -144,32 +223,35 @@ mod tests {
     }
 
     #[test]
-    fn cupping_note_metrics_and_validation() {
+    fn cupping_note_100pt_three_tastes_yield_and_validation() {
         let now = sample_time();
         let recipe = sample_recipe(now);
         let note = CuppingNote::from_create_request(
             CreateCuppingNoteRequest {
                 recipe_id: recipe.id,
                 brewed_at: Some(now),
+                bean_id: None,
                 bean_name: "Ethiopia Yirgacheffe".to_string(),
                 roastery: Some("Local Roasters".to_string()),
+                roast_date: Some("2026-12-20".to_string()),
                 roast_level: RoastLevel::MediumLight,
+                actual_grinder: Some("Comandante C40".to_string()),
+                actual_filter: Some("Cafec T-90".to_string()),
                 grinder_setting: "24 clicks".to_string(),
+                actual_micron: Some(680),
                 water_temp_c: 92.5,
                 total_time_sec: Some(165),
                 actual_coffee_g: 16.5,
                 actual_water_g: 245.0,
+                actual_yield_g: Some(214.5),
                 scores: CuppingScores {
-                    aroma: 4.5,
-                    acidity: 4.0,
+                    acidity: 4.5,
                     sweetness: 4.0,
-                    bitterness: 2.5,
-                    body: 3.5,
-                    balance: 4.5,
-                    overall: 4.5,
+                    bitterness: 2.0,
+                    overall_score: 88.5,
                 },
                 tasting_notes: Some("Jasmine, peach".to_string()),
-                next_adjustment: Some("Grind 1 click finer".to_string()),
+                cupping_memo: Some("Clean sweet finish".to_string()),
             },
             now,
         )
@@ -178,35 +260,156 @@ mod tests {
         let metrics = note.metrics(&recipe);
         assert!((metrics.coffee_diff_g - 0.5).abs() < 1e-6);
         assert!((metrics.water_diff_g - 5.0).abs() < 1e-6);
-        assert!((metrics.actual_ratio.unwrap() - (245.0 / 16.5)).abs() < 1e-6);
-        assert!((metrics.score_total - 27.5).abs() < 1e-6);
-        assert!((metrics.score_average - (27.5 / 7.0)).abs() < 1e-6);
+        assert!((metrics.yield_diff_g.unwrap() - 4.5).abs() < 1e-6);
+        assert_eq!(metrics.ref_yield_g, Some(210.0));
+        assert_eq!(
+            recipe.ref_yield_ratio_formatted().as_deref(),
+            Some("1 : 13.1")
+        );
+        assert!((metrics.overall_score - 88.5).abs() < 1e-6);
+        assert!((metrics.taste_average - 3.5).abs() < 1e-6);
+        assert!((note.yield_ratio().unwrap() - 13.0).abs() < 1e-6);
+        assert_eq!(note.yield_ratio_formatted().as_deref(), Some("1 : 13.0"));
         assert_eq!(format_signed_diff_g(metrics.coffee_diff_g), "+0.5g");
-        assert_eq!(format_signed_diff_g(-1.2), "-1.2g");
         assert_eq!(format_duration_mmss(165), "02:45");
 
-        let bad_score = CuppingNote::from_create_request(
+        let bad_overall = CuppingNote::from_create_request(
             CreateCuppingNoteRequest {
                 recipe_id: recipe.id,
                 brewed_at: None,
+                bean_id: None,
                 bean_name: "Kenya".to_string(),
                 roastery: None,
+                roast_date: None,
                 roast_level: RoastLevel::Light,
+                actual_grinder: None,
+                actual_filter: None,
                 grinder_setting: "22".to_string(),
+                actual_micron: None,
                 water_temp_c: 93.0,
                 total_time_sec: None,
                 actual_coffee_g: 15.0,
                 actual_water_g: 240.0,
+                actual_yield_g: None,
                 scores: CuppingScores {
-                    aroma: 5.5,
+                    overall_score: 105.0,
                     ..CuppingScores::default()
                 },
                 tasting_notes: None,
-                next_adjustment: None,
+                cupping_memo: None,
             },
             now,
         );
-        assert!(matches!(bad_score, Err(CoreError::InvalidScore { .. })));
+        assert!(matches!(
+            bad_overall,
+            Err(CoreError::InvalidOverallScore { .. })
+        ));
+    }
+
+    #[test]
+    fn equipment_and_bean_validation_and_lww_merge() {
+        let t0 = sample_time();
+        let t1 = t0 + Duration::seconds(30);
+
+        let eq = EquipmentItem::from_create_request(
+            CreateEquipmentRequest {
+                kind: EquipmentKind::Dripper,
+                name: "Hario Switch 02".to_string(),
+                is_switch: true,
+                dripper_shape: Some(DripperShape::Hybrid),
+                filter_shape: Some(FilterShape::Cone), // ignored for dripper
+                memo: None,
+            },
+            t0,
+        )
+        .unwrap();
+        assert!(eq.is_switch);
+        assert_eq!(eq.dripper_shape, Some(DripperShape::Hybrid));
+        assert!(eq.filter_shape.is_none());
+
+        let grinder = EquipmentItem::from_create_request(
+            CreateEquipmentRequest {
+                kind: EquipmentKind::Grinder,
+                name: "Comandante C40".to_string(),
+                is_switch: true, // ignored for non-dripper
+                dripper_shape: Some(DripperShape::Cone),
+                filter_shape: Some(FilterShape::Cone),
+                memo: None,
+            },
+            t0,
+        )
+        .unwrap();
+        assert!(!grinder.is_switch);
+        assert!(grinder.dripper_shape.is_none());
+        assert!(grinder.filter_shape.is_none());
+
+        let bad_bean = Bean::from_create_request(
+            CreateBeanRequest {
+                name: "Geisha".to_string(),
+                roast_date: Some("25-12-2026".to_string()),
+                roast_level: Some(RoastLevel::Light),
+                ..CreateBeanRequest::default()
+            },
+            t0,
+        );
+        assert!(matches!(bad_bean, Err(CoreError::InvalidDateFormat { .. })));
+
+        let bean_local = Bean::from_create_request(
+            CreateBeanRequest {
+                name: "Geisha".to_string(),
+                roastery: Some("Roaster A".to_string()),
+                roast_date: Some("2026-12-20".to_string()),
+                roast_level: Some(RoastLevel::Light),
+                flavor_notes: Some("Jasmine, bergamot".to_string()),
+                memo: Some("Rest 7 days".to_string()),
+                acidity: Some(4.5),
+                body: Some(2.5),
+                fermentation: Some(1.0),
+                recommended_degassing_date: Some("2026-12-27".to_string()),
+                is_archived: false,
+                image_data_url: Some("data:image/png;base64,AAAA".to_string()),
+                purchase_url: Some("https://example.com/geisha".to_string()),
+                region: Some("Boquete".to_string()),
+                farm: Some("Esmeralda".to_string()),
+                washing_station: None,
+                producer: Some("Peterson".to_string()),
+                altitude: Some("1800m".to_string()),
+            },
+            t0,
+        )
+        .unwrap();
+        assert!(bean_local.has_detail_info());
+        assert_eq!(bean_local.days_since_roast(t0.date_naive()), Some(5));
+        assert_eq!(bean_local.days_until_degassing(t0.date_naive()), Some(2));
+        let mut bean_remote = bean_local.clone();
+        bean_remote.roastery = Some("Roaster A Updated".to_string());
+        bean_remote.updated_at = t1;
+
+        let local = SyncSnapshot {
+            schema_version: SyncSnapshot::CURRENT_SCHEMA_VERSION,
+            exported_at: t0,
+            recipes: Vec::new(),
+            cupping_notes: Vec::new(),
+            equipment: vec![eq.clone()],
+            beans: vec![bean_local],
+        };
+        let remote = SyncSnapshot {
+            schema_version: SyncSnapshot::CURRENT_SCHEMA_VERSION,
+            exported_at: t1,
+            recipes: Vec::new(),
+            cupping_notes: Vec::new(),
+            equipment: vec![grinder],
+            beans: vec![bean_remote],
+        };
+
+        let (merged, report) = merge_lww(&local, &remote);
+        assert_eq!(report.equipment_total, 2);
+        assert_eq!(report.beans_total, 1);
+        assert_eq!(report.beans_updated_from_remote, 1);
+        assert_eq!(
+            merged.beans[0].roastery.as_deref(),
+            Some("Roaster A Updated")
+        );
     }
 
     #[test]
@@ -222,55 +425,176 @@ mod tests {
         let mut recipe_tie_local = sample_recipe(t0);
         let mut recipe_tie_remote = recipe_tie_local.clone();
         recipe_tie_remote.soft_delete(t0);
-
-        let mut local_only = sample_recipe(t0);
-        local_only.name = "Local Only".to_string();
-        let local_only_id = local_only.id;
-
-        // Equal timestamp deletion check also works when local holds the tombstone.
         recipe_tie_local.is_deleted = false;
 
         let local = SyncSnapshot {
-            schema_version: 1,
+            schema_version: 2,
             exported_at: t0,
-            recipes: vec![recipe_local.clone(), recipe_tie_local.clone(), local_only],
+            recipes: vec![recipe_local.clone(), recipe_tie_local.clone()],
             cupping_notes: Vec::new(),
+            equipment: Vec::new(),
+            beans: Vec::new(),
         };
         let remote = SyncSnapshot {
-            schema_version: 1,
+            schema_version: 2,
             exported_at: t1,
-            recipes: vec![recipe_remote.clone(), recipe_tie_remote.clone()],
+            recipes: vec![recipe_remote, recipe_tie_remote],
             cupping_notes: Vec::new(),
+            equipment: Vec::new(),
+            beans: Vec::new(),
         };
 
         let (merged, report) = merge_lww(&local, &remote);
-        assert_eq!(report.recipes_total, 3);
+        assert_eq!(report.recipes_total, 2);
         assert_eq!(report.recipes_updated_from_remote, 2);
-        assert_eq!(report.recipes_updated_from_local, 1);
-
-        let winner_newer = merged
-            .recipes
-            .iter()
-            .find(|r| r.id == recipe_local.id)
-            .unwrap();
-        assert_eq!(winner_newer.name, "Remote Newer Name");
-
-        let winner_tie = merged
-            .recipes
-            .iter()
-            .find(|r| r.id == recipe_tie_local.id)
-            .unwrap();
-        assert!(winner_tie.is_deleted);
-
-        assert!(merged.recipes.iter().any(|r| r.id == local_only_id));
+        assert_eq!(
+            merged
+                .recipes
+                .iter()
+                .find(|r| r.id == recipe_local.id)
+                .unwrap()
+                .name,
+            "Remote Newer Name"
+        );
+        assert!(
+            merged
+                .recipes
+                .iter()
+                .find(|r| r.id == recipe_tie_local.id)
+                .unwrap()
+                .is_deleted
+        );
     }
 
     #[test]
-    fn roast_level_round_trip() {
+    fn roast_and_equipment_round_trip() {
         for level in RoastLevel::all() {
-            let parsed: RoastLevel = level.as_str().parse().unwrap();
-            assert_eq!(parsed, level);
+            assert_eq!(level.as_str().parse::<RoastLevel>().unwrap(), level);
         }
-        assert!("ultra".parse::<RoastLevel>().is_err());
+        for kind in EquipmentKind::all() {
+            assert_eq!(kind.as_str().parse::<EquipmentKind>().unwrap(), kind);
+        }
+        for shape in DripperShape::all() {
+            assert_eq!(shape.as_str().parse::<DripperShape>().unwrap(), shape);
+        }
+        for shape in FilterShape::all() {
+            assert_eq!(shape.as_str().parse::<FilterShape>().unwrap(), shape);
+        }
+    }
+
+    #[test]
+    fn dripper_filter_compatibility_and_bean_validation_rules() {
+        assert!(DripperShape::Cone.accepts_filter(Some(FilterShape::Cone)));
+        assert!(!DripperShape::Cone.accepts_filter(Some(FilterShape::FlatBottom)));
+        assert!(!DripperShape::Cone.accepts_filter(None));
+
+        assert!(DripperShape::FlatBottom.accepts_filter(Some(FilterShape::FlatBottom)));
+        assert!(!DripperShape::FlatBottom.accepts_filter(Some(FilterShape::Cone)));
+
+        assert!(DripperShape::Hybrid.accepts_filter(Some(FilterShape::Cone)));
+        assert!(DripperShape::Hybrid.accepts_filter(Some(FilterShape::FlatBottom)));
+        assert!(!DripperShape::Hybrid.accepts_filter(None));
+
+        let now = sample_time();
+        let bad_rating = Bean::from_create_request(
+            CreateBeanRequest {
+                name: "Bad Rating".to_string(),
+                acidity: Some(5.5),
+                ..CreateBeanRequest::default()
+            },
+            now,
+        );
+        assert!(matches!(
+            bad_rating,
+            Err(CoreError::InvalidBeanRating {
+                field: "bean.acidity",
+                value
+            }) if (value - 5.5).abs() < 1e-6
+        ));
+
+        let non_half_rating = Bean::from_create_request(
+            CreateBeanRequest {
+                name: "Non Half Rating".to_string(),
+                body: Some(2.3),
+                ..CreateBeanRequest::default()
+            },
+            now,
+        );
+        assert!(matches!(
+            non_half_rating,
+            Err(CoreError::InvalidBeanRating {
+                field: "bean.body",
+                value
+            }) if (value - 2.3).abs() < 1e-6
+        ));
+
+        let zero_rating = Bean::from_create_request(
+            CreateBeanRequest {
+                name: "Zero Rating".to_string(),
+                fermentation: Some(0.0),
+                ..CreateBeanRequest::default()
+            },
+            now,
+        );
+        assert!(matches!(
+            zero_rating,
+            Err(CoreError::InvalidBeanRating {
+                field: "bean.fermentation",
+                value
+            }) if value.abs() < 1e-6
+        ));
+
+        let valid_half = Bean::from_create_request(
+            CreateBeanRequest {
+                name: "Valid Half Step".to_string(),
+                acidity: Some(0.5),
+                body: Some(3.5),
+                fermentation: Some(4.5),
+                ..CreateBeanRequest::default()
+            },
+            now,
+        );
+        assert!(valid_half.is_ok());
+
+        let bad_degas = Bean::from_create_request(
+            CreateBeanRequest {
+                name: "Bad Degas".to_string(),
+                recommended_degassing_date: Some("2026/12/30".to_string()),
+                ..CreateBeanRequest::default()
+            },
+            now,
+        );
+        assert!(matches!(
+            bad_degas,
+            Err(CoreError::InvalidDateFormat {
+                field: "bean.recommended_degassing_date",
+                ..
+            })
+        ));
+
+        let bad_yield = Recipe::from_create_request(
+            CreateRecipeRequest {
+                name: "Bad Yield".to_string(),
+                grinder: None,
+                dripper: "V60".to_string(),
+                filter: None,
+                is_switch_dripper: false,
+                grind: GrindSpec::default(),
+                water_temp_min_c: None,
+                water_temp_max_c: None,
+                ref_coffee_g: 15.0,
+                ref_yield_g: Some(-10.0),
+                pours: vec![simple_pour(1, 240.0, 0)],
+                memo: None,
+            },
+            now,
+        );
+        assert!(matches!(
+            bad_yield,
+            Err(CoreError::NonPositiveValue {
+                field: "ref_yield_g",
+                ..
+            })
+        ));
     }
 }

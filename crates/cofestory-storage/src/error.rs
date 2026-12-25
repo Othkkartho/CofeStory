@@ -28,6 +28,12 @@ pub enum StorageError {
     #[error("Cupping note not found: {0}")]
     NoteNotFound(Uuid),
 
+    #[error("Equipment item not found: {0}")]
+    EquipmentNotFound(Uuid),
+
+    #[error("Bean not found: {0}")]
+    BeanNotFound(Uuid),
+
     #[error("Corrupted stored data for field '{field}': {message}")]
     DataCorruption {
         field: &'static str,

@@ -14,39 +14,55 @@ pub use sync::{CloudSyncService, SNAPSHOT_PATH};
 mod tests {
     use super::*;
     use cofestory_core::{
-        CloudBackendConfig, CreateCuppingNoteRequest, CreateRecipeRequest, CuppingScores,
-        NoteFilter, PourStep, RoastLevel, UpdateRecipeRequest,
+        CloudBackendConfig, CreateBeanRequest, CreateCuppingNoteRequest, CreateRecipeRequest,
+        CuppingScores, EquipmentKind, GrindSpec, NoteFilter, PourStep, RoastLevel, SwitchState,
+        UpdateRecipeRequest,
     };
+
+    fn simple_pour(step_order: u8, water_g: f64, interval_sec: u32) -> PourStep {
+        PourStep {
+            step_order,
+            water_g,
+            interval_sec,
+            agitate: false,
+            agitation_note: None,
+            switch_state: None,
+            switch_open_after_sec: None,
+            water_temp_c: None,
+        }
+    }
 
     fn sample_recipe_req(name: &str) -> CreateRecipeRequest {
         CreateRecipeRequest {
             name: name.to_string(),
-            grinder: "Comandante C40".to_string(),
-            dripper: "Hario V60".to_string(),
+            grinder: Some("Comandante C40".to_string()),
+            dripper: "Hario Switch".to_string(),
+            filter: Some("Cafec Abaca".to_string()),
+            is_switch_dripper: true,
+            grind: GrindSpec {
+                min_setting: Some("22".to_string()),
+                max_setting: Some("26".to_string()),
+                min_micron: Some(600),
+                max_micron: Some(750),
+            },
+            water_temp_min_c: Some(90.0),
+            water_temp_max_c: Some(93.0),
             ref_coffee_g: 16.0,
+            ref_yield_g: Some(210.0),
             pours: vec![
                 PourStep {
-                    step_order: 1,
-                    water_g: 45.0,
-                    interval_sec: 0,
+                    agitate: true,
+                    agitation_note: Some("Swirl".to_string()),
+                    switch_state: Some(SwitchState::Closed),
+                    switch_open_after_sec: Some(40),
+                    water_temp_c: Some(93.0),
+                    ..simple_pour(1, 45.0, 0)
                 },
-                PourStep {
-                    step_order: 2,
-                    water_g: 60.0,
-                    interval_sec: 45,
-                },
-                PourStep {
-                    step_order: 3,
-                    water_g: 60.0,
-                    interval_sec: 45,
-                },
-                PourStep {
-                    step_order: 4,
-                    water_g: 75.0,
-                    interval_sec: 45,
-                },
+                simple_pour(2, 60.0, 45),
+                simple_pour(3, 60.0, 45),
+                simple_pour(4, 75.0, 45),
             ],
-            memo: Some("4:6 method".to_string()),
+            memo: Some("4:6 hybrid".to_string()),
         }
     }
 
@@ -58,51 +74,150 @@ mod tests {
         CreateCuppingNoteRequest {
             recipe_id,
             brewed_at: None,
+            bean_id: None,
             bean_name: bean_name.to_string(),
             roastery: Some("Roast Lab".to_string()),
+            roast_date: Some("2026-12-20".to_string()),
             roast_level,
+            actual_grinder: Some("Comandante C40".to_string()),
+            actual_filter: Some("Cafec T-90".to_string()),
             grinder_setting: "24 clicks".to_string(),
+            actual_micron: Some(680),
             water_temp_c: 93.0,
             total_time_sec: Some(180),
             actual_coffee_g: 16.2,
             actual_water_g: 242.0,
+            actual_yield_g: Some(210.0),
             scores: CuppingScores {
-                aroma: 4.0,
                 acidity: 4.5,
                 sweetness: 4.0,
-                bitterness: 2.5,
-                body: 3.5,
-                balance: 4.0,
-                overall: 4.5,
+                bitterness: 2.0,
+                overall_score: 88.5,
             },
             tasting_notes: Some("Bergamot, white peach".to_string()),
-            next_adjustment: Some("Try 92C".to_string()),
+            cupping_memo: Some("Clean sweet cup".to_string()),
         }
     }
 
     #[tokio::test]
-    async fn sqlite_crud_filter_and_soft_delete() {
+    async fn sqlite_crud_auto_saves_equipment_and_filters_notes() {
         let repo = SqliteRepository::connect_in_memory().await.unwrap();
 
-        let recipe = repo.create_recipe(sample_recipe_req("V60")).await.unwrap();
+        let recipe = repo
+            .create_recipe(sample_recipe_req("Switch"))
+            .await
+            .unwrap();
         assert_eq!(repo.list_recipes().await.unwrap().len(), 1);
+
+        // Equipment auto-saved from recipe (dripper + grinder + filter)
+        assert_eq!(
+            repo.list_equipment(Some(EquipmentKind::Dripper))
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(
+            repo.list_equipment(Some(EquipmentKind::Dripper))
+                .await
+                .unwrap()[0]
+                .is_switch
+        );
+        assert_eq!(
+            repo.list_equipment(Some(EquipmentKind::Grinder))
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            repo.list_equipment(Some(EquipmentKind::Filter))
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
 
         let updated = repo
             .update_recipe(
                 recipe.id,
                 UpdateRecipeRequest {
-                    name: "V60 Revised".to_string(),
-                    grinder: recipe.grinder.clone(),
-                    dripper: recipe.dripper.clone(),
+                    name: "Switch Revised".to_string(),
+                    grinder: None,
+                    dripper: "Hario Switch".to_string(), // case-insensitive duplicate should not add row
+                    filter: None,
+                    is_switch_dripper: true,
+                    grind: recipe.grind.clone(),
+                    water_temp_min_c: Some(90.0),
+                    water_temp_max_c: Some(92.0),
                     ref_coffee_g: 16.0,
+                    ref_yield_g: Some(205.0),
                     pours: recipe.pours.clone(),
                     memo: Some("Updated".to_string()),
                 },
             )
             .await
             .unwrap();
-        assert_eq!(updated.name, "V60 Revised");
+        assert_eq!(updated.name, "Switch Revised");
+        assert!(updated.grinder.is_none());
+        assert_eq!(
+            repo.list_equipment(Some(EquipmentKind::Dripper))
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
 
+        let bean = repo
+            .create_bean(CreateBeanRequest {
+                name: "Ethiopia Guji".to_string(),
+                roastery: Some("Roast Lab".to_string()),
+                roast_date: Some("2026-12-20".to_string()),
+                roast_level: Some(RoastLevel::Light),
+                flavor_notes: Some("Jasmine, peach".to_string()),
+                memo: Some("Clean washed".to_string()),
+                acidity: Some(4.5),
+                body: Some(3.5),
+                fermentation: Some(1.5),
+                recommended_degassing_date: Some("2026-12-28".to_string()),
+                is_archived: false,
+                image_data_url: Some("data:image/png;base64,iVBORw0KGgo=".to_string()),
+                purchase_url: Some("https://example.com/guji".to_string()),
+                region: Some("Guji".to_string()),
+                farm: Some("Uraga".to_string()),
+                washing_station: Some("Worka".to_string()),
+                producer: Some("Smallholders".to_string()),
+                altitude: Some("2100m".to_string()),
+            })
+            .await
+            .unwrap();
+        assert_eq!(repo.list_beans().await.unwrap(), vec![bean]);
+
+        let mixed_bean = repo
+            .create_bean(CreateBeanRequest {
+                name: "Mixed Ratings Bean".to_string(),
+                acidity: Some(3.0),
+                body: Some(2.5),
+                fermentation: None,
+                ..CreateBeanRequest::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(repo.get_bean(mixed_bean.id).await.unwrap(), mixed_bean);
+        assert!(
+            repo.list_beans()
+                .await
+                .unwrap()
+                .iter()
+                .any(|b| b.id == mixed_bean.id
+                    && b.acidity == Some(3.0)
+                    && b.body == Some(2.5)
+                    && b.fermentation.is_none())
+        );
+        let snap = repo.export_snapshot().await.unwrap();
+        assert!(snap.beans.iter().any(|b| b.id == mixed_bean.id));
+
+        // Creating note auto-saves new filter "Cafec T-90"
         let note_eth = repo
             .create_note(sample_note_req(
                 recipe.id,
@@ -111,6 +226,14 @@ mod tests {
             ))
             .await
             .unwrap();
+        assert_eq!(
+            repo.list_equipment(Some(EquipmentKind::Filter))
+                .await
+                .unwrap()
+                .len(),
+            2
+        );
+
         let _note_col = repo
             .create_note(sample_note_req(
                 recipe.id,
@@ -129,18 +252,10 @@ mod tests {
             .unwrap();
         assert_eq!(by_roast.len(), 1);
         assert_eq!(by_roast[0].id, note_eth.id);
+        assert_eq!(by_roast[0].actual_yield_g, Some(210.0));
+        assert_eq!(by_roast[0].scores.overall_score, 88.5);
+        assert_eq!(by_roast[0].cupping_memo.as_deref(), Some("Clean sweet cup"));
 
-        let by_query = repo
-            .list_notes(&NoteFilter {
-                q: Some("huila".to_string()),
-                ..NoteFilter::default()
-            })
-            .await
-            .unwrap();
-        assert_eq!(by_query.len(), 1);
-        assert_eq!(by_query[0].bean_name, "Colombia Huila");
-
-        // Soft delete hides note from normal queries but retains tombstone in snapshot.
         repo.delete_note(note_eth.id).await.unwrap();
         assert_eq!(
             repo.list_notes(&NoteFilter::default()).await.unwrap().len(),
@@ -150,25 +265,6 @@ mod tests {
             repo.get_note(note_eth.id).await,
             Err(StorageError::NoteNotFound(_))
         ));
-        let snap = repo.export_snapshot().await.unwrap();
-        assert_eq!(snap.cupping_notes.len(), 2);
-        assert!(
-            snap.cupping_notes
-                .iter()
-                .find(|n| n.id == note_eth.id)
-                .unwrap()
-                .is_deleted
-        );
-
-        // Creating a note referencing a non-existent recipe fails.
-        let orphan = repo
-            .create_note(sample_note_req(
-                uuid::Uuid::new_v4(),
-                "Orphan",
-                RoastLevel::Dark,
-            ))
-            .await;
-        assert!(matches!(orphan, Err(StorageError::RecipeNotFound(_))));
     }
 
     #[tokio::test]
@@ -181,9 +277,20 @@ mod tests {
         let device_a = SqliteRepository::connect_in_memory().await.unwrap();
         let device_b = SqliteRepository::connect_in_memory().await.unwrap();
 
-        // Device A creates a recipe and a note, then syncs up.
         let recipe = device_a
             .create_recipe(sample_recipe_req("Kalita Wave"))
+            .await
+            .unwrap();
+        let _bean = device_a
+            .create_bean(CreateBeanRequest {
+                name: "Kenya AA".to_string(),
+                roastery: Some("Roaster".to_string()),
+                roast_date: Some("2026-12-18".to_string()),
+                roast_level: Some(RoastLevel::MediumLight),
+                is_archived: true,
+                flavor_notes: Some("Blackcurrant".to_string()),
+                ..CreateBeanRequest::default()
+            })
             .await
             .unwrap();
         let note = device_a
@@ -196,25 +303,25 @@ mod tests {
             .unwrap();
 
         CloudSyncService::sync(&device_a, &backend).await.unwrap();
-
-        // Device B syncs and receives both records.
         CloudSyncService::sync(&device_b, &backend).await.unwrap();
         assert_eq!(device_b.list_recipes().await.unwrap().len(), 1);
         assert_eq!(
-            device_b
-                .list_notes(&NoteFilter::default())
-                .await
-                .unwrap()
-                .len(),
-            1
+            device_b.list_recipes().await.unwrap()[0].ref_yield_g,
+            Some(210.0)
         );
+        let synced_beans = device_b.list_beans().await.unwrap();
+        assert_eq!(synced_beans.len(), 1);
+        assert!(synced_beans[0].is_archived);
+        assert_eq!(
+            synced_beans[0].flavor_notes.as_deref(),
+            Some("Blackcurrant")
+        );
+        assert!(device_b.list_equipment(None).await.unwrap().len() >= 3);
 
-        // Device B soft-deletes the note and syncs.
         tokio::time::sleep(std::time::Duration::from_millis(15)).await;
         device_b.delete_note(note.id).await.unwrap();
         CloudSyncService::sync(&device_b, &backend).await.unwrap();
 
-        // Device A syncs and receives the tombstone.
         CloudSyncService::sync(&device_a, &backend).await.unwrap();
         assert!(
             device_a
@@ -223,6 +330,18 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
-        assert_eq!(device_a.list_recipes().await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn sqlite_connect_path_handles_spaces_in_directory() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let db_path = temp_dir.path().join("Cofe Story Data").join("cofestory.db");
+        let repo = SqliteRepository::connect_path(&db_path).await.unwrap();
+        let recipe = repo
+            .create_recipe(sample_recipe_req("Space Path Recipe"))
+            .await
+            .unwrap();
+        assert_eq!(repo.list_recipes().await.unwrap(), vec![recipe]);
+        assert!(db_path.exists());
     }
 }

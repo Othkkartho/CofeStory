@@ -4,21 +4,26 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::bean::Bean;
 use crate::cupping_note::CuppingNote;
+use crate::equipment::EquipmentItem;
 use crate::recipe::Recipe;
 
-/// Serializable full snapshot of recipes and cupping notes (including tombstones)
-/// exchanged during cloud synchronization.
+/// Serializable full snapshot of all synced entities (including tombstones).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SyncSnapshot {
     pub schema_version: u32,
     pub exported_at: DateTime<Utc>,
     pub recipes: Vec<Recipe>,
     pub cupping_notes: Vec<CuppingNote>,
+    #[serde(default)]
+    pub equipment: Vec<EquipmentItem>,
+    #[serde(default)]
+    pub beans: Vec<Bean>,
 }
 
 impl SyncSnapshot {
-    pub const CURRENT_SCHEMA_VERSION: u32 = 1;
+    pub const CURRENT_SCHEMA_VERSION: u32 = 2;
 
     /// Creates an empty snapshot stamped at `now`.
     pub fn empty(now: DateTime<Utc>) -> Self {
@@ -27,6 +32,8 @@ impl SyncSnapshot {
             exported_at: now,
             recipes: Vec::new(),
             cupping_notes: Vec::new(),
+            equipment: Vec::new(),
+            beans: Vec::new(),
         }
     }
 }
@@ -40,6 +47,18 @@ pub struct SyncMergeReport {
     pub notes_total: usize,
     pub notes_updated_from_remote: usize,
     pub notes_updated_from_local: usize,
+    #[serde(default)]
+    pub equipment_total: usize,
+    #[serde(default)]
+    pub equipment_updated_from_remote: usize,
+    #[serde(default)]
+    pub equipment_updated_from_local: usize,
+    #[serde(default)]
+    pub beans_total: usize,
+    #[serde(default)]
+    pub beans_updated_from_remote: usize,
+    #[serde(default)]
+    pub beans_updated_from_local: usize,
 }
 
 /// Supported cloud/remote synchronization backends backed by Apache OpenDAL.
@@ -115,12 +134,36 @@ pub fn merge_lww(local: &SyncSnapshot, remote: &SyncSnapshot) -> (SyncSnapshot, 
     report.notes_updated_from_remote = n_remote;
     report.notes_updated_from_local = n_local;
 
+    let (equipment, e_remote, e_local) = merge_records(
+        &local.equipment,
+        &remote.equipment,
+        |e| e.id,
+        |e| e.updated_at,
+        |e| e.is_deleted,
+    );
+    report.equipment_total = equipment.len();
+    report.equipment_updated_from_remote = e_remote;
+    report.equipment_updated_from_local = e_local;
+
+    let (beans, b_remote, b_local) = merge_records(
+        &local.beans,
+        &remote.beans,
+        |b| b.id,
+        |b| b.updated_at,
+        |b| b.is_deleted,
+    );
+    report.beans_total = beans.len();
+    report.beans_updated_from_remote = b_remote;
+    report.beans_updated_from_local = b_local;
+
     let exported_at = local.exported_at.max(remote.exported_at);
     let merged = SyncSnapshot {
         schema_version: SyncSnapshot::CURRENT_SCHEMA_VERSION,
         exported_at,
         recipes,
         cupping_notes,
+        equipment,
+        beans,
     };
 
     (merged, report)
@@ -168,7 +211,6 @@ fn merge_records<T: Clone>(
         }
     }
 
-    // Also count records present only locally that will be pushed to remote.
     let remote_ids: std::collections::BTreeSet<Uuid> = remote.iter().map(&id_fn).collect();
     for item in local {
         if !remote_ids.contains(&id_fn(item)) {
