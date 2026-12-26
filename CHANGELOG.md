@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.2.4] - 2026-12-26
 
 ### Added
+- **Sync trigger modes, 403/429 daily quota guard & secure Google Drive (`drive.appdata`) loopback OAuth**:
+  - Choose between `Manual`, `OnSave`, and `OnExit` cloud sync modes (`0009_v0_2_4_sync_settings.sql`).
+  - Automatic same-day pause on HTTP `403` quota / `429` rate-limit errors with an explicit cost-warning consent dialog (`QuotaOverrideRequest`) to re-enable sync for the day.
+  - Personal Google OAuth Desktop credentials (`drive.appdata` scope only) with ephemeral `127.0.0.1:0` loopback callback + PKCE (`S256`), silent background `refresh_token` renewal, and OS secret storage (`Windows Credential Manager` / `macOS Keychain` / `AES-256-GCM` local vault, never stored in SQLite or leaked in API responses).
 - **Hot / Iced recipe style (`BrewStyle`) & ice weight (`ice_g`)**: added `brew_style` (`hot` / `iced`, default `hot`) and optional `ice_g` (`> 0` when iced, cleared for hot) to `Recipe` (`0008_v0_2_4_recipe_brew_style.sql`). Iced recipes include ice weight in `ref_total_liquid_g()` and `ref_ratio()`, add a `준비 · 서버에 얼음 준비` step to the chronological `PourTimeline`, display `핫` / `아이스` filter & badges in Recipes and Detail modal, and surface an ice prep chip in Brew Timer.
 
 ### Changed

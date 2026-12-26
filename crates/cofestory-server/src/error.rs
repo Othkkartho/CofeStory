@@ -35,6 +35,13 @@ impl From<StorageError> for ApiError {
             | StorageError::BeanNotFound(_)
             | StorageError::RoasteryNotFound(_) => StatusCode::NOT_FOUND,
             StorageError::DuplicateRoastery(_) => StatusCode::CONFLICT,
+            StorageError::QuotaExceeded { .. } | StorageError::QuotaPausedForToday { .. } => {
+                StatusCode::TOO_MANY_REQUESTS
+            }
+            StorageError::QuotaOverrideNotAcknowledged
+            | StorageError::OAuthNotConfigured
+            | StorageError::OAuthNotConnected
+            | StorageError::OAuthFailed(_) => StatusCode::BAD_REQUEST,
             _ => StatusCode::INTERNAL_SERVER_ERROR,
         };
         Self {

@@ -24,7 +24,9 @@ pub use recipe::{
 };
 pub use roastery::{CreateRoasteryRequest, Roastery, UpdateRoasteryRequest};
 pub use sync::{
-    CloudBackendConfig, HealthStatus, SyncMergeReport, SyncResultDto, SyncSnapshot, merge_lww,
+    CloudBackendConfig, GoogleDriveAuthStatus, HealthStatus, QuotaOverrideRequest,
+    SaveGoogleCredentialsRequest, SyncMergeReport, SyncOverviewDto, SyncQuotaState, SyncResultDto,
+    SyncSettings, SyncSnapshot, SyncTriggerMode, UpdateSyncSettingsRequest, merge_lww,
 };
 
 #[cfg(test)]
@@ -947,5 +949,38 @@ mod tests {
             neg_ice,
             Err(CoreError::NonPositiveValue { field: "ice_g", .. })
         ));
+    }
+
+    #[test]
+    fn sync_trigger_mode_and_quota_guard_lifecycle() {
+        for mode in SyncTriggerMode::all() {
+            assert_eq!(mode.as_str().parse::<SyncTriggerMode>().unwrap(), mode);
+        }
+        assert!(matches!(
+            "invalid".parse::<SyncTriggerMode>(),
+            Err(CoreError::InvalidSyncTriggerMode { .. })
+        ));
+
+        let mut quota = SyncQuotaState::default();
+        assert!(!quota.is_blocked_for_date("2026-12-26"));
+
+        quota.record_quota_exceeded("2026-12-26", 429, "Too Many Requests");
+        assert!(quota.is_blocked_for_date("2026-12-26"));
+        assert!(!quota.is_blocked_for_date("2026-12-27"));
+
+        quota.approve_override_for_date("2026-12-26");
+        assert!(!quota.is_blocked_for_date("2026-12-26"));
+        assert!(quota.is_override_active_for_date("2026-12-26"));
+
+        // Recording another same-day 403 preserves explicit override for that day.
+        quota.record_quota_exceeded("2026-12-26", 403, "Quota exceeded");
+        assert_eq!(quota.last_error_status, Some(403));
+        assert!(!quota.is_blocked_for_date("2026-12-26"));
+
+        // Moving to the next calendar day clears stale pause & override flags.
+        quota.clear_stale_dates("2026-12-27");
+        assert!(quota.paused_date.is_none());
+        assert!(quota.override_approved_date.is_none());
+        assert!(quota.last_error_status.is_none());
     }
 }

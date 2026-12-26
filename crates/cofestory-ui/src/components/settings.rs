@@ -1,4 +1,7 @@
-use cofestory_core::{CloudBackendConfig, HealthStatus, SyncResultDto};
+use cofestory_core::{
+    CloudBackendConfig, HealthStatus, QuotaOverrideRequest, SaveGoogleCredentialsRequest,
+    SyncOverviewDto, SyncResultDto, SyncTriggerMode, UpdateSyncSettingsRequest,
+};
 use leptos::prelude::*;
 
 use crate::api::{
@@ -15,6 +18,17 @@ pub fn SettingsView(
     let theme = RwSignal::new(read_theme_preference());
     let remote_url = RwSignal::new(read_remote_url().unwrap_or_default());
 
+    let sync_overview = RwSignal::new(Option::<SyncOverviewDto>::None);
+    let trigger_mode = RwSignal::new(SyncTriggerMode::Manual);
+    let g_client_id = RwSignal::new(String::new());
+    let g_client_secret = RwSignal::new(String::new());
+    let g_busy = RwSignal::new(false);
+    let g_connecting = RwSignal::new(false);
+
+    let override_dialog_ref = NodeRef::<leptos::html::Dialog>::new();
+    let override_ack = RwSignal::new(false);
+    let override_busy = RwSignal::new(false);
+
     let provider = RwSignal::new("local_fs".to_string());
     let root = RwSignal::new("/".to_string());
     let endpoint = RwSignal::new(String::new());
@@ -23,6 +37,58 @@ pub fn SettingsView(
     let access_token = RwSignal::new(String::new());
     let syncing = RwSignal::new(false);
     let last_sync = RwSignal::new(Option::<SyncResultDto>::None);
+
+    let load_overview = move || {
+        let client = api.get_untracked();
+        leptos::task::spawn_local(async move {
+            match client.get_sync_overview().await {
+                Ok(ov) => {
+                    let _ = trigger_mode.try_set(ov.settings.trigger_mode);
+                    let _ = sync_overview.try_set(Some(ov));
+                }
+                Err(err) => on_notify.run((err, true)),
+            }
+        });
+    };
+
+    Effect::new(move |_| {
+        let _ = api.get();
+        load_overview();
+    });
+
+    let open_override_dialog = move |_| {
+        override_ack.set(false);
+        if let Some(el) = override_dialog_ref.get() {
+            #[cfg(target_arch = "wasm32")]
+            {
+                let dlg: &web_sys::HtmlDialogElement = &el;
+                if !dlg.open() {
+                    let _ = dlg.show_modal();
+                }
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let _ = el;
+            }
+        }
+    };
+
+    let close_override_dialog = move || {
+        if let Some(el) = override_dialog_ref.get() {
+            #[cfg(target_arch = "wasm32")]
+            {
+                let dlg: &web_sys::HtmlDialogElement = &el;
+                if dlg.open() {
+                    dlg.close();
+                }
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let _ = el;
+            }
+        }
+        override_ack.set(false);
+    };
 
     let set_theme = move |pref: &'static str| {
         theme.set(pref.to_string());
@@ -37,6 +103,199 @@ pub fn SettingsView(
         on_mode_changed.run(());
     };
 
+    let on_change_trigger_mode = move |next_mode: SyncTriggerMode| {
+        trigger_mode.set(next_mode);
+        let client = api.get_untracked();
+        leptos::task::spawn_local(async move {
+            let req = UpdateSyncSettingsRequest {
+                trigger_mode: Some(next_mode),
+                active_provider: None,
+                backend_config: None,
+            };
+            match client.update_sync_settings(&req).await {
+                Ok(ov) => {
+                    let _ = sync_overview.try_set(Some(ov));
+                    on_notify.run((
+                        format!("동기화 시점을 '{}'으로 설정했습니다.", next_mode.label_ko()),
+                        false,
+                    ));
+                }
+                Err(err) => on_notify.run((err, true)),
+            }
+        });
+    };
+
+    let on_save_google_creds = move |ev: leptos::ev::SubmitEvent| {
+        ev.prevent_default();
+        if g_busy.get_untracked() {
+            return;
+        }
+        let cid = g_client_id.get_untracked();
+        let csec = g_client_secret.get_untracked();
+        if cid.trim().is_empty() || csec.trim().is_empty() {
+            on_notify.run((
+                "Client ID와 Client Secret을 모두 입력해 주세요.".to_string(),
+                true,
+            ));
+            return;
+        }
+        let client = api.get_untracked();
+        g_busy.set(true);
+        leptos::task::spawn_local(async move {
+            let res = client
+                .save_google_credentials(&SaveGoogleCredentialsRequest {
+                    client_id: cid,
+                    client_secret: csec,
+                })
+                .await;
+            let _ = g_busy.try_set(false);
+            match res {
+                Ok(_) => {
+                    // Scrub write-only secret input immediately after storing in OS vault.
+                    let _ = g_client_secret.try_set(String::new());
+                    let _ = g_client_id.try_set(String::new());
+                    load_overview();
+                    on_notify.run((
+                        "Google OAuth 자격 증명을 보안 저장소에 저장했습니다.".to_string(),
+                        false,
+                    ));
+                }
+                Err(err) => on_notify.run((err, true)),
+            }
+        });
+    };
+
+    let on_delete_google_creds = move |_| {
+        if g_busy.get_untracked() {
+            return;
+        }
+        let client = api.get_untracked();
+        g_busy.set(true);
+        leptos::task::spawn_local(async move {
+            let res = client.delete_google_credentials().await;
+            let _ = g_busy.try_set(false);
+            match res {
+                Ok(_) => {
+                    load_overview();
+                    on_notify.run((
+                        "저장된 Google OAuth 자격 증명을 삭제했습니다.".to_string(),
+                        false,
+                    ));
+                }
+                Err(err) => on_notify.run((err, true)),
+            }
+        });
+    };
+
+    let on_connect_google = move |_| {
+        if g_connecting.get_untracked() {
+            return;
+        }
+        let client = api.get_untracked();
+        g_connecting.set(true);
+        on_notify.run((
+            "기본 웹 브라우저에서 Google 로그인 및 drive.appdata 권한 동의를 완료해 주세요."
+                .to_string(),
+            false,
+        ));
+        leptos::task::spawn_local(async move {
+            let res = client.connect_google_drive().await;
+            let _ = g_connecting.try_set(false);
+            match res {
+                Ok(ov) => {
+                    let _ = sync_overview.try_set(Some(ov));
+                    on_notify.run((
+                        "Google Drive(drive.appdata) 연결이 완료되었습니다.".to_string(),
+                        false,
+                    ));
+                }
+                Err(err) => {
+                    load_overview();
+                    on_notify.run((err, true));
+                }
+            }
+        });
+    };
+
+    let on_disconnect_google = move |_| {
+        if g_busy.get_untracked() {
+            return;
+        }
+        let client = api.get_untracked();
+        g_busy.set(true);
+        leptos::task::spawn_local(async move {
+            let res = client.disconnect_google_drive().await;
+            let _ = g_busy.try_set(false);
+            match res {
+                Ok(ov) => {
+                    let _ = sync_overview.try_set(Some(ov));
+                    on_notify.run(("Google Drive 연결을 해제했습니다.".to_string(), false));
+                }
+                Err(err) => on_notify.run((err, true)),
+            }
+        });
+    };
+
+    let on_sync_google_now = move |_| {
+        if syncing.get_untracked() {
+            return;
+        }
+        let client = api.get_untracked();
+        syncing.set(true);
+        leptos::task::spawn_local(async move {
+            let res = client.run_configured_sync().await;
+            let _ = syncing.try_set(false);
+            match res {
+                Ok(dto) => {
+                    let msg = format!(
+                        "동기화 완료: 레시피 {}건 (원격 {}, 로컬 {}), 노트 {}건 (원격 {}, 로컬 {})",
+                        dto.report.recipes_total,
+                        dto.report.recipes_updated_from_remote,
+                        dto.report.recipes_updated_from_local,
+                        dto.report.notes_total,
+                        dto.report.notes_updated_from_remote,
+                        dto.report.notes_updated_from_local
+                    );
+                    let _ = last_sync.try_set(Some(dto));
+                    load_overview();
+                    on_notify.run((msg, false));
+                    on_mode_changed.run(());
+                }
+                Err(err) => {
+                    load_overview();
+                    on_notify.run((err, true));
+                }
+            }
+        });
+    };
+
+    let on_confirm_quota_override = move |_| {
+        if override_busy.get_untracked() || !override_ack.get_untracked() {
+            return;
+        }
+        let client = api.get_untracked();
+        override_busy.set(true);
+        leptos::task::spawn_local(async move {
+            let res = client
+                .approve_quota_override(&QuotaOverrideRequest {
+                    acknowledged_cost_warning: true,
+                })
+                .await;
+            let _ = override_busy.try_set(false);
+            match res {
+                Ok(ov) => {
+                    let _ = sync_overview.try_set(Some(ov));
+                    close_override_dialog();
+                    on_notify.run((
+                        "경고 확인이 완료되어 오늘 동기화를 다시 활성화했습니다.".to_string(),
+                        false,
+                    ));
+                }
+                Err(err) => on_notify.run((err, true)),
+            }
+        });
+    };
+
     let run_sync = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
         if syncing.get_untracked() {
@@ -49,10 +308,6 @@ pub fn SettingsView(
                 root: root_val,
                 username: non_empty(username.get_untracked()),
                 password: non_empty(password.get_untracked()),
-            },
-            "google_drive" => CloudBackendConfig::GoogleDrive {
-                root: root_val,
-                access_token: access_token.get_untracked(),
             },
             "one_drive" => CloudBackendConfig::OneDrive {
                 root: root_val,
@@ -69,7 +324,7 @@ pub fn SettingsView(
         syncing.set(true);
         leptos::task::spawn_local(async move {
             let res = client.run_sync(&config).await;
-            syncing.set(false);
+            let _ = syncing.try_set(false);
             match res {
                 Ok(dto) => {
                     let msg = format!(
@@ -81,11 +336,15 @@ pub fn SettingsView(
                         dto.report.notes_updated_from_remote,
                         dto.report.notes_updated_from_local
                     );
-                    last_sync.set(Some(dto));
+                    let _ = last_sync.try_set(Some(dto));
+                    load_overview();
                     on_notify.run((msg, false));
                     on_mode_changed.run(());
                 }
-                Err(err) => on_notify.run((err, true)),
+                Err(err) => {
+                    load_overview();
+                    on_notify.run((err, true));
+                }
             }
         });
     };
@@ -95,7 +354,7 @@ pub fn SettingsView(
             <div class="page-header">
                 <div>
                     <h1>"설정 및 클라우드 동기화"</h1>
-                    <p>"테마, 실행 모드(로컬 / 원격 NAS), OpenDAL 양방향 동기화를 설정합니다."</p>
+                    <p>"테마, 실행 모드(로컬 / 원격 NAS), 동기화 시점, 할당량 보호, Google Drive(drive.appdata) 연동을 관리합니다."</p>
                 </div>
             </div>
 
@@ -167,108 +426,387 @@ pub fn SettingsView(
                 </div>
             </form>
 
-            <form class="card stack" autocomplete="off" on:submit=run_sync>
-                <h2 class="card-title">"클라우드 동기화 (Apache OpenDAL LWW)"</h2>
+            // Sync Trigger Mode & Quota Guard
+            <div class="card stack">
+                <div class="row-between" style="flex-wrap: wrap; gap: 0.5rem;">
+                    <h2 class="card-title">"동기화 시점 및 할당량 보호"</h2>
+                    {move || sync_overview.get().and_then(|ov| ov.settings.last_synced_at).map(|dt| view! {
+                        <span class="metric-chip positive">
+                            {format!("최근 동기화 {}", dt.format("%Y-%m-%d %H:%M UTC"))}
+                        </span>
+                    })}
+                </div>
+
+                <fieldset class="roast-fieldset">
+                    <legend>"클라우드 동기화 시점"</legend>
+                    <div class="radio-group">
+                        {SyncTriggerMode::all()
+                            .into_iter()
+                            .map(|mode| {
+                                let id = format!("sync-mode-{}", mode.as_str());
+                                view! {
+                                    <label class="radio-option" for=id.clone()>
+                                        <input
+                                            id=id.clone()
+                                            type="radio"
+                                            name="sync_trigger_mode"
+                                            value=mode.as_str()
+                                            prop:checked=move || trigger_mode.get() == mode
+                                            on:change=move |_| on_change_trigger_mode(mode)
+                                        />
+                                        <span>{mode.label_ko()}</span>
+                                    </label>
+                                }
+                            })
+                            .collect_view()}
+                    </div>
+                </fieldset>
+
+                {move || sync_overview.get().map(|ov| {
+                    if ov.quota_blocked_today {
+                        let status_code = ov.settings.quota.last_error_status.unwrap_or(429);
+                        let err_msg = ov
+                            .settings
+                            .quota
+                            .last_error_message
+                            .unwrap_or_else(|| "API 호출 할당량 또는 요청 한도 초과".to_string());
+                        view! {
+                            <div class="quota-warning-banner stack" role="alert">
+                                <div class="row-between" style="flex-wrap: wrap; gap: 0.5rem;">
+                                    <strong>{format!("오늘({}) 동기화가 일시 중지되었습니다 (HTTP {status_code})", ov.today_date)}</strong>
+                                    <span class="metric-chip warn">"할당량 보호 중"</span>
+                                </div>
+                                <p style="margin: 0; font-size: 0.9rem;">
+                                    {format!("사유: {err_msg}. 과금 및 반복 오류 방지를 위해 내일까지 자동·수동 동기화가 중단됩니다.")}
+                                </p>
+                                <div>
+                                    <button
+                                        id="btn-open-quota-override"
+                                        type="button"
+                                        class="btn btn-danger btn-sm"
+                                        on:click=open_override_dialog
+                                    >
+                                        "경고 확인 후 오늘 동기화 다시 켜기"
+                                    </button>
+                                </div>
+                            </div>
+                        }.into_any()
+                    } else if ov.quota_override_active_today {
+                        view! {
+                            <div class="status-banner success" role="status">
+                                <span>
+                                    {format!(
+                                        "오늘({}) 할당량 초과 경고를 확인하여 동기화가 강제로 재활성화되어 있습니다. (자정 이후 자동 초기화)",
+                                        ov.today_date
+                                    )}
+                                </span>
+                            </div>
+                        }.into_any()
+                    } else {
+                        view! { <span style="display: none;"></span> }.into_any()
+                    }
+                })}
+            </div>
+
+            // Google Drive (drive.appdata) Secure OAuth Loopback Card
+            <div class="card stack sync-status-card">
+                <div class="row-between" style="flex-wrap: wrap; gap: 0.5rem;">
+                    <h2 class="card-title">"Google Drive 동기화 (drive.appdata 전용)"</h2>
+                    {move || match sync_overview.get().map(|ov| ov.google_drive) {
+                        Some(gd) if gd.connected => view! {
+                            <span class="metric-chip positive">"연결됨"</span>
+                        }.into_any(),
+                        Some(gd) if gd.configured => view! {
+                            <span class="metric-chip warn">"자격 증명 저장됨 · 로그인 필요"</span>
+                        }.into_any(),
+                        _ => view! {
+                            <span class="metric-chip">"미연결"</span>
+                        }.into_any(),
+                    }}
+                </div>
+
+                <div class="security-badge-strip">
+                    <span class="metric-chip positive">"최소 권한: drive.appdata 전용"</span>
+                    {move || sync_overview.get().map(|ov| view! {
+                        <span class="metric-chip">
+                            {format!("보안 저장소: {}", ov.google_drive.secret_storage_backend)}
+                        </span>
+                    })}
+                    {move || sync_overview.get().and_then(|ov| ov.google_drive.client_id_masked).map(|masked| view! {
+                        <span class="metric-chip">{format!("Client ID: {masked}")}</span>
+                    })}
+                    {move || sync_overview.get().filter(|ov| ov.google_drive.from_env).map(|_| view! {
+                        <span class="metric-chip">"환경변수 자격 증명 사용 중"</span>
+                    })}
+                </div>
+
                 <p class="card-meta" style="margin: 0;">
-                    "지정한 저장소의 /CofeStoryData/snapshot.json과 로컬 SQLite를 양방향 LWW(Last-Write-Wins) 방식으로 병합합니다."
+                    "개인 Google Cloud OAuth Client ID/Secret으로 본인 드라이브의 앱 전용 숨김 폴더(appDataFolder)에만 저장하며, client_secret과 토큰은 SQLite에 평문 저장하지 않고 OS 보안 저장소(또는 AES-256-GCM 암호화 볼트)에 보관합니다."
                 </p>
 
-                <div class="form-grid">
-                    <div class="field">
-                        <label for="sync-provider">"저장소 백엔드"</label>
-                        <select
-                            id="sync-provider"
-                            on:change=move |ev| provider.set(event_target_value(&ev))
+                <div class="row" style="flex-wrap: wrap;">
+                    <button
+                        id="btn-google-connect"
+                        type="button"
+                        class="btn btn-primary"
+                        disabled=move || {
+                            g_connecting.get()
+                                || !sync_overview.get().is_some_and(|ov| ov.google_drive.configured)
+                        }
+                        on:click=on_connect_google
+                    >
+                        {move || if g_connecting.get() { "브라우저 인증 대기 중..." } else { "Google Drive 동기화 연결" }}
+                    </button>
+                    <button
+                        id="btn-google-sync-now"
+                        type="button"
+                        class="btn"
+                        disabled=move || {
+                            syncing.get()
+                                || !sync_overview.get().is_some_and(|ov| ov.google_drive.connected)
+                        }
+                        on:click=on_sync_google_now
+                    >
+                        {move || if syncing.get() { "동기화 중..." } else { "지금 Google Drive 동기화" }}
+                    </button>
+                    <Show when=move || sync_overview.get().is_some_and(|ov| ov.google_drive.connected)>
+                        <button
+                            type="button"
+                            class="btn btn-danger"
+                            disabled=move || g_busy.get()
+                            on:click=on_disconnect_google
                         >
-                            <option value="local_fs" selected=move || provider.get() == "local_fs">"Local FS (로컬/마운트 경로)"</option>
-                            <option value="webdav" selected=move || provider.get() == "webdav">"WebDAV (NAS 연동)"</option>
-                            <option value="google_drive" selected=move || provider.get() == "google_drive">"Google Drive"</option>
-                            <option value="one_drive" selected=move || provider.get() == "one_drive">"OneDrive"</option>
-                            <option value="dropbox" selected=move || provider.get() == "dropbox">"Dropbox"</option>
-                        </select>
-                    </div>
-                    <div class="field">
-                        <label for="sync-root">"루트 경로 *"</label>
-                        <input
-                            id="sync-root"
-                            type="text"
-                            autocomplete="off"
-                            required
-                            placeholder="예: /data/sync 또는 /"
-                            prop:value=move || root.get()
-                            on:input=move |ev| root.set(event_target_value(&ev))
-                        />
-                    </div>
+                            "연결 해제"
+                        </button>
+                    </Show>
                 </div>
 
-                <Show when=move || provider.get() == "webdav">
-                    <div class="form-grid">
+                <form class="sub-panel stack" autocomplete="off" on:submit=on_save_google_creds>
+                    <strong>"개인 Google OAuth 자격 증명 (쓰기 전용)"</strong>
+                    <span class="hint">"입력한 Client Secret은 저장 즉시 화면에서 비워지며 다시 조회·전송되지 않습니다."</span>
+                    <div class="form-grid-2">
                         <div class="field">
-                            <label for="sync-endpoint">"WebDAV 엔드포인트 URL *"</label>
+                            <label for="google-client-id">"Client ID"</label>
                             <input
-                                id="sync-endpoint"
-                                type="url"
-                                autocomplete="off"
-                                placeholder="https://dav.example.com/"
-                                prop:value=move || endpoint.get()
-                                on:input=move |ev| endpoint.set(event_target_value(&ev))
-                            />
-                        </div>
-                        <div class="field">
-                            <label for="sync-user">"사용자 이름"</label>
-                            <input
-                                id="sync-user"
+                                id="google-client-id"
                                 type="text"
                                 autocomplete="off"
-                                prop:value=move || username.get()
-                                on:input=move |ev| username.set(event_target_value(&ev))
+                                autocapitalize="none"
+                                spellcheck="false"
+                                placeholder="xxxx.apps.googleusercontent.com"
+                                prop:value=move || g_client_id.get()
+                                on:input=move |ev| g_client_id.set(event_target_value(&ev))
                             />
                         </div>
                         <div class="field">
-                            <label for="sync-pass">"비밀번호"</label>
+                            <label for="google-client-secret">"Client Secret"</label>
                             <input
-                                id="sync-pass"
+                                id="google-client-secret"
                                 type="password"
-                                prop:value=move || password.get()
-                                on:input=move |ev| password.set(event_target_value(&ev))
+                                autocomplete="new-password"
+                                placeholder="보안 저장소에 암호화 저장됨"
+                                prop:value=move || g_client_secret.get()
+                                on:input=move |ev| g_client_secret.set(event_target_value(&ev))
                             />
                         </div>
                     </div>
-                </Show>
-
-                <Show when=move || matches!(provider.get().as_str(), "google_drive" | "one_drive" | "dropbox")>
-                    <div class="field">
-                        <label for="sync-token">"OAuth2 Access Token *"</label>
-                        <span class="hint">"MVP 버전에서는 발급받은 액세스 토큰을 직접 입력하여 동기화합니다."</span>
-                        <input
-                            id="sync-token"
-                            type="password"
-                            autocomplete="off"
-                            prop:value=move || access_token.get()
-                            on:input=move |ev| access_token.set(event_target_value(&ev))
-                        />
+                    <div class="row" style="flex-wrap: wrap;">
+                        <button type="submit" class="btn btn-sm" disabled=move || g_busy.get()>
+                            "자격 증명 저장"
+                        </button>
+                        <Show when=move || sync_overview.get().is_some_and(|ov| ov.google_drive.has_client_secret && !ov.google_drive.from_env)>
+                            <button
+                                type="button"
+                                class="btn btn-sm btn-danger"
+                                disabled=move || g_busy.get()
+                                on:click=on_delete_google_creds
+                            >
+                                "자격 증명 삭제"
+                            </button>
+                        </Show>
                     </div>
-                </Show>
+                </form>
 
-                <div class="row">
-                    <button type="submit" class="btn btn-primary" disabled=move || syncing.get()>
-                        {move || if syncing.get() { "동기화 중..." } else { "지금 동기화" }}
+                <details class="detail-disclosure">
+                    <summary>"Google Cloud Console 설정 및 배포 전 필독 안내 (7일 만료 방지)"</summary>
+                    <div class="detail-disclosure-body stack" style="gap: 0.5rem; font-size: 0.9rem;">
+                        <ol style="margin: 0; padding-inline-start: 1.25rem; display: flex; flex-direction: column; gap: 0.35rem;">
+                            <li>"Google Cloud Console에서 Google Drive API를 사용 설정합니다."</li>
+                            <li>"OAuth 동의 화면에서 범위로 오직 .../auth/drive.appdata 만 추가합니다."</li>
+                            <li>"사용자 인증 정보 → OAuth 클라이언트 ID 만들기 → 애플리케이션 유형을 '데스크톱 앱(Desktop app)'으로 선택해 Client ID / Client Secret을 발급받습니다."</li>
+                            <li>
+                                <strong>"배포 시 필수 확인 (7일 만료 방지): "</strong>
+                                "OAuth 동의 화면의 게시 상태를 '테스트(Testing)'로 두면 발급된 Refresh Token이 7일마다 만료됩니다. 실제 사용 전 반드시 '프로덕션(In production)'으로 전환하세요."
+                            </li>
+                            <li>"루프백 인증은 임시 로컬 포트(http://127.0.0.1:자동포트/oauth2/callback)를 자동 할당해 코드를 수신한 뒤 즉시 종료하며, 다음 실행부터는 refresh_token으로 백그라운드에서 조용히 갱신합니다."</li>
+                        </ol>
+                    </div>
+                </details>
+            </div>
+
+            // Other OpenDAL Backends (Local FS / WebDAV / OneDrive / Dropbox)
+            <details class="detail-disclosure">
+                <summary>"기타 클라우드 / 로컬 경로 동기화 (Apache OpenDAL: Local FS / WebDAV / OneDrive / Dropbox)"</summary>
+                <div class="detail-disclosure-body">
+                    <form class="stack" autocomplete="off" on:submit=run_sync>
+                        <p class="card-meta" style="margin: 0;">
+                            "지정한 저장소의 /CofeStoryData/snapshot.json과 로컬 SQLite를 양방향 LWW(Last-Write-Wins) 방식으로 병합합니다."
+                        </p>
+
+                        <div class="form-grid">
+                            <div class="field">
+                                <label for="sync-provider">"저장소 백엔드"</label>
+                                <select
+                                    id="sync-provider"
+                                    prop:value=move || provider.get()
+                                    on:change=move |ev| provider.set(event_target_value(&ev))
+                                >
+                                    <option value="local_fs" prop:selected=move || provider.get() == "local_fs">"Local FS (로컬/마운트 경로)"</option>
+                                    <option value="webdav" prop:selected=move || provider.get() == "webdav">"WebDAV (NAS 연동)"</option>
+                                    <option value="one_drive" prop:selected=move || provider.get() == "one_drive">"OneDrive"</option>
+                                    <option value="dropbox" prop:selected=move || provider.get() == "dropbox">"Dropbox"</option>
+                                </select>
+                            </div>
+                            <div class="field">
+                                <label for="sync-root">"루트 경로 *"</label>
+                                <input
+                                    id="sync-root"
+                                    type="text"
+                                    autocomplete="off"
+                                    required
+                                    placeholder="예: /data/sync 또는 /"
+                                    prop:value=move || root.get()
+                                    on:input=move |ev| root.set(event_target_value(&ev))
+                                />
+                            </div>
+                        </div>
+
+                        <Show when=move || provider.get() == "webdav">
+                            <div class="form-grid">
+                                <div class="field">
+                                    <label for="sync-endpoint">"WebDAV 엔드포인트 URL *"</label>
+                                    <input
+                                        id="sync-endpoint"
+                                        type="url"
+                                        autocomplete="off"
+                                        placeholder="https://dav.example.com/"
+                                        prop:value=move || endpoint.get()
+                                        on:input=move |ev| endpoint.set(event_target_value(&ev))
+                                    />
+                                </div>
+                                <div class="field">
+                                    <label for="sync-user">"사용자 이름"</label>
+                                    <input
+                                        id="sync-user"
+                                        type="text"
+                                        autocomplete="off"
+                                        prop:value=move || username.get()
+                                        on:input=move |ev| username.set(event_target_value(&ev))
+                                    />
+                                </div>
+                                <div class="field">
+                                    <label for="sync-pass">"비밀번호"</label>
+                                    <input
+                                        id="sync-pass"
+                                        type="password"
+                                        autocomplete="new-password"
+                                        prop:value=move || password.get()
+                                        on:input=move |ev| password.set(event_target_value(&ev))
+                                    />
+                                </div>
+                            </div>
+                        </Show>
+
+                        <Show when=move || matches!(provider.get().as_str(), "one_drive" | "dropbox")>
+                            <div class="field">
+                                <label for="sync-token">"OAuth2 Access Token *"</label>
+                                <span class="hint">"입력한 토큰은 보안 저장소에 보관되며 SQLite에 저장되지 않습니다."</span>
+                                <input
+                                    id="sync-token"
+                                    type="password"
+                                    autocomplete="new-password"
+                                    prop:value=move || access_token.get()
+                                    on:input=move |ev| access_token.set(event_target_value(&ev))
+                                />
+                            </div>
+                        </Show>
+
+                        <div class="row">
+                            <button type="submit" class="btn btn-primary" disabled=move || syncing.get()>
+                                {move || if syncing.get() { "동기화 중..." } else { "지금 동기화" }}
+                            </button>
+                        </div>
+
+                        {move || last_sync.get().map(|dto| view! {
+                            <div role="status" class="status-banner success">
+                                <span>
+                                    {format!(
+                                        "최근 동기화 ({}) · 레시피 {}건 / 노트 {}건 병합됨",
+                                        dto.synced_at.format("%Y-%m-%d %H:%M:%S UTC"),
+                                        dto.report.recipes_total,
+                                        dto.report.notes_total
+                                    )}
+                                </span>
+                            </div>
+                        })}
+                    </form>
+                </div>
+            </details>
+
+            // Quota Override Warning Native Dialog
+            <dialog
+                node_ref=override_dialog_ref
+                class="confirm-dialog quota-override-dialog"
+                aria-labelledby="quota-override-title"
+                on:click=move |ev| {
+                    #[cfg(target_arch = "wasm32")]
+                    {
+                        use wasm_bindgen::JsCast;
+                        if let Some(target) = ev.target()
+                            && let Some(dlg) = override_dialog_ref.get()
+                        {
+                            let dlg_el: &web_sys::Element = dlg.as_ref();
+                            if target.dyn_ref::<web_sys::Element>() == Some(dlg_el) {
+                                close_override_dialog();
+                            }
+                        }
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    let _ = ev;
+                }
+                on:close=move |_| override_ack.set(false)
+            >
+                <h2 id="quota-override-title" class="card-title" style="margin: 0;">
+                    "할당량 초과 경고 — 오늘 동기화 강제 재개"
+                </h2>
+                <p style="margin: 0;">
+                    "Google Drive API에서 403(Quota exceeded) 또는 429(Too Many Requests) 오류가 발생해 오늘 동기화가 일시 중지되었습니다. 유료 과금을 감수하더라도 오늘 동기화를 다시 켜면 Google Cloud 계정에 추가 비용이 발생하거나 요청이 계속 거부될 수 있습니다."
+                </p>
+                <label class="checkbox-inline" for="quota-override-ack">
+                    <input
+                        id="quota-override-ack"
+                        type="checkbox"
+                        class="checkbox-custom"
+                        prop:checked=move || override_ack.get()
+                        on:change=move |ev| override_ack.set(event_target_checked(&ev))
+                    />
+                    <span>"비용 발생 가능성을 이해했으며 오늘 동기화를 다시 활성화합니다."</span>
+                </label>
+                <div class="dialog-actions">
+                    <button type="button" class="btn btn-sm" on:click=move |_| close_override_dialog()>
+                        "취소"
+                    </button>
+                    <button
+                        id="btn-confirm-quota-override"
+                        type="button"
+                        class="btn btn-danger btn-sm"
+                        disabled=move || !override_ack.get() || override_busy.get()
+                        on:click=on_confirm_quota_override
+                    >
+                        {move || if override_busy.get() { "처리 중..." } else { "동의하고 다시 켜기" }}
                     </button>
                 </div>
-
-                {move || last_sync.get().map(|dto| view! {
-                    <div role="status" class="status-banner success">
-                        <span>
-                            {format!(
-                                "최근 동기화 ({}) · 레시피 {}건 / 노트 {}건 병합됨",
-                                dto.synced_at.format("%Y-%m-%d %H:%M:%S UTC"),
-                                dto.report.recipes_total,
-                                dto.report.notes_total
-                            )}
-                        </span>
-                    </div>
-                })}
-            </form>
+            </dialog>
         </section>
     }
 }

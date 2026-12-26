@@ -51,6 +51,9 @@ pub enum CoreError {
     #[error("Invalid note sort value: '{value}'.")]
     InvalidNoteSort { value: String },
 
+    #[error("Invalid sync trigger mode value: '{value}'.")]
+    InvalidSyncTriggerMode { value: String },
+
     #[error("Bean rating '{field}' must be between 0.5 and 5.0 in 0.5 steps (got {value}).")]
     InvalidBeanRating { field: &'static str, value: f64 },
 

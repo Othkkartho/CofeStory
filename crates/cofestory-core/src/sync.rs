@@ -1,4 +1,6 @@
 use std::collections::BTreeMap;
+use std::fmt;
+use std::str::FromStr;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -7,8 +9,199 @@ use uuid::Uuid;
 use crate::bean::Bean;
 use crate::cupping_note::CuppingNote;
 use crate::equipment::EquipmentItem;
+use crate::error::CoreError;
 use crate::recipe::Recipe;
 use crate::roastery::Roastery;
+
+/// When cloud synchronization should run automatically.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SyncTriggerMode {
+    #[default]
+    Manual,
+    OnSave,
+    OnExit,
+}
+
+impl SyncTriggerMode {
+    pub const fn all() -> [Self; 3] {
+        [Self::Manual, Self::OnSave, Self::OnExit]
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Manual => "manual",
+            Self::OnSave => "on_save",
+            Self::OnExit => "on_exit",
+        }
+    }
+
+    pub const fn label_ko(self) -> &'static str {
+        match self {
+            Self::Manual => "수동 동기화",
+            Self::OnSave => "데이터 저장 시 자동 동기화",
+            Self::OnExit => "앱 종료 시 자동 동기화",
+        }
+    }
+}
+
+impl fmt::Display for SyncTriggerMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for SyncTriggerMode {
+    type Err = CoreError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "manual" => Ok(Self::Manual),
+            "on_save" | "onsave" => Ok(Self::OnSave),
+            "on_exit" | "onexit" => Ok(Self::OnExit),
+            other => Err(CoreError::InvalidSyncTriggerMode {
+                value: other.to_string(),
+            }),
+        }
+    }
+}
+
+/// Tracks daily quota-exceeded pause state (HTTP 403 quota / 429 rate limit)
+/// and explicit same-day user override consent.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncQuotaState {
+    #[serde(default)]
+    pub paused_date: Option<String>,
+    #[serde(default)]
+    pub last_error_status: Option<u16>,
+    #[serde(default)]
+    pub last_error_message: Option<String>,
+    #[serde(default)]
+    pub override_approved_date: Option<String>,
+}
+
+impl SyncQuotaState {
+    /// Returns `true` if sync is paused for `today` and the user has not explicitly
+    /// acknowledged the cost warning to override it today.
+    pub fn is_blocked_for_date(&self, today: &str) -> bool {
+        self.paused_date.as_deref() == Some(today)
+            && self.override_approved_date.as_deref() != Some(today)
+    }
+
+    /// Returns `true` if the user explicitly approved bypassing the quota pause for `today`.
+    pub fn is_override_active_for_date(&self, today: &str) -> bool {
+        self.override_approved_date.as_deref() == Some(today)
+    }
+
+    /// Records a quota/rate-limit error (403 quota or 429) for `today`.
+    /// Preserves `override_approved_date` if already approved for `today`.
+    pub fn record_quota_exceeded(&mut self, today: &str, status: u16, message: impl Into<String>) {
+        self.paused_date = Some(today.to_string());
+        self.last_error_status = Some(status);
+        self.last_error_message = Some(message.into());
+    }
+
+    /// Explicitly approves re-enabling sync for `today` after acknowledging cost warning.
+    pub fn approve_override_for_date(&mut self, today: &str) {
+        self.override_approved_date = Some(today.to_string());
+    }
+
+    /// Clears date-scoped pause/override fields belonging to earlier calendar days.
+    pub fn clear_stale_dates(&mut self, today: &str) {
+        if self.paused_date.as_deref().is_some_and(|d| d != today) {
+            self.paused_date = None;
+            self.last_error_status = None;
+            self.last_error_message = None;
+        }
+        if self
+            .override_approved_date
+            .as_deref()
+            .is_some_and(|d| d != today)
+        {
+            self.override_approved_date = None;
+        }
+    }
+}
+
+/// Non-secret persisted cloud sync settings stored locally in SQLite.
+/// Secrets (client secret, tokens, passwords) are NEVER stored in this struct or SQLite.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncSettings {
+    #[serde(default)]
+    pub trigger_mode: SyncTriggerMode,
+    #[serde(default)]
+    pub active_provider: Option<String>,
+    #[serde(default)]
+    pub backend_config_json: Option<String>,
+    #[serde(default)]
+    pub quota: SyncQuotaState,
+    #[serde(default)]
+    pub last_synced_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub last_sync_error: Option<String>,
+    pub updated_at: DateTime<Utc>,
+}
+
+impl SyncSettings {
+    pub fn default_at(now: DateTime<Utc>) -> Self {
+        Self {
+            trigger_mode: SyncTriggerMode::Manual,
+            active_provider: None,
+            backend_config_json: None,
+            quota: SyncQuotaState::default(),
+            last_synced_at: None,
+            last_sync_error: None,
+            updated_at: now,
+        }
+    }
+}
+
+/// Sanitized Google Drive OAuth status returned to the UI.
+/// Never contains `client_secret`, `access_token`, or `refresh_token`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GoogleDriveAuthStatus {
+    pub configured: bool,
+    pub client_id_masked: Option<String>,
+    pub has_client_secret: bool,
+    pub from_env: bool,
+    pub connected: bool,
+    pub secret_storage_backend: String,
+    pub token_expires_at: Option<DateTime<Utc>>,
+}
+
+/// Combined sync settings and sanitized Google Drive auth status returned to the UI.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncOverviewDto {
+    pub settings: SyncSettings,
+    pub google_drive: GoogleDriveAuthStatus,
+    pub today_date: String,
+    pub quota_blocked_today: bool,
+    pub quota_override_active_today: bool,
+}
+
+/// Write-only request to persist personal Google OAuth Desktop client credentials.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SaveGoogleCredentialsRequest {
+    pub client_id: String,
+    pub client_secret: String,
+}
+
+/// Request to update sync trigger mode and/or active provider settings.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct UpdateSyncSettingsRequest {
+    #[serde(default)]
+    pub trigger_mode: Option<SyncTriggerMode>,
+    #[serde(default)]
+    pub active_provider: Option<Option<String>>,
+    #[serde(default)]
+    pub backend_config: Option<Option<CloudBackendConfig>>,
+}
+
+/// Explicit user acknowledgment to bypass today's 403/429 quota pause.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct QuotaOverrideRequest {
+    pub acknowledged_cost_warning: bool,
+}
 
 /// Serializable full snapshot of all synced entities (including tombstones).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -85,7 +278,9 @@ pub enum CloudBackendConfig {
         password: Option<String>,
     },
     GoogleDrive {
+        #[serde(default)]
         root: String,
+        #[serde(default)]
         access_token: String,
     },
     OneDrive {

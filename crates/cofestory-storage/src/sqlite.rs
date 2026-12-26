@@ -8,8 +8,9 @@ use cofestory_core::{
     Bean, BeanType, BlendComponent, BrewStyle, CreateBeanRequest, CreateCuppingNoteRequest,
     CreateEquipmentRequest, CreateRecipeRequest, CreateRoasteryRequest, CuppingNote, CuppingScores,
     DripperShape, EquipmentItem, EquipmentKind, FilterShape, GrindSpec, NoteFilter, NoteSortBy,
-    PourStep, Recipe, RoastLevel, Roastery, SyncSnapshot, UpdateBeanRequest,
-    UpdateCuppingNoteRequest, UpdateEquipmentRequest, UpdateRecipeRequest, UpdateRoasteryRequest,
+    PourStep, Recipe, RoastLevel, Roastery, SyncQuotaState, SyncSettings, SyncSnapshot,
+    SyncTriggerMode, UpdateBeanRequest, UpdateCuppingNoteRequest, UpdateEquipmentRequest,
+    UpdateRecipeRequest, UpdateRoasteryRequest,
 };
 use sqlx::Row;
 use sqlx::migrate::{Migration, Migrator};
@@ -1289,6 +1290,100 @@ impl StorageRepository for SqliteRepository {
         }
 
         tx.commit().await?;
+        Ok(())
+    }
+
+    async fn load_sync_settings(&self) -> Result<SyncSettings, StorageError> {
+        let row = sqlx::query(
+            "SELECT trigger_mode, active_provider, backend_config_json, \
+                    quota_paused_date, quota_last_status, quota_last_message, quota_override_date, \
+                    last_synced_at, last_sync_error, updated_at \
+             FROM sync_settings WHERE id = 1",
+        )
+        .fetch_optional(&self.pool)
+        .await?;
+
+        let Some(row) = row else {
+            return Ok(SyncSettings::default_at(Utc::now()));
+        };
+
+        let trigger_str: String = row.try_get("trigger_mode")?;
+        let trigger_mode =
+            trigger_str
+                .parse::<SyncTriggerMode>()
+                .map_err(|err| StorageError::DataCorruption {
+                    field: "sync_settings.trigger_mode",
+                    message: err.to_string(),
+                })?;
+
+        let quota_last_status_i64: Option<i64> = row.try_get("quota_last_status")?;
+        let quota_last_status = quota_last_status_i64
+            .map(|v| {
+                u16::try_from(v).map_err(|_| StorageError::DataCorruption {
+                    field: "sync_settings.quota_last_status",
+                    message: format!("out of u16 range: {v}"),
+                })
+            })
+            .transpose()?;
+
+        let last_synced_opt: Option<String> = row.try_get("last_synced_at")?;
+        let last_synced_at = last_synced_opt
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| parse_datetime("sync_settings.last_synced_at", s))
+            .transpose()?;
+
+        let updated_str: String = row.try_get("updated_at")?;
+        let updated_at = parse_datetime("sync_settings.updated_at", &updated_str)?;
+
+        Ok(SyncSettings {
+            trigger_mode,
+            active_provider: row.try_get("active_provider")?,
+            backend_config_json: row.try_get("backend_config_json")?,
+            quota: SyncQuotaState {
+                paused_date: row.try_get("quota_paused_date")?,
+                last_error_status: quota_last_status,
+                last_error_message: row.try_get("quota_last_message")?,
+                override_approved_date: row.try_get("quota_override_date")?,
+            },
+            last_synced_at,
+            last_sync_error: row.try_get("last_sync_error")?,
+            updated_at,
+        })
+    }
+
+    async fn save_sync_settings(&self, settings: &SyncSettings) -> Result<(), StorageError> {
+        sqlx::query(
+            "INSERT INTO sync_settings \
+             (id, trigger_mode, active_provider, backend_config_json, \
+              quota_paused_date, quota_last_status, quota_last_message, quota_override_date, \
+              last_synced_at, last_sync_error, updated_at) \
+             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) \
+             ON CONFLICT(id) DO UPDATE SET \
+               trigger_mode = excluded.trigger_mode, \
+               active_provider = excluded.active_provider, \
+               backend_config_json = excluded.backend_config_json, \
+               quota_paused_date = excluded.quota_paused_date, \
+               quota_last_status = excluded.quota_last_status, \
+               quota_last_message = excluded.quota_last_message, \
+               quota_override_date = excluded.quota_override_date, \
+               last_synced_at = excluded.last_synced_at, \
+               last_sync_error = excluded.last_sync_error, \
+               updated_at = excluded.updated_at",
+        )
+        .bind(settings.trigger_mode.as_str())
+        .bind(&settings.active_provider)
+        .bind(&settings.backend_config_json)
+        .bind(&settings.quota.paused_date)
+        .bind(settings.quota.last_error_status.map(i64::from))
+        .bind(&settings.quota.last_error_message)
+        .bind(&settings.quota.override_approved_date)
+        .bind(settings.last_synced_at.map(|dt| dt.to_rfc3339()))
+        .bind(&settings.last_sync_error)
+        .bind(settings.updated_at.to_rfc3339())
+        .execute(&self.pool)
+        .await?;
+
         Ok(())
     }
 }

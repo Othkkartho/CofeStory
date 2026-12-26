@@ -40,6 +40,34 @@ pub enum StorageError {
     #[error("Roastery already exists: {0}")]
     DuplicateRoastery(String),
 
+    #[error("API quota exceeded (HTTP {status}): {message}")]
+    QuotaExceeded { status: u16, message: String },
+
+    #[error("Cloud sync is paused for {date} due to quota error (HTTP {status}): {message}")]
+    QuotaPausedForToday {
+        date: String,
+        status: u16,
+        message: String,
+    },
+
+    #[error("Explicit acknowledgment of potential API cost is required to re-enable sync today.")]
+    QuotaOverrideNotAcknowledged,
+
+    #[error("Google Drive OAuth Client ID and Client Secret are not configured.")]
+    OAuthNotConfigured,
+
+    #[error("Google Drive is not connected yet. Please connect in Settings.")]
+    OAuthNotConnected,
+
+    #[error("Google Drive OAuth failed: {0}")]
+    OAuthFailed(String),
+
+    #[error("Secret storage error: {0}")]
+    SecretStore(String),
+
+    #[error("HTTP request error: {0}")]
+    Http(String),
+
     #[error("Corrupted stored data for field '{field}': {message}")]
     DataCorruption {
         field: &'static str,

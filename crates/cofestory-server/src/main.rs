@@ -1,9 +1,10 @@
 use std::net::SocketAddr;
+use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::Context;
-use cofestory_server::build_router;
-use cofestory_storage::SqliteRepository;
+use cofestory_server::build_router_with_sync;
+use cofestory_storage::{GoogleOAuthEndpoints, PlatformSecretStore, SqliteRepository, SyncManager};
 use tracing_subscriber::EnvFilter;
 
 #[tokio::main]
@@ -19,7 +20,7 @@ async fn main() -> anyhow::Result<()> {
     let db_path =
         std::env::var("COFESTORY_DB_PATH").unwrap_or_else(|_| "./data/cofestory.db".to_string());
     let db_url = if db_path.starts_with("sqlite:") {
-        db_path
+        db_path.clone()
     } else {
         format!("sqlite://{db_path}")
     };
@@ -29,8 +30,23 @@ async fn main() -> anyhow::Result<()> {
             .await
             .with_context(|| format!("failed to open SQLite database at {db_url}"))?,
     );
+    let data_dir = Path::new(
+        db_path
+            .strip_prefix("sqlite://")
+            .or_else(|| db_path.strip_prefix("sqlite:"))
+            .unwrap_or(&db_path),
+    )
+    .parent()
+    .filter(|p| !p.as_os_str().is_empty())
+    .unwrap_or_else(|| Path::new("./data"));
+    let secrets = Arc::new(PlatformSecretStore::new(data_dir));
+    let sync = Arc::new(SyncManager::new(
+        Arc::clone(&repo),
+        secrets,
+        GoogleOAuthEndpoints::default(),
+    ));
 
-    let app = build_router(repo);
+    let app = build_router_with_sync(repo, sync);
     let addr: SocketAddr = bind_raw
         .parse()
         .with_context(|| format!("invalid COFESTORY_BIND address: {bind_raw}"))?;

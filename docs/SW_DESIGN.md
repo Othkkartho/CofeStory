@@ -12,7 +12,10 @@
 2. **듀얼 실행 모드 지원**:
    * **스탠드얼론 앱 모드**: 로컬 디바이스(데스크톱/모바일)에서 독립적으로 실행. 설정에서 원격 NAS 서버 주소를 입력하면 HTTP 클라이언트 모드로 런타임 전환 가능.
    * **셀프호스팅 웹 서버 모드**: NAS(Synology, QNAP 등)나 홈 서버에 Docker/바이너리 형태로 띄워 웹 브라우저로 접속.
-3. **유연한 데이터 저장소**: 로컬 SQLite(Local-First)뿐만 아니라 Apache OpenDAL을 통해 개인 클라우드(Local FS, WebDAV, Google Drive, OneDrive, Dropbox) 백업 및 동기화를 지원.
+3. **유연한 데이터 저장소**: 로컬 SQLite(Local-First)뿐만 아니라 Google Drive `drive.appdata` 전용 루프백 OAuth 동기화 및 Apache OpenDAL(Local FS, WebDAV, OneDrive, Dropbox) 양방향 LWW 동기화를 지원.
+   * **동기화 시점**: `수동(Manual)` / `데이터 저장 시(OnSave)` / `앱 종료 시(OnExit)` 선택 가능 (`sync_settings` 테이블, 클라우드 스냅샷 비포함).
+   * **할당량 보호(Quota Guard)**: HTTP `403`(할당량 초과) 또는 `429`(Too Many Requests) 발생 시 당일 동기화를 자동 중지하며, 사용자가 비용 발생 경고에 명시적으로 동의할 때만 당일 동기화를 다시 활성화합니다.
+   * **Google Drive 최소 권한 및 보안 저장소**: `https://www.googleapis.com/auth/drive.appdata` 단일 스코프, 임시 루프백(`127.0.0.1:0`) + PKCE(`S256`) 인증, `refresh_token` 백그라운드 자동 갱신. 개인 `client_secret` 및 토큰은 SQLite에 저장하지 않고 OS 보안 저장소(Windows Credential Manager / macOS Keychain / Linux AES-256-GCM 암호화 볼트 `0600`)에 저장하며, 배포 시 7일 만료 방지를 위해 Google Cloud Console OAuth 동의 화면을 `프로덕션(In production)`으로 전환해야 합니다.
 4. **멀티 플랫폼 지원**:
    * Desktop: macOS (Universal Binary: Apple Silicon + Intel), Windows (`x86_64`)
    * Mobile: Android, iOS

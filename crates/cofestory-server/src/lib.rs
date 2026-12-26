@@ -5,15 +5,25 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::routing::{get, post, put};
-use cofestory_storage::SqliteRepository;
+use cofestory_storage::{GoogleOAuthEndpoints, MemorySecretStore, SqliteRepository, SyncManager};
 use tower_http::cors::{Any, CorsLayer};
 use tower_http::trace::TraceLayer;
 
 use crate::routes::AppState;
 
-/// Constructs the Axum router with REST API endpoints and embedded WASM static fallback.
+/// Constructs the Axum router with an in-memory secret store (for tests and ephemeral use).
 pub fn build_router(repo: Arc<SqliteRepository>) -> Router {
-    let state = AppState { repo };
+    let sync = Arc::new(SyncManager::new(
+        Arc::clone(&repo),
+        Arc::new(MemorySecretStore::new()),
+        GoogleOAuthEndpoints::default(),
+    ));
+    build_router_with_sync(repo, sync)
+}
+
+/// Constructs the Axum router with REST API endpoints, sync manager, and embedded WASM static fallback.
+pub fn build_router_with_sync(repo: Arc<SqliteRepository>, sync: Arc<SyncManager>) -> Router {
+    let state = AppState { repo, sync };
 
     let cors = CorsLayer::new()
         .allow_origin(Any)
@@ -68,6 +78,25 @@ pub fn build_router(repo: Arc<SqliteRepository>) -> Router {
         )
         .route("/api/sync/export", get(routes::export_sync))
         .route("/api/sync/run", post(routes::run_sync))
+        .route("/api/sync/trigger", post(routes::run_configured_sync))
+        .route("/api/sync/overview", get(routes::get_sync_overview))
+        .route("/api/sync/settings", put(routes::update_sync_settings))
+        .route(
+            "/api/sync/google/credentials",
+            post(routes::save_google_credentials).delete(routes::delete_google_credentials),
+        )
+        .route(
+            "/api/sync/google/connect",
+            post(routes::connect_google_drive),
+        )
+        .route(
+            "/api/sync/google/disconnect",
+            post(routes::disconnect_google_drive),
+        )
+        .route(
+            "/api/sync/quota/override",
+            post(routes::approve_quota_override),
+        )
         .fallback(routes::static_handler)
         .layer(cors)
         .layer(TraceLayer::new_for_http())
@@ -276,5 +305,91 @@ mod tests {
         assert_eq!(sync_result.report.beans_total, 1);
         assert_eq!(sync_result.report.equipment_total, 1);
         assert_eq!(sync_result.report.roasteries_total, 1);
+    }
+
+    #[tokio::test]
+    async fn api_sync_settings_and_google_credentials_never_leak_secret() {
+        let app = test_app().await;
+
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/sync/overview")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let overview: cofestory_core::SyncOverviewDto = read_json(res).await;
+        assert_eq!(
+            overview.settings.trigger_mode,
+            cofestory_core::SyncTriggerMode::Manual
+        );
+        assert!(!overview.google_drive.configured);
+
+        let update_req = cofestory_core::UpdateSyncSettingsRequest {
+            trigger_mode: Some(cofestory_core::SyncTriggerMode::OnExit),
+            active_provider: None,
+            backend_config: None,
+        };
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri("/api/sync/settings")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(serde_json::to_vec(&update_req).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let updated: cofestory_core::SyncOverviewDto = read_json(res).await;
+        assert_eq!(
+            updated.settings.trigger_mode,
+            cofestory_core::SyncTriggerMode::OnExit
+        );
+
+        let secret = "test-never-leak-secret-placeholder";
+        let cred_req = cofestory_core::SaveGoogleCredentialsRequest {
+            client_id: "test-server-client-id.example.invalid".to_string(),
+            client_secret: secret.to_string(),
+        };
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/sync/google/credentials")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(serde_json::to_vec(&cred_req).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let raw_bytes = res.into_body().collect().await.unwrap().to_bytes();
+        let raw_str = String::from_utf8_lossy(&raw_bytes);
+        assert!(!raw_str.contains(secret));
+        let status: cofestory_core::GoogleDriveAuthStatus =
+            serde_json::from_slice(&raw_bytes).unwrap();
+        assert!(status.configured);
+        assert!(status.has_client_secret);
+
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/sync/overview")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let raw_bytes = res.into_body().collect().await.unwrap().to_bytes();
+        assert!(!String::from_utf8_lossy(&raw_bytes).contains(secret));
     }
 }

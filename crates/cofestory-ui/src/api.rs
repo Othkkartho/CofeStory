@@ -1,8 +1,9 @@
 use cofestory_core::{
     Bean, CloudBackendConfig, CreateBeanRequest, CreateCuppingNoteRequest, CreateEquipmentRequest,
-    CreateRecipeRequest, CuppingNote, EquipmentItem, EquipmentKind, HealthStatus, NoteFilter,
-    Recipe, Roastery, SyncResultDto, UpdateBeanRequest, UpdateCuppingNoteRequest,
-    UpdateEquipmentRequest, UpdateRecipeRequest, UpdateRoasteryRequest,
+    CreateRecipeRequest, CuppingNote, EquipmentItem, EquipmentKind, GoogleDriveAuthStatus,
+    HealthStatus, NoteFilter, QuotaOverrideRequest, Recipe, Roastery, SaveGoogleCredentialsRequest,
+    SyncOverviewDto, SyncResultDto, UpdateBeanRequest, UpdateCuppingNoteRequest,
+    UpdateEquipmentRequest, UpdateRecipeRequest, UpdateRoasteryRequest, UpdateSyncSettingsRequest,
 };
 use serde::Serialize;
 use uuid::Uuid;
@@ -428,6 +429,137 @@ impl ApiClient {
             }
         }
     }
+
+    pub async fn run_configured_sync(&self) -> Result<SyncResultDto, String> {
+        match &self.mode {
+            #[cfg(not(feature = "tauri"))]
+            ApiMode::WebRelative => http_post("/api/sync/trigger", &serde_json::json!({})).await,
+            ApiMode::RemoteHttp(base) => {
+                http_post(&join_url(base, "/api/sync/trigger"), &serde_json::json!({})).await
+            }
+            #[cfg(feature = "tauri")]
+            ApiMode::TauriLocal => tauri_invoke("run_configured_sync", &EmptyArgs {}).await,
+        }
+    }
+
+    pub async fn get_sync_overview(&self) -> Result<SyncOverviewDto, String> {
+        match &self.mode {
+            #[cfg(not(feature = "tauri"))]
+            ApiMode::WebRelative => http_get("/api/sync/overview").await,
+            ApiMode::RemoteHttp(base) => http_get(&join_url(base, "/api/sync/overview")).await,
+            #[cfg(feature = "tauri")]
+            ApiMode::TauriLocal => tauri_invoke("get_sync_overview", &EmptyArgs {}).await,
+        }
+    }
+
+    pub async fn update_sync_settings(
+        &self,
+        req: &UpdateSyncSettingsRequest,
+    ) -> Result<SyncOverviewDto, String> {
+        match &self.mode {
+            #[cfg(not(feature = "tauri"))]
+            ApiMode::WebRelative => http_put("/api/sync/settings", req).await,
+            ApiMode::RemoteHttp(base) => http_put(&join_url(base, "/api/sync/settings"), req).await,
+            #[cfg(feature = "tauri")]
+            ApiMode::TauriLocal => {
+                #[derive(Serialize)]
+                struct Args<'a> {
+                    req: &'a UpdateSyncSettingsRequest,
+                }
+                tauri_invoke("update_sync_settings", &Args { req }).await
+            }
+        }
+    }
+
+    pub async fn save_google_credentials(
+        &self,
+        req: &SaveGoogleCredentialsRequest,
+    ) -> Result<GoogleDriveAuthStatus, String> {
+        match &self.mode {
+            #[cfg(not(feature = "tauri"))]
+            ApiMode::WebRelative => http_post("/api/sync/google/credentials", req).await,
+            ApiMode::RemoteHttp(base) => {
+                http_post(&join_url(base, "/api/sync/google/credentials"), req).await
+            }
+            #[cfg(feature = "tauri")]
+            ApiMode::TauriLocal => {
+                #[derive(Serialize)]
+                struct Args<'a> {
+                    req: &'a SaveGoogleCredentialsRequest,
+                }
+                tauri_invoke("save_google_credentials", &Args { req }).await
+            }
+        }
+    }
+
+    pub async fn delete_google_credentials(&self) -> Result<GoogleDriveAuthStatus, String> {
+        match &self.mode {
+            #[cfg(not(feature = "tauri"))]
+            ApiMode::WebRelative => http_delete_json("/api/sync/google/credentials").await,
+            ApiMode::RemoteHttp(base) => {
+                http_delete_json(&join_url(base, "/api/sync/google/credentials")).await
+            }
+            #[cfg(feature = "tauri")]
+            ApiMode::TauriLocal => tauri_invoke("delete_google_credentials", &EmptyArgs {}).await,
+        }
+    }
+
+    pub async fn connect_google_drive(&self) -> Result<SyncOverviewDto, String> {
+        match &self.mode {
+            #[cfg(not(feature = "tauri"))]
+            ApiMode::WebRelative => {
+                http_post("/api/sync/google/connect", &serde_json::json!({})).await
+            }
+            ApiMode::RemoteHttp(base) => {
+                http_post(
+                    &join_url(base, "/api/sync/google/connect"),
+                    &serde_json::json!({}),
+                )
+                .await
+            }
+            #[cfg(feature = "tauri")]
+            ApiMode::TauriLocal => tauri_invoke("connect_google_drive", &EmptyArgs {}).await,
+        }
+    }
+
+    pub async fn disconnect_google_drive(&self) -> Result<SyncOverviewDto, String> {
+        match &self.mode {
+            #[cfg(not(feature = "tauri"))]
+            ApiMode::WebRelative => {
+                http_post("/api/sync/google/disconnect", &serde_json::json!({})).await
+            }
+            ApiMode::RemoteHttp(base) => {
+                http_post(
+                    &join_url(base, "/api/sync/google/disconnect"),
+                    &serde_json::json!({}),
+                )
+                .await
+            }
+            #[cfg(feature = "tauri")]
+            ApiMode::TauriLocal => tauri_invoke("disconnect_google_drive", &EmptyArgs {}).await,
+        }
+    }
+
+    pub async fn approve_quota_override(
+        &self,
+        req: &QuotaOverrideRequest,
+    ) -> Result<SyncOverviewDto, String> {
+        match &self.mode {
+            #[cfg(not(feature = "tauri"))]
+            ApiMode::WebRelative => http_post("/api/sync/quota/override", req).await,
+            ApiMode::RemoteHttp(base) => {
+                http_post(&join_url(base, "/api/sync/quota/override"), req).await
+            }
+            #[cfg(feature = "tauri")]
+            ApiMode::TauriLocal => {
+                #[derive(Serialize)]
+                struct Args<'a> {
+                    req: &'a QuotaOverrideRequest,
+                }
+                tauri_invoke("approve_quota_override", &Args { req }).await
+            }
+        }
+    }
 }
 
 fn join_url(base: &str, path: &str) -> String {
@@ -633,6 +765,20 @@ async fn http_delete(url: &str) -> Result<(), String> {
 
 #[cfg(not(target_arch = "wasm32"))]
 async fn http_delete(_url: &str) -> Result<(), String> {
+    Err("HTTP client is only available on wasm32 targets.".to_string())
+}
+
+#[cfg(target_arch = "wasm32")]
+async fn http_delete_json<T: serde::de::DeserializeOwned>(url: &str) -> Result<T, String> {
+    let resp = gloo_net::http::Request::delete(url)
+        .send()
+        .await
+        .map_err(|e| format!("네트워크 요청 실패: {e}"))?;
+    parse_response(resp).await
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+async fn http_delete_json<T: serde::de::DeserializeOwned>(_url: &str) -> Result<T, String> {
     Err("HTTP client is only available on wasm32 targets.".to_string())
 }
 
