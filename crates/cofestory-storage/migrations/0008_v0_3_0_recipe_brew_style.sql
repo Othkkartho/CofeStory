@@ -1,0 +1,2 @@
+ALTER TABLE recipes ADD COLUMN brew_style TEXT NOT NULL DEFAULT 'hot';
+ALTER TABLE recipes ADD COLUMN ice_g REAL;

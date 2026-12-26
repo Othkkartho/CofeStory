@@ -1302,6 +1302,48 @@ textarea:user-invalid {
   box-shadow: 0 0 0 2px var(--positive);
 }
 
+.pour-timeline-dot.prep {
+  background: var(--iced-accent, #0284c7);
+  box-shadow: 0 0 0 2px var(--iced-accent, #0284c7);
+}
+
+.pour-timeline-prep .pour-timeline-content {
+  border-color: color-mix(in srgb, var(--iced-accent, #0284c7) 45%, var(--border));
+  background: color-mix(in srgb, var(--iced-accent, #0284c7) 9%, var(--bg-canvas));
+}
+
+.chip-hot {
+  background: color-mix(in srgb, #ea580c 14%, var(--bg-surface-alt));
+  color: var(--hot-fg, #c2410c);
+  border: 1px solid color-mix(in srgb, #ea580c 30%, transparent);
+}
+
+.chip-iced {
+  background: color-mix(in srgb, var(--iced-accent, #0284c7) 14%, var(--bg-surface-alt));
+  color: var(--iced-fg, #0369a1);
+  border: 1px solid color-mix(in srgb, var(--iced-accent, #0284c7) 32%, transparent);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --hot-fg: #fdba74;
+    --iced-fg: #7dd3fc;
+    --iced-accent: #38bdf8;
+  }
+}
+
+:root:has(> head > meta[name="color-scheme"][content="dark"]) {
+  --hot-fg: #fdba74;
+  --iced-fg: #7dd3fc;
+  --iced-accent: #38bdf8;
+}
+
+:root:has(> head > meta[name="color-scheme"][content="light"]) {
+  --hot-fg: #c2410c;
+  --iced-fg: #0369a1;
+  --iced-accent: #0284c7;
+}
+
 .pour-timeline-content {
   padding: 0.15rem 0.75rem 0.85rem 0.75rem;
   margin-block-end: 0.45rem;

@@ -1,4 +1,4 @@
-use cofestory_core::{Recipe, SwitchState, format_duration_mmss};
+use cofestory_core::{BrewStyle, Recipe, SwitchState, format_duration_mmss};
 use leptos::prelude::*;
 use uuid::Uuid;
 
@@ -89,6 +89,12 @@ pub fn BrewTimerView(
                     None => return view! { <div></div> }.into_any(),
                 };
                 let recipe_id = recipe.id;
+                let recipe_style = recipe.brew_style;
+                let recipe_ice_g = if recipe_style == BrewStyle::Iced {
+                    recipe.ice_g.filter(|&v| v > 0.0)
+                } else {
+                    None
+                };
                 let pts = schedule.get();
                 let current_idx = active_step_idx.get();
                 let current_pt = pts.get(current_idx).cloned();
@@ -115,7 +121,12 @@ pub fn BrewTimerView(
                                         .into_iter()
                                         .map(|r| {
                                             let is_selected = r.id == recipe_id;
-                                            let label = format!("{} ({})", r.name, r.ref_ratio_formatted());
+                                            let label = format!(
+                                                "[{}] {} ({})",
+                                                r.brew_style.label_ko(),
+                                                r.name,
+                                                r.ref_ratio_formatted()
+                                            );
                                             view! {
                                                 <option value=r.id.to_string() selected=is_selected>
                                                     {label}
@@ -124,6 +135,26 @@ pub fn BrewTimerView(
                                         })
                                         .collect_view()}
                                 </select>
+                            </div>
+
+                            <div class="metric-strip" style="justify-content: center;">
+                                <span class=if recipe_style == BrewStyle::Iced {
+                                    "metric-chip chip-iced"
+                                } else {
+                                    "metric-chip chip-hot"
+                                }>
+                                    {recipe_style.label_ko()}
+                                </span>
+                                {recipe_ice_g.map(|ice| {
+                                    let ice_txt = if (ice - ice.round()).abs() < 1e-6 {
+                                        format!("서버에 얼음 {:.0}g 준비", ice.round())
+                                    } else {
+                                        format!("서버에 얼음 {ice:.1}g 준비")
+                                    };
+                                    view! {
+                                        <span class="metric-chip chip-iced">{ice_txt}</span>
+                                    }
+                                })}
                             </div>
 
                             <div class="timer-display">

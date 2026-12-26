@@ -5,10 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.2.4] - 2026-12-26
+## [0.3.0] - 2026-12-26
+
+### Added
+- **Hot / Iced recipe style (`BrewStyle`) & ice weight (`ice_g`)**: added `brew_style` (`hot` / `iced`, default `hot`) and optional `ice_g` (`> 0` when iced, cleared for hot) to `Recipe` (`0008_v0_3_0_recipe_brew_style.sql`). Iced recipes include ice weight in `ref_total_liquid_g()` and `ref_ratio()`, add a `준비 · 서버에 얼음 준비` step to the chronological `PourTimeline`, display `핫` / `아이스` filter & badges in Recipes and Detail modal, and surface an ice prep chip in Brew Timer.
 
 ### Changed
 - **Run Test CI only on Pull Requests**: removed the `push` (`main`) trigger from `.github/workflows/ci.yml` so merging into `main` triggers only `.github/workflows/release.yml`, while opening or updating PRs to `main` runs the CI test matrix.
+
+### Fixed
+- **Cross-platform SQLite migration checksum reconciliation**: added `.gitattributes` (`*.sql text eol=lf`), normalized existing migration files to LF, and reconciled only genuine `CRLF`/`LF` line-ending checksum differences in `_sqlx_migrations` before running `sqlx::migrate!` so Windows/macOS/Linux upgrades never fail on line-ending drift while genuine SQL tampering is still rejected.
 
 ## [0.2.3] - 2026-12-26
 

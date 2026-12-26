@@ -42,6 +42,9 @@ pub enum CoreError {
     #[error("Invalid bean type value: '{value}'.")]
     InvalidBeanType { value: String },
 
+    #[error("Invalid brew style value: '{value}'.")]
+    InvalidBrewStyle { value: String },
+
     #[error("Blend component percentages must sum to 100% (got {total:.1}%).")]
     InvalidBlendRatio { total: f64 },
 

@@ -19,7 +19,7 @@ pub use equipment::{
 };
 pub use error::CoreError;
 pub use recipe::{
-    CreateRecipeRequest, GrindSpec, PourSchedulePoint, PourStep, Recipe, SwitchState,
+    BrewStyle, CreateRecipeRequest, GrindSpec, PourSchedulePoint, PourStep, Recipe, SwitchState,
     UpdateRecipeRequest,
 };
 pub use roastery::{CreateRoasteryRequest, Roastery, UpdateRoasteryRequest};
@@ -58,6 +58,8 @@ mod tests {
                 grinder: None,
                 dripper: "Hario Switch".to_string(),
                 filter: None,
+                brew_style: BrewStyle::Hot,
+                ice_g: None,
                 is_switch_dripper: true,
                 grind: GrindSpec {
                     min_setting: Some("22".to_string()),
@@ -132,6 +134,8 @@ mod tests {
                 grinder: Some("EK43".to_string()),
                 dripper: "Origami".to_string(),
                 filter: Some("Cafec Abaca".to_string()),
+                brew_style: BrewStyle::Hot,
+                ice_g: None,
                 is_switch_dripper: false,
                 grind: GrindSpec::default(),
                 water_temp_min_c: Some(92.0),
@@ -160,6 +164,8 @@ mod tests {
                 grinder: None,
                 dripper: "V60".to_string(),
                 filter: None,
+                brew_style: BrewStyle::Hot,
+                ice_g: None,
                 is_switch_dripper: false,
                 grind: GrindSpec {
                     min_setting: None,
@@ -192,6 +198,8 @@ mod tests {
                 grinder: None,
                 dripper: "V60".to_string(),
                 filter: None,
+                brew_style: BrewStyle::Hot,
+                ice_g: None,
                 is_switch_dripper: false,
                 grind: GrindSpec::default(),
                 water_temp_min_c: Some(95.0),
@@ -219,6 +227,8 @@ mod tests {
                 grinder: None,
                 dripper: "V60".to_string(),
                 filter: None,
+                brew_style: BrewStyle::Hot,
+                ice_g: None,
                 is_switch_dripper: false,
                 grind: GrindSpec::default(),
                 water_temp_min_c: None,
@@ -677,6 +687,8 @@ mod tests {
                 grinder: None,
                 dripper: "V60".to_string(),
                 filter: None,
+                brew_style: BrewStyle::Hot,
+                ice_g: None,
                 is_switch_dripper: false,
                 grind: GrindSpec::default(),
                 water_temp_min_c: None,
@@ -758,6 +770,8 @@ mod tests {
                 grinder: None,
                 dripper: "V60".to_string(),
                 filter: None,
+                brew_style: BrewStyle::Hot,
+                ice_g: None,
                 is_switch_dripper: false,
                 grind: GrindSpec::default(),
                 water_temp_min_c: None,
@@ -785,6 +799,8 @@ mod tests {
                 grinder: None,
                 dripper: "V60".to_string(),
                 filter: None,
+                brew_style: BrewStyle::Hot,
+                ice_g: None,
                 is_switch_dripper: false,
                 grind: GrindSpec::default(),
                 water_temp_min_c: Some(90.0),
@@ -822,6 +838,8 @@ mod tests {
             grinder: None,
             dripper: "V60".to_string(),
             filter: None,
+            brew_style: BrewStyle::Hot,
+            ice_g: None,
             is_switch_dripper: false,
             grind: GrindSpec::default(),
             water_temp_min_c: None,
@@ -862,6 +880,72 @@ mod tests {
             Err(CoreError::InvalidRange {
                 field: "total_time_sec"
             })
+        ));
+    }
+
+    #[test]
+    fn recipe_hot_and_iced_ice_weight_and_ratio() {
+        for style in BrewStyle::all() {
+            assert_eq!(style.as_str().parse::<BrewStyle>().unwrap(), style);
+        }
+        assert_eq!("ice".parse::<BrewStyle>().unwrap(), BrewStyle::Iced);
+
+        let now = sample_time();
+        let make_req = |brew_style, ice_g| CreateRecipeRequest {
+            name: "Style Test".to_string(),
+            grinder: None,
+            dripper: "V60".to_string(),
+            filter: None,
+            brew_style,
+            ice_g,
+            is_switch_dripper: false,
+            grind: GrindSpec::default(),
+            water_temp_min_c: None,
+            water_temp_max_c: None,
+            ref_coffee_g: 16.0,
+            ref_yield_g: None,
+            ref_yield_max_g: None,
+            total_time_min_sec: None,
+            total_time_max_sec: None,
+            pours: vec![
+                simple_pour(1, 40.0, 0),
+                simple_pour(2, 60.0, 40),
+                simple_pour(3, 60.0, 40),
+            ],
+            memo: None,
+        };
+
+        let hot_clears_ice =
+            Recipe::from_create_request(make_req(BrewStyle::Hot, Some(100.0)), now).unwrap();
+        assert_eq!(hot_clears_ice.ice_g, None);
+        assert!((hot_clears_ice.effective_ice_g() - 0.0).abs() < 1e-6);
+        assert!((hot_clears_ice.ref_total_liquid_g() - 160.0).abs() < 1e-6);
+        assert_eq!(hot_clears_ice.ref_ratio_formatted(), "1 : 10.0");
+
+        let iced =
+            Recipe::from_create_request(make_req(BrewStyle::Iced, Some(100.0)), now).unwrap();
+        assert_eq!(iced.brew_style, BrewStyle::Iced);
+        assert_eq!(iced.ice_g, Some(100.0));
+        assert!((iced.ref_total_water_g() - 160.0).abs() < 1e-6);
+        assert!((iced.effective_ice_g() - 100.0).abs() < 1e-6);
+        assert!((iced.ref_total_liquid_g() - 260.0).abs() < 1e-6);
+        assert_eq!(iced.ref_ratio_formatted(), "1 : 16.2");
+
+        let iced_no_ice =
+            Recipe::from_create_request(make_req(BrewStyle::Iced, None), now).unwrap();
+        assert_eq!(iced_no_ice.ice_g, None);
+        assert_eq!(iced_no_ice.ref_ratio_formatted(), "1 : 10.0");
+
+        let zero_ice = Recipe::from_create_request(make_req(BrewStyle::Iced, Some(0.0)), now);
+        assert!(matches!(
+            zero_ice,
+            Err(CoreError::NonPositiveValue { field: "ice_g", .. })
+        ));
+
+        let neg_ice = Recipe::from_create_request(make_req(BrewStyle::Iced, Some(-10.0)), now);
+        assert!(matches!(
+            neg_ice,
+            Err(CoreError::NonPositiveValue { field: "ice_g", .. })
         ));
     }
 }

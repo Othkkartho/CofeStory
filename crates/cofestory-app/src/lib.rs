@@ -63,7 +63,7 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cofestory_core::{CreateRecipeRequest, GrindSpec, PourStep};
+    use cofestory_core::{BrewStyle, CreateRecipeRequest, GrindSpec, PourStep};
     use cofestory_storage::StorageRepository;
 
     #[test]
@@ -85,6 +85,8 @@ mod tests {
                 grinder: Some("DF64".to_string()),
                 dripper: "Origami M".to_string(),
                 filter: None,
+                brew_style: BrewStyle::Hot,
+                ice_g: None,
                 is_switch_dripper: false,
                 grind: GrindSpec::default(),
                 water_temp_min_c: Some(92.0),

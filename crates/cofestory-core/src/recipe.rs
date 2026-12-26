@@ -1,8 +1,60 @@
+use std::fmt;
+use std::str::FromStr;
+
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::error::CoreError;
+
+/// Serving temperature style for a brewing recipe.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BrewStyle {
+    #[default]
+    Hot,
+    Iced,
+}
+
+impl BrewStyle {
+    pub const fn all() -> [Self; 2] {
+        [Self::Hot, Self::Iced]
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Hot => "hot",
+            Self::Iced => "iced",
+        }
+    }
+
+    pub const fn label_ko(self) -> &'static str {
+        match self {
+            Self::Hot => "핫",
+            Self::Iced => "아이스",
+        }
+    }
+}
+
+impl fmt::Display for BrewStyle {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for BrewStyle {
+    type Err = CoreError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "hot" => Ok(Self::Hot),
+            "iced" | "ice" => Ok(Self::Iced),
+            other => Err(CoreError::InvalidBrewStyle {
+                value: other.to_string(),
+            }),
+        }
+    }
+}
 
 /// Valve state for immersion / switch drippers (e.g., Hario Switch, Clever).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -140,6 +192,10 @@ pub struct Recipe {
     #[serde(default)]
     pub filter: Option<String>,
     #[serde(default)]
+    pub brew_style: BrewStyle,
+    #[serde(default)]
+    pub ice_g: Option<f64>,
+    #[serde(default)]
     pub is_switch_dripper: bool,
     #[serde(default)]
     pub grind: GrindSpec,
@@ -173,6 +229,10 @@ pub struct CreateRecipeRequest {
     #[serde(default)]
     pub filter: Option<String>,
     #[serde(default)]
+    pub brew_style: BrewStyle,
+    #[serde(default)]
+    pub ice_g: Option<f64>,
+    #[serde(default)]
     pub is_switch_dripper: bool,
     #[serde(default)]
     pub grind: GrindSpec,
@@ -202,6 +262,10 @@ pub struct UpdateRecipeRequest {
     pub dripper: String,
     #[serde(default)]
     pub filter: Option<String>,
+    #[serde(default)]
+    pub brew_style: BrewStyle,
+    #[serde(default)]
+    pub ice_g: Option<f64>,
     #[serde(default)]
     pub is_switch_dripper: bool,
     #[serde(default)]
@@ -243,12 +307,20 @@ impl Recipe {
             })
             .collect();
 
+        let ice_g = if req.brew_style == BrewStyle::Iced {
+            req.ice_g
+        } else {
+            None
+        };
+
         let recipe = Self {
             id: Uuid::new_v4(),
             name: req.name.trim().to_string(),
             grinder: normalize_optional(req.grinder),
             dripper: req.dripper.trim().to_string(),
             filter: normalize_optional(req.filter),
+            brew_style: req.brew_style,
+            ice_g,
             is_switch_dripper: req.is_switch_dripper,
             grind,
             water_temp_min_c: req.water_temp_min_c,
@@ -281,6 +353,12 @@ impl Recipe {
         candidate.grinder = normalize_optional(req.grinder);
         candidate.dripper = req.dripper.trim().to_string();
         candidate.filter = normalize_optional(req.filter);
+        candidate.brew_style = req.brew_style;
+        candidate.ice_g = if req.brew_style == BrewStyle::Iced {
+            req.ice_g
+        } else {
+            None
+        };
         candidate.is_switch_dripper = req.is_switch_dripper;
         candidate.grind = grind;
         candidate.water_temp_min_c = req.water_temp_min_c;
@@ -313,6 +391,9 @@ impl Recipe {
         validate_non_empty("name", &self.name)?;
         validate_non_empty("dripper", &self.dripper)?;
         validate_positive("ref_coffee_g", self.ref_coffee_g)?;
+        if let Some(ice) = self.ice_g {
+            validate_positive("ice_g", ice)?;
+        }
         if let Some(y) = self.ref_yield_g {
             validate_positive("ref_yield_g", y)?;
         }
@@ -390,10 +471,24 @@ impl Recipe {
         self.pours.iter().map(|step| step.water_g).sum()
     }
 
-    /// Reference water-to-coffee brew ratio (`ref_total_water_g / ref_coffee_g`).
+    /// Ice weight applied when the recipe is iced (0.0 for hot recipes or unset ice).
+    pub fn effective_ice_g(&self) -> f64 {
+        if self.brew_style == BrewStyle::Iced {
+            self.ice_g.unwrap_or(0.0)
+        } else {
+            0.0
+        }
+    }
+
+    /// Total reference liquid weight (`ref_total_water_g + effective_ice_g`).
+    pub fn ref_total_liquid_g(&self) -> f64 {
+        self.ref_total_water_g() + self.effective_ice_g()
+    }
+
+    /// Reference water(+ice)-to-coffee brew ratio (`ref_total_liquid_g / ref_coffee_g`).
     pub fn ref_ratio(&self) -> Option<f64> {
         if self.ref_coffee_g > 0.0 && self.ref_coffee_g.is_finite() {
-            Some(self.ref_total_water_g() / self.ref_coffee_g)
+            Some(self.ref_total_liquid_g() / self.ref_coffee_g)
         } else {
             None
         }

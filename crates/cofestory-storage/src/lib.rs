@@ -14,9 +14,9 @@ pub use sync::{CloudSyncService, SNAPSHOT_PATH};
 mod tests {
     use super::*;
     use cofestory_core::{
-        CloudBackendConfig, CreateBeanRequest, CreateCuppingNoteRequest, CreateRecipeRequest,
-        CuppingScores, EquipmentKind, GrindSpec, NoteFilter, PourStep, RoastLevel, SwitchState,
-        UpdateRecipeRequest,
+        BrewStyle, CloudBackendConfig, CreateBeanRequest, CreateCuppingNoteRequest,
+        CreateRecipeRequest, CuppingScores, EquipmentKind, GrindSpec, NoteFilter, PourStep,
+        RoastLevel, SwitchState, UpdateRecipeRequest,
     };
 
     fn simple_pour(step_order: u8, water_g: f64, interval_sec: u32) -> PourStep {
@@ -38,6 +38,8 @@ mod tests {
             grinder: Some("Comandante C40".to_string()),
             dripper: "Hario Switch".to_string(),
             filter: Some("Cafec Abaca".to_string()),
+            brew_style: BrewStyle::Hot,
+            ice_g: None,
             is_switch_dripper: true,
             grind: GrindSpec {
                 min_setting: Some("22".to_string()),
@@ -127,6 +129,8 @@ mod tests {
                     grinder: None,
                     dripper: "Hario Switch".to_string(),
                     filter: None,
+                    brew_style: BrewStyle::Iced,
+                    ice_g: Some(100.0),
                     is_switch_dripper: true,
                     grind: recipe.grind.clone(),
                     water_temp_min_c: Some(90.0),
@@ -144,6 +148,8 @@ mod tests {
             .unwrap();
         assert_eq!(updated.name, "Switch Revised");
         assert!(updated.grinder.is_none());
+        assert_eq!(updated.brew_style, BrewStyle::Iced);
+        assert_eq!(updated.ice_g, Some(100.0));
         assert_eq!(updated.total_time_min_sec, Some(150));
         assert_eq!(updated.total_time_max_sec, None);
         // Updating a recipe must NOT auto-save equipment either.
@@ -268,7 +274,11 @@ mod tests {
         let device_b = SqliteRepository::connect_in_memory().await.unwrap();
 
         let recipe = device_a
-            .create_recipe(sample_recipe_req("Kalita Wave"))
+            .create_recipe(CreateRecipeRequest {
+                brew_style: BrewStyle::Iced,
+                ice_g: Some(100.0),
+                ..sample_recipe_req("Kalita Wave")
+            })
             .await
             .unwrap();
         let _dripper = device_a
@@ -318,6 +328,11 @@ mod tests {
             device_b.list_recipes().await.unwrap()[0].total_time_max_sec,
             Some(165)
         );
+        assert_eq!(
+            device_b.list_recipes().await.unwrap()[0].brew_style,
+            BrewStyle::Iced
+        );
+        assert_eq!(device_b.list_recipes().await.unwrap()[0].ice_g, Some(100.0));
         let synced_beans = device_b.list_beans().await.unwrap();
         assert_eq!(synced_beans.len(), 1);
         assert!(synced_beans[0].is_archived);
@@ -422,6 +437,71 @@ mod tests {
         assert_eq!(
             repo.get_bean(bean.id).await.unwrap().roastery.as_deref(),
             Some("Momos Busan")
+        );
+    }
+
+    #[tokio::test]
+    async fn sqlite_reconciles_crlf_migration_checksums_but_rejects_tampered_sql() {
+        use sqlx::migrate::Migration;
+        use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+        use std::borrow::Cow;
+
+        let temp_dir = tempfile::tempdir().unwrap();
+        let db_path = temp_dir.path().join("migration_eol.db");
+        let _repo = SqliteRepository::connect_path(&db_path).await.unwrap();
+        drop(_repo);
+
+        let migrator = sqlx::migrate!("./migrations");
+        let m1 = migrator.iter().find(|m| m.version == 1).unwrap();
+        let crlf_sql = m1.sql.replace("\r\n", "\n").replace('\n', "\r\n");
+        let crlf_checksum = Migration::new(
+            m1.version,
+            m1.description.clone(),
+            m1.migration_type,
+            Cow::Owned(crlf_sql),
+            m1.no_tx,
+        )
+        .checksum;
+
+        let opts = SqliteConnectOptions::new().filename(&db_path);
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(opts)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE _sqlx_migrations SET checksum = ?1 WHERE version = 1")
+            .bind(crlf_checksum.as_ref())
+            .execute(&pool)
+            .await
+            .unwrap();
+        pool.close().await;
+
+        // Reconnecting automatically reconciles CRLF checksum -> LF checksum
+        let reconciled = SqliteRepository::connect_path(&db_path).await;
+        assert!(
+            reconciled.is_ok(),
+            "expected CRLF checksum to reconcile cleanly: {reconciled:?}"
+        );
+        drop(reconciled);
+
+        // Tampered non-EOL checksum must still be rejected
+        let opts = SqliteConnectOptions::new().filename(&db_path);
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(opts)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE _sqlx_migrations SET checksum = ?1 WHERE version = 1")
+            .bind(vec![0u8; 48])
+            .execute(&pool)
+            .await
+            .unwrap();
+        pool.close().await;
+
+        let err = SqliteRepository::connect_path(&db_path).await;
+        assert!(
+            matches!(err, Err(StorageError::Migration(_))),
+            "expected tampered checksum to fail with Migration error, got {err:?}"
         );
     }
 }

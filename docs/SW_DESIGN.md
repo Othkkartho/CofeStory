@@ -73,6 +73,8 @@ CofeStoryProject/
 | `grinder` | `Option<String>` | 그라인더 모델명 | 선택 (기물 선택 또는 임의 입력, 자동 등록 안 함) |
 | `dripper` | `String` | 드리퍼 모델명 | 필수 (기물 선택 또는 임의 입력, 자동 등록 안 함) |
 | `filter` | `Option<String>` | 필터명 | 선택 (기물 선택 또는 임의 입력, 자동 등록 안 함) |
+| `brew_style` | `BrewStyle` | 추출 방식 (`hot` / `iced`) | 기본 `hot` |
+| `ice_g` | `Option<f64>` | 얼음 양 (g, 아이스 레시피 전용) | 선택, `> 0` (`hot`일 때 `None` 정규화) |
 | `is_switch_dripper` | `bool` | 스위치/침출식 밸브 드리퍼 여부 | 기본 `false` |
 | `grind` | `GrindSpec` | 분쇄도 최소/최대 및 마이크론(µm) 최소/최대 | 선택 |
 | `water_temp_min_c` / `max_c` | `Option<f64>` | 물 온도 범위 (°C) | 선택, `0..=100` |
@@ -100,7 +102,8 @@ CofeStoryProject/
 **자동 계산 파생 필드 (Core 로직, DB 비저장):**
 
 * `ref_total_water_g`: $\sum \text{pours.water\_g}$
-* `ref_ratio`: `ref_total_water_g / ref_coffee_g` (표시 형식: `1 : 15.0`)
+* `effective_ice_g` / `ref_total_liquid_g`: `iced`일 때 `ice_g`(미입력 시 `0.0`) 및 `ref_total_water_g + effective_ice_g`
+* `ref_ratio`: `ref_total_liquid_g / ref_coffee_g` (표시 형식: `1 : 15.0`, 핫 레시피는 기존 `ref_total_water_g / ref_coffee_g`와 동일)
 * `pour_summary`: 예) `4차 | 물: 45-60-60-75g | 간격: 45-45-45초` (1차 단일 추출 시 `간격: -`)
 * `cumulative_water_schedule`: 브루잉 타이머용 차수별 시작 시각(`start_sec`), 차수 물량(`water_g`), 누적 목표 물량(`cumulative_water_g`) 리스트
 

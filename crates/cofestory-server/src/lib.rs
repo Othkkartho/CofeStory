@@ -80,9 +80,9 @@ mod tests {
     use axum::body::Body;
     use axum::http::{Request, StatusCode, header};
     use cofestory_core::{
-        Bean, CloudBackendConfig, CreateBeanRequest, CreateCuppingNoteRequest, CreateRecipeRequest,
-        CuppingNote, CuppingScores, EquipmentItem, GrindSpec, PourStep, Recipe, RoastLevel,
-        SyncResultDto,
+        Bean, BrewStyle, CloudBackendConfig, CreateBeanRequest, CreateCuppingNoteRequest,
+        CreateRecipeRequest, CuppingNote, CuppingScores, EquipmentItem, GrindSpec, PourStep,
+        Recipe, RoastLevel, SyncResultDto,
     };
     use http_body_util::BodyExt;
     use tower::ServiceExt;
@@ -132,6 +132,8 @@ mod tests {
             grinder: None,
             dripper: "Hario V60".to_string(),
             filter: Some("Cafec Abaca".to_string()),
+            brew_style: BrewStyle::Hot,
+            ice_g: None,
             is_switch_dripper: false,
             grind: GrindSpec {
                 min_setting: Some("22".to_string()),
