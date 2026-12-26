@@ -6,9 +6,10 @@ use axum::http::{HeaderValue, StatusCode, Uri, header};
 use axum::response::{Html, IntoResponse, Response};
 use cofestory_core::{
     Bean, CloudBackendConfig, CreateBeanRequest, CreateCuppingNoteRequest, CreateEquipmentRequest,
-    CreateRecipeRequest, CuppingNote, EquipmentItem, EquipmentKind, HealthStatus, NoteFilter,
-    Recipe, RoastLevel, SyncResultDto, SyncSnapshot, UpdateBeanRequest, UpdateCuppingNoteRequest,
-    UpdateEquipmentRequest, UpdateRecipeRequest,
+    CreateRecipeRequest, CreateRoasteryRequest, CuppingNote, EquipmentItem, EquipmentKind,
+    HealthStatus, NoteFilter, Recipe, RoastLevel, Roastery, SyncResultDto, SyncSnapshot,
+    UpdateBeanRequest, UpdateCuppingNoteRequest, UpdateEquipmentRequest, UpdateRecipeRequest,
+    UpdateRoasteryRequest,
 };
 use cofestory_storage::{CloudSyncService, SqliteRepository, StorageRepository};
 use rust_embed::RustEmbed;
@@ -238,6 +239,38 @@ pub async fn delete_bean(
     Path(id): Path<Uuid>,
 ) -> Result<StatusCode, ApiError> {
     state.repo.delete_bean(id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn list_roasteries(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<Roastery>>, ApiError> {
+    Ok(Json(state.repo.list_roasteries().await?))
+}
+
+pub async fn create_roastery(
+    State(state): State<AppState>,
+    Json(req): Json<CreateRoasteryRequest>,
+) -> Result<(StatusCode, Json<Roastery>), ApiError> {
+    Ok((
+        StatusCode::CREATED,
+        Json(state.repo.create_roastery(req).await?),
+    ))
+}
+
+pub async fn update_roastery(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    Json(req): Json<UpdateRoasteryRequest>,
+) -> Result<Json<Roastery>, ApiError> {
+    Ok(Json(state.repo.update_roastery(id, req).await?))
+}
+
+pub async fn delete_roastery(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+) -> Result<StatusCode, ApiError> {
+    state.repo.delete_roastery(id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

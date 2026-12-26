@@ -47,6 +47,10 @@ pub fn run() {
             commands::create_bean,
             commands::update_bean,
             commands::delete_bean,
+            commands::list_roasteries,
+            commands::create_roastery,
+            commands::update_roastery,
+            commands::delete_roastery,
             commands::export_sync_snapshot,
             commands::run_cloud_sync,
         ]);

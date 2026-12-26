@@ -58,6 +58,14 @@ pub fn build_router(repo: Arc<SqliteRepository>) -> Router {
             "/api/beans/{id}",
             put(routes::update_bean).delete(routes::delete_bean),
         )
+        .route(
+            "/api/roasteries",
+            get(routes::list_roasteries).post(routes::create_roastery),
+        )
+        .route(
+            "/api/roasteries/{id}",
+            put(routes::update_roastery).delete(routes::delete_roastery),
+        )
         .route("/api/sync/export", get(routes::export_sync))
         .route("/api/sync/run", post(routes::run_sync))
         .fallback(routes::static_handler)
@@ -260,5 +268,6 @@ mod tests {
         assert_eq!(sync_result.report.notes_total, 1);
         assert_eq!(sync_result.report.beans_total, 1);
         assert_eq!(sync_result.report.equipment_total, 3);
+        assert_eq!(sync_result.report.roasteries_total, 1);
     }
 }
