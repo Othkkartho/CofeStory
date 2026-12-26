@@ -45,10 +45,20 @@ pub fn BrewTimerView(
     });
 
     let total_guide_sec = Memo::new(move |_| {
+        if let Some(t) = active_recipe.get().and_then(|r| r.total_time_min_sec) {
+            return t;
+        }
         schedule
             .get()
             .last()
-            .map(|p| p.start_sec.saturating_add(45))
+            .map(|p| {
+                let wait = if p.interval_sec > 0 {
+                    p.interval_sec
+                } else {
+                    45
+                };
+                p.start_sec.saturating_add(wait)
+            })
             .unwrap_or(180)
     });
 
@@ -235,7 +245,8 @@ pub fn BrewTimerView(
                         <div class="card stack">
                             <h2 class="card-title">"차수별 가이드"</h2>
                             <ol class="step-list">
-                                {pts.into_iter().enumerate().map(|(idx, pt)| {
+                                {pts.clone().into_iter().enumerate().map(|(idx, pt)| {
+                                    let total_steps = pts.len();
                                     let is_active = idx == current_idx && elapsed > 0;
                                     let is_done = idx < current_idx;
                                     let cls = if is_active {
@@ -245,6 +256,13 @@ pub fn BrewTimerView(
                                     } else {
                                         "step-item"
                                     };
+                                    let wait_cue = if idx + 1 < total_steps {
+                                        Some(format!("다음 차수까지 {}초", pt.interval_sec))
+                                    } else if pt.interval_sec > 0 {
+                                        Some(format!("완료까지 {}초 대기", pt.interval_sec))
+                                    } else {
+                                        None
+                                    };
                                     view! {
                                         <li class=cls>
                                             <div class="stack" style="gap: 0.25rem;">
@@ -252,6 +270,7 @@ pub fn BrewTimerView(
                                                     {format!("{}차 · 시작 {}", pt.step_order, format_duration_mmss(pt.start_sec))}
                                                 </span>
                                                 <div class="metric-strip">
+                                                    {wait_cue.map(|c| view! { <span class="metric-chip">{c}</span> })}
                                                     {pt.water_temp_c.map(|t| view! { <span class="metric-chip warn">{format!("{t:.1}°C")}</span> })}
                                                     {pt.agitate.then(|| view! {
                                                         <span class="metric-chip warn">

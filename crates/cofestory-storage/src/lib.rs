@@ -73,11 +73,11 @@ mod tests {
                     switch_state: Some(SwitchState::Closed),
                     switch_open_after_sec: Some(40),
                     water_temp_c: Some(93.0),
-                    ..simple_pour(1, 45.0, 0)
+                    ..simple_pour(1, 45.0, 45)
                 },
                 simple_pour(2, 60.0, 45),
                 simple_pour(3, 60.0, 45),
-                simple_pour(4, 75.0, 45),
+                simple_pour(4, 75.0, 5),
             ],
             memo: Some("4:6 hybrid".to_string()),
         }
@@ -858,5 +858,98 @@ mod tests {
         ));
 
         server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn sqlite_migrates_legacy_pour_intervals_v1_to_v2_idempotently() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let db_path = temp_dir.path().join("legacy_intervals.db");
+
+        // Initialize schema at latest migration
+        let repo = SqliteRepository::connect_path(&db_path).await.unwrap();
+        let r1 = repo
+            .create_recipe(sample_recipe_req("Legacy With Total"))
+            .await
+            .unwrap();
+        let r2 = repo
+            .create_recipe(sample_recipe_req("Legacy No Total"))
+            .await
+            .unwrap();
+        drop(repo);
+
+        // Overwrite rows with v1 ("since previous pour") payloads and pour_interval_v2 = 0
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(sqlx::sqlite::SqliteConnectOptions::new().filename(&db_path))
+            .await
+            .unwrap();
+
+        let v1_with_total = serde_json::to_string(&vec![
+            simple_pour(1, 90.0, 0),
+            simple_pour(2, 80.0, 40),
+            simple_pour(3, 80.0, 40),
+        ])
+        .unwrap();
+        sqlx::query(
+            "UPDATE recipes SET pours_json = ?1, total_time_min_sec = 140, total_time_max_sec = NULL, pour_interval_v2 = 0 WHERE id = ?2",
+        )
+        .bind(v1_with_total)
+        .bind(r1.id.to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let v1_no_total = serde_json::to_string(&vec![
+            simple_pour(1, 60.0, 0),
+            simple_pour(2, 60.0, 30),
+            simple_pour(3, 160.0, 45),
+        ])
+        .unwrap();
+        sqlx::query(
+            "UPDATE recipes SET pours_json = ?1, total_time_min_sec = NULL, total_time_max_sec = NULL, pour_interval_v2 = 0 WHERE id = ?2",
+        )
+        .bind(v1_no_total)
+        .bind(r2.id.to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+        pool.close().await;
+
+        // First reopen migrates v1 -> v2
+        let repo = SqliteRepository::connect_path(&db_path).await.unwrap();
+        let m1 = repo.get_recipe(r1.id).await.unwrap();
+        let m2 = repo.get_recipe(r2.id).await.unwrap();
+        assert_eq!(
+            m1.pours.iter().map(|p| p.interval_sec).collect::<Vec<_>>(),
+            vec![40, 40, 60]
+        );
+        assert_eq!(
+            m2.pours.iter().map(|p| p.interval_sec).collect::<Vec<_>>(),
+            vec![30, 45, 0]
+        );
+        assert_eq!(m1.updated_at, r1.updated_at);
+        assert_eq!(m2.updated_at, r2.updated_at);
+        drop(repo);
+
+        // Second reopen must be a no-op (idempotent)
+        let repo2 = SqliteRepository::connect_path(&db_path).await.unwrap();
+        let m1_again = repo2.get_recipe(r1.id).await.unwrap();
+        let m2_again = repo2.get_recipe(r2.id).await.unwrap();
+        assert_eq!(
+            m1_again
+                .pours
+                .iter()
+                .map(|p| p.interval_sec)
+                .collect::<Vec<_>>(),
+            vec![40, 40, 60]
+        );
+        assert_eq!(
+            m2_again
+                .pours
+                .iter()
+                .map(|p| p.interval_sec)
+                .collect::<Vec<_>>(),
+            vec![30, 45, 0]
+        );
     }
 }

@@ -94,10 +94,12 @@ CofeStoryProject/
 
 * `step_order: u8` (차수: 1부터 순차 증가)
 * `water_g: f64` (해당 차수에 붓는 물의 양, g, `> 0`)
-* `interval_sec: u32` (이전 차수와의 시간 간격/대기 시간, 초)
-  * **1차(뜸들이기/블룸)**는 항상 `interval_sec = 0`입니다.
-  * **2~N차**는 직전 차수 시작 시점으로부터의 경과/대기 시간을 기록합니다.
-  * 따라서 4차 추출 레시피는 물량 4개(`45-60-60-75g`)와 간격 3개(`45-45-45초`)로 표현됩니다.
+* `interval_sec: u32` (다음 차수 간격 / 마지막 차수 완료 대기 시간, 초)
+  * **1~(N-1)차**: 해당 차수 시작 시점부터 **다음 차수** 시작까지 기다리는 시간(초)입니다.
+  * **마지막 차수(N차)**: 마지막 푸어 후 **추출 완료**까지 기다리는 시간(초)입니다(`0` 또는 미입력 시 미지정).
+  * **양방향 자동 계산 (`reconcile_timing_fields`)**:
+    * 모든 차수의 간격(마지막 차수 `> 0`)이 입력되고 총 추출 시간이 비어 있으면 합계를 `total_time_min_sec`에 자동 반영합니다.
+    * 총 추출 시간이 입력되고 마지막 차수 대기 시간이 비어 있으면(`0`), `target_total - sum(pours[..N-1])`로 자동 계산합니다.
 * `agitate: bool` (교반 진행 여부, 기본 `false`) 및 `agitation_note: Option<String>`
 * `switch_state: Option<SwitchState>` (`open` / `closed`) 및 `switch_open_after_sec: Option<u32>`
 * `water_temp_c: Option<f64>` (특정 구간 물 온도 변경, 선택)
@@ -107,8 +109,9 @@ CofeStoryProject/
 * `ref_total_water_g`: $\sum \text{pours.water\_g}$
 * `effective_ice_g` / `ref_total_liquid_g`: `iced`일 때 `ice_g`(미입력 시 `0.0`) 및 `ref_total_water_g + effective_ice_g`
 * `ref_ratio`: `ref_total_liquid_g / ref_coffee_g` (표시 형식: `1 : 15.0`, 핫 레시피는 기존 `ref_total_water_g / ref_coffee_g`와 동일)
-* `pour_summary`: 예) `4차 | 물: 45-60-60-75g | 간격: 45-45-45초` (1차 단일 추출 시 `간격: -`)
-* `cumulative_water_schedule`: 브루잉 타이머용 차수별 시작 시각(`start_sec`), 차수 물량(`water_g`), 누적 목표 물량(`cumulative_water_g`) 리스트
+* `intervals_total_sec`: 마지막 차수 대기 시간이 `> 0`일 때 모든 `interval_sec`의 합
+* `pour_summary`: 예) `4차 | 물: 45-60-60-75g | 간격: 45-45-45-45초` (1차 단일 추출·완료 대기 미지정 시 `간격: -`)
+* `cumulative_water_schedule`: 브루잉 타이머용 차수별 시작 시각(`start_sec`), 다음 차수/완료 대기 시간(`interval_sec`), 차수 물량(`water_g`), 누적 목표 물량(`cumulative_water_g`) 리스트
 
 ### 3.2 커피 노트 (`CuppingNote`) - 변동 변수 및 평가
 

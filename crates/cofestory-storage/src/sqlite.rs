@@ -86,8 +86,65 @@ impl SqliteRepository {
         reconcile_migration_line_endings(&pool, &MIGRATOR).await?;
         MIGRATOR.run(&pool).await?;
         let repo = Self { pool };
+        repo.migrate_pour_intervals_v2().await?;
         repo.backfill_roasteries_from_beans().await?;
         Ok(repo)
+    }
+
+    /// One-time idempotent conversion of `PourStep.interval_sec` from
+    /// "seconds since previous pour" (step 1 = 0) to "seconds until next pour / finish".
+    async fn migrate_pour_intervals_v2(&self) -> Result<(), StorageError> {
+        let rows = sqlx::query(
+            "SELECT id, pours_json, total_time_min_sec, total_time_max_sec \
+             FROM recipes \
+             WHERE pour_interval_v2 = 0",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+
+        for row in rows {
+            let id: String = row.try_get("id")?;
+            let pours_json: String = row.try_get("pours_json")?;
+            let total_min: Option<u32> = row
+                .try_get::<Option<i64>, _>("total_time_min_sec")?
+                .and_then(|v| u32::try_from(v).ok());
+            let total_max: Option<u32> = row
+                .try_get::<Option<i64>, _>("total_time_max_sec")?
+                .and_then(|v| u32::try_from(v).ok());
+
+            let mut pours = serde_json::from_str::<Vec<PourStep>>(&pours_json)?;
+            if !pours.is_empty() {
+                let len = pours.len();
+                for i in 0..len.saturating_sub(1) {
+                    let next_interval = pours[i + 1].interval_sec;
+                    pours[i].interval_sec = next_interval;
+                }
+                if let Some((last, rest)) = pours.split_last_mut() {
+                    let pre_last_sum = rest
+                        .iter()
+                        .map(|s| s.interval_sec)
+                        .fold(0u32, u32::saturating_add);
+                    last.interval_sec = match total_min.or(total_max) {
+                        Some(target) if target >= pre_last_sum => target - pre_last_sum,
+                        _ => 0,
+                    };
+                }
+                let updated_json = serde_json::to_string(&pours)?;
+                sqlx::query(
+                    "UPDATE recipes SET pours_json = ?1, pour_interval_v2 = 1 WHERE id = ?2",
+                )
+                .bind(updated_json)
+                .bind(id)
+                .execute(&self.pool)
+                .await?;
+            } else {
+                sqlx::query("UPDATE recipes SET pour_interval_v2 = 1 WHERE id = ?1")
+                    .bind(id)
+                    .execute(&self.pool)
+                    .await?;
+            }
+        }
+        Ok(())
     }
 
     async fn backfill_roasteries_from_beans(&self) -> Result<(), StorageError> {
@@ -236,9 +293,9 @@ impl StorageRepository for SqliteRepository {
             "INSERT INTO recipes \
              (id, name, grinder, dripper, filter, brew_style, ice_g, is_switch_dripper, grind_json, \
               water_temp_min_c, water_temp_max_c, ref_coffee_g, ref_yield_g, ref_yield_max_g, \
-              total_time_min_sec, total_time_max_sec, pours_json, memo, \
+              total_time_min_sec, total_time_max_sec, pours_json, pour_interval_v2, memo, \
               created_at, updated_at, is_deleted) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, 1, ?18, ?19, ?20, ?21)",
         )
         .bind(recipe.id.to_string())
         .bind(&recipe.name)
@@ -283,7 +340,7 @@ impl StorageRepository for SqliteRepository {
                  is_switch_dripper = ?7, grind_json = ?8, water_temp_min_c = ?9, water_temp_max_c = ?10, \
                  ref_coffee_g = ?11, ref_yield_g = ?12, ref_yield_max_g = ?13, \
                  total_time_min_sec = ?14, total_time_max_sec = ?15, \
-                 pours_json = ?16, memo = ?17, updated_at = ?18 \
+                 pours_json = ?16, pour_interval_v2 = 1, memo = ?17, updated_at = ?18 \
              WHERE id = ?19 AND is_deleted = 0",
         )
         .bind(&recipe.name)
@@ -1177,9 +1234,9 @@ impl StorageRepository for SqliteRepository {
                 "INSERT INTO recipes \
                  (id, name, grinder, dripper, filter, brew_style, ice_g, is_switch_dripper, grind_json, \
                   water_temp_min_c, water_temp_max_c, ref_coffee_g, ref_yield_g, ref_yield_max_g, \
-                  total_time_min_sec, total_time_max_sec, pours_json, memo, \
+                  total_time_min_sec, total_time_max_sec, pours_json, pour_interval_v2, memo, \
                   created_at, updated_at, is_deleted) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, 1, ?18, ?19, ?20, ?21) \
                  ON CONFLICT(id) DO UPDATE SET \
                    name = excluded.name, \
                    grinder = excluded.grinder, \
@@ -1197,6 +1254,7 @@ impl StorageRepository for SqliteRepository {
                    total_time_min_sec = excluded.total_time_min_sec, \
                    total_time_max_sec = excluded.total_time_max_sec, \
                    pours_json = excluded.pours_json, \
+                   pour_interval_v2 = 1, \
                    memo = excluded.memo, \
                    created_at = excluded.created_at, \
                    updated_at = excluded.updated_at, \

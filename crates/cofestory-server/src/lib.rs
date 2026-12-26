@@ -177,7 +177,7 @@ mod tests {
             ref_yield_max_g: None,
             total_time_min_sec: Some(150),
             total_time_max_sec: Some(170),
-            pours: vec![simple_pour(1, 45.0, 0), simple_pour(2, 195.0, 45)],
+            pours: vec![simple_pour(1, 45.0, 45), simple_pour(2, 195.0, 0)],
             memo: None,
         };
         let res = app
@@ -211,6 +211,7 @@ mod tests {
         assert!(equipment.is_empty());
         assert_eq!(recipe.total_time_min_sec, Some(150));
         assert_eq!(recipe.total_time_max_sec, Some(170));
+        assert_eq!(recipe.pours[1].interval_sec, 105);
 
         // Create bean
         let bean_req = CreateBeanRequest {

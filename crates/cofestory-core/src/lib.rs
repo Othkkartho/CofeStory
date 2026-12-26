@@ -83,7 +83,7 @@ mod tests {
                         switch_state: Some(SwitchState::Closed),
                         switch_open_after_sec: Some(40),
                         water_temp_c: Some(93.0),
-                        ..simple_pour(1, 45.0, 0)
+                        ..simple_pour(1, 45.0, 45)
                     },
                     PourStep {
                         switch_state: Some(SwitchState::Open),
@@ -114,8 +114,10 @@ mod tests {
         assert_eq!(recipe.ref_ratio_formatted(), "1 : 15.0");
         assert_eq!(
             recipe.pour_summary(),
-            "4차 | 물: 45-60-60-75g | 간격: 45-45-45초"
+            "4차 | 물: 45-60-60-75g | 간격: 45-45-45-45초"
         );
+        assert_eq!(recipe.total_time_min_sec, Some(180));
+        assert_eq!(recipe.intervals_total_sec(), Some(180));
 
         let schedule = recipe.cumulative_water_schedule();
         assert_eq!(schedule.len(), 4);
@@ -223,7 +225,7 @@ mod tests {
             })
         ));
 
-        let bad_first_interval = Recipe::from_create_request(
+        let bad_total_time = Recipe::from_create_request(
             CreateRecipeRequest {
                 name: "Bad".to_string(),
                 grinder: None,
@@ -238,16 +240,23 @@ mod tests {
                 ref_coffee_g: 15.0,
                 ref_yield_g: None,
                 ref_yield_max_g: None,
-                total_time_min_sec: None,
+                total_time_min_sec: Some(60),
                 total_time_max_sec: None,
-                pours: vec![simple_pour(1, 50.0, 30)],
+                pours: vec![
+                    simple_pour(1, 50.0, 45),
+                    simple_pour(2, 100.0, 45),
+                    simple_pour(3, 90.0, 0),
+                ],
                 memo: None,
             },
             now,
         );
         assert!(matches!(
-            bad_first_interval,
-            Err(CoreError::InvalidFirstPourInterval { actual: 30 })
+            bad_total_time,
+            Err(CoreError::InvalidTotalTime {
+                total_sec: 60,
+                min_required_sec: 90
+            })
         ));
     }
 
@@ -910,9 +919,9 @@ mod tests {
             total_time_min_sec: None,
             total_time_max_sec: None,
             pours: vec![
-                simple_pour(1, 40.0, 0),
+                simple_pour(1, 40.0, 40),
                 simple_pour(2, 60.0, 40),
-                simple_pour(3, 60.0, 40),
+                simple_pour(3, 60.0, 0),
             ],
             memo: None,
         };
@@ -982,5 +991,98 @@ mod tests {
         assert!(quota.paused_date.is_none());
         assert!(quota.override_approved_date.is_none());
         assert!(quota.last_error_status.is_none());
+    }
+
+    #[test]
+    fn recipe_next_pour_interval_and_total_time_auto_reconciliation() {
+        let now = sample_time();
+        let make = |pours, min_s, max_s| {
+            Recipe::from_create_request(
+                CreateRecipeRequest {
+                    name: "Interval Test".to_string(),
+                    grinder: None,
+                    dripper: "V60".to_string(),
+                    filter: None,
+                    brew_style: BrewStyle::Hot,
+                    ice_g: None,
+                    is_switch_dripper: false,
+                    grind: GrindSpec::default(),
+                    water_temp_min_c: None,
+                    water_temp_max_c: None,
+                    ref_coffee_g: 16.0,
+                    ref_yield_g: None,
+                    ref_yield_max_g: None,
+                    total_time_min_sec: min_s,
+                    total_time_max_sec: max_s,
+                    pours,
+                    memo: None,
+                },
+                now,
+            )
+            .unwrap()
+        };
+
+        // 1. All intervals filled, total time empty -> auto-fill total time
+        let auto_total = make(
+            vec![
+                simple_pour(1, 90.0, 40),
+                simple_pour(2, 80.0, 40),
+                simple_pour(3, 80.0, 60),
+            ],
+            None,
+            None,
+        );
+        assert_eq!(auto_total.total_time_min_sec, Some(140));
+        assert_eq!(auto_total.total_time_formatted().as_deref(), Some("02:20"));
+        let sched = auto_total.cumulative_water_schedule();
+        assert_eq!(
+            sched.iter().map(|p| p.start_sec).collect::<Vec<_>>(),
+            vec![0, 40, 80]
+        );
+
+        // 2. Total time entered, last interval empty (0) -> auto-fill last wait
+        let auto_last = make(
+            vec![
+                simple_pour(1, 90.0, 40),
+                simple_pour(2, 80.0, 40),
+                simple_pour(3, 80.0, 0),
+            ],
+            Some(140),
+            None,
+        );
+        assert_eq!(auto_last.pours[2].interval_sec, 60);
+        assert_eq!(auto_last.intervals_total_sec(), Some(140));
+
+        // 3. Range total time entered, last interval 0 -> fill from min total time
+        let auto_range = make(
+            vec![
+                simple_pour(1, 80.0, 35),
+                simple_pour(2, 120.0, 50),
+                simple_pour(3, 100.0, 15),
+                simple_pour(4, 60.0, 0),
+            ],
+            Some(210),
+            Some(240),
+        );
+        assert_eq!(auto_range.pours[3].interval_sec, 110);
+
+        // 4. Single pour with total time -> wait equals total time
+        let single = make(vec![simple_pour(1, 240.0, 0)], Some(150), None);
+        assert_eq!(single.pours[0].interval_sec, 150);
+
+        // 5. Neither final wait nor total time specified -> both remain unset
+        let unset = make(
+            vec![
+                simple_pour(1, 90.0, 40),
+                simple_pour(2, 80.0, 40),
+                simple_pour(3, 80.0, 0),
+            ],
+            None,
+            None,
+        );
+        assert_eq!(unset.pours[2].interval_sec, 0);
+        assert_eq!(unset.total_time_min_sec, None);
+        assert_eq!(unset.intervals_total_sec(), None);
+        assert_eq!(unset.pour_summary(), "3차 | 물: 90-80-80g | 간격: 40-40초");
     }
 }

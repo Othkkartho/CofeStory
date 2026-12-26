@@ -140,8 +140,10 @@ impl GrindSpec {
 
 /// A single pour step within a fixed pour-over recipe.
 ///
-/// Step 1 (bloom) always has `interval_sec = 0`. Subsequent steps record the
-/// wait/interval seconds since the start of the previous pour step.
+/// For steps `1..N-1`, `interval_sec` records the wait seconds from this pour
+/// until the next pour step starts. For the final step `N`, `interval_sec`
+/// records the wait seconds after the final pour until brew completion (`0`
+/// means unspecified).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PourStep {
     pub step_order: u8,
@@ -313,7 +315,7 @@ impl Recipe {
             None
         };
 
-        let recipe = Self {
+        let mut recipe = Self {
             id: Uuid::new_v4(),
             name: req.name.trim().to_string(),
             grinder: normalize_optional(req.grinder),
@@ -336,6 +338,7 @@ impl Recipe {
             updated_at: now,
             is_deleted: false,
         };
+        recipe.reconcile_timing_fields();
         recipe.validate()?;
         Ok(recipe)
     }
@@ -381,9 +384,39 @@ impl Recipe {
             .collect();
         candidate.memo = normalize_optional(req.memo);
         candidate.updated_at = now;
+        candidate.reconcile_timing_fields();
         candidate.validate()?;
         *self = candidate;
         Ok(())
+    }
+
+    /// Reconciles pour intervals and total brew time bidirectionally:
+    /// - If total time is omitted and the final step wait time is specified,
+    ///   auto-fills `total_time_min_sec` with the sum of all step intervals.
+    /// - If total time is specified and the final step wait time is `0` (empty),
+    ///   auto-fills the final step wait time with `target_total - last_start`.
+    fn reconcile_timing_fields(&mut self) {
+        let Some((last, rest)) = self.pours.split_last_mut() else {
+            return;
+        };
+        let pre_last_sum = rest
+            .iter()
+            .map(|s| s.interval_sec)
+            .fold(0u32, u32::saturating_add);
+        if self.total_time_min_sec.is_none()
+            && self.total_time_max_sec.is_none()
+            && last.interval_sec > 0
+        {
+            let total = pre_last_sum.saturating_add(last.interval_sec);
+            if total > 0 {
+                self.total_time_min_sec = Some(total);
+            }
+        } else if last.interval_sec == 0
+            && let Some(target) = self.total_time_min_sec.or(self.total_time_max_sec)
+            && target >= pre_last_sum
+        {
+            last.interval_sec = target - pre_last_sum;
+        }
     }
 
     /// Validates all domain invariants for this recipe.
@@ -452,14 +485,25 @@ impl Recipe {
                     actual: step.step_order,
                 });
             }
-            if idx == 0 && step.interval_sec != 0 {
-                return Err(CoreError::InvalidFirstPourInterval {
-                    actual: step.interval_sec,
-                });
-            }
             validate_positive("pours.water_g", step.water_g)?;
             if let Some(t) = step.water_temp_c {
                 validate_water_temp(t)?;
+            }
+        }
+
+        if let Some(min_total) = self.total_time_min_sec.or(self.total_time_max_sec)
+            && let Some((_, rest)) = self.pours.split_last()
+            && !rest.is_empty()
+        {
+            let last_start = rest
+                .iter()
+                .map(|s| s.interval_sec)
+                .fold(0u32, u32::saturating_add);
+            if min_total < last_start {
+                return Err(CoreError::InvalidTotalTime {
+                    total_sec: min_total,
+                    min_required_sec: last_start,
+                });
             }
         }
 
@@ -579,9 +623,24 @@ impl Recipe {
         }
     }
 
+    /// Total duration computed from all pour intervals when the final step wait
+    /// time is specified (`> 0`).
+    pub fn intervals_total_sec(&self) -> Option<u32> {
+        let last = self.pours.last()?;
+        if last.interval_sec == 0 {
+            return None;
+        }
+        let sum = self
+            .pours
+            .iter()
+            .map(|step| step.interval_sec)
+            .fold(0u32, u32::saturating_add);
+        (sum > 0).then_some(sum)
+    }
+
     /// Summary string for the recipe pour sequence.
     ///
-    /// Example: `"4차 | 물: 45-60-60-75g | 간격: 45-45-45초"`.
+    /// Example: `"4차 | 물: 45-60-60-75g | 간격: 45-45-45-45초"`.
     pub fn pour_summary(&self) -> String {
         let count = self.pours.len();
         let waters = self
@@ -591,17 +650,19 @@ impl Recipe {
             .collect::<Vec<_>>()
             .join("-");
 
-        let intervals = if count <= 1 {
+        let mut interval_parts = Vec::new();
+        if let Some((last, rest)) = self.pours.split_last() {
+            for step in rest {
+                interval_parts.push(step.interval_sec.to_string());
+            }
+            if last.interval_sec > 0 {
+                interval_parts.push(last.interval_sec.to_string());
+            }
+        }
+        let intervals = if interval_parts.is_empty() {
             "-".to_string()
         } else {
-            let joined = self
-                .pours
-                .iter()
-                .skip(1)
-                .map(|step| step.interval_sec.to_string())
-                .collect::<Vec<_>>()
-                .join("-");
-            format!("{joined}초")
+            format!("{}초", interval_parts.join("-"))
         };
 
         format!("{count}차 | 물: {waters}g | 간격: {intervals}")
@@ -614,15 +675,13 @@ impl Recipe {
 
         self.pours
             .iter()
-            .enumerate()
-            .map(|(idx, step)| {
-                if idx > 0 {
-                    elapsed_sec = elapsed_sec.saturating_add(step.interval_sec);
-                }
+            .map(|step| {
+                let start_sec = elapsed_sec;
+                elapsed_sec = elapsed_sec.saturating_add(step.interval_sec);
                 cumulative_water_g += step.water_g;
                 PourSchedulePoint {
                     step_order: step.step_order,
-                    start_sec: elapsed_sec,
+                    start_sec,
                     interval_sec: step.interval_sec,
                     water_g: step.water_g,
                     cumulative_water_g,

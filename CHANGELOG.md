@@ -19,8 +19,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Searchable Recipe & Bean selectors (`SearchableSelect`)**: upgraded the Coffee Note editor's base recipe and bean selectors and the Coffee Note list's recipe filter to searchable dropdowns matching the existing `ComboBox` design.
 - **Stacked Coffee Note textareas**: placed `향미 노트` directly above `커피 메모` instead of side-by-side.
 - **Streamlined list cards + Coffee Note `자세히 보기` modal**:
-  - Recipe cards show title, coffee/water(/ice)/ratio/grind chips, and a compact chronological `PourTimeline` (full details stay in `자세히 보기`).
+  - Recipe cards show only concise brew summary chips (`N차`, `원두 Ng`, `물 Ng`, `얼음 Ng` when iced, `1 : N`, `총 추출 시간`) and `분쇄도` (full chronological `PourTimeline` stays in `자세히 보기`).
+  - Removed the `복제` button from Recipe list cards and detail modal; upgraded the New Recipe editor's template selector to a searchable `SearchableSelect` that immediately loads the selected recipe.
   - Coffee Note cards use `"{제품 이름} - {섭취 일자}"` titles and show only recipe, consumed date, roastery, coffee memo, and numeric scores (`종합`, `향`, `산미`, `단맛`, `쓴맛`) alongside the 4-axis radar chart; all remaining brew variables, diffs, and flavor notes open in a native `<dialog>` **`자세히 보기`** modal.
+- **Next-pour interval semantics & automatic total brew time reconciliation (`0010_v0_2_4_pour_interval_shift.sql`)**:
+  - Shifted `PourStep.interval_sec` down by 1 step so step `k` (`1..N-1`) stores the wait time until step `k+1` (**다음 차수 간격**) and the last step stores wait time until brew completion (**완료 대기**).
+  - Entering all intervals (including final wait) automatically fills total brew time; entering total brew time while leaving final wait blank automatically calculates the final step wait time on save (and previews it live).
+  - Existing recipes are migrated cleanly and idempotently (`pour_interval_v2`) without modifying `updated_at`.
+  - Updated `BrewTimerView` total guide calculation and step wait cues to match the new semantics.
 - **Run Test CI only on Pull Requests**: removed the `push` (`main`) trigger from `.github/workflows/ci.yml` so merging into `main` triggers only `.github/workflows/release.yml`, while opening or updating PRs to `main` runs the CI test matrix.
 
 ### Fixed
