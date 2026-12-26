@@ -50,6 +50,8 @@ mod tests {
             ref_coffee_g: 16.0,
             ref_yield_g: Some(210.0),
             ref_yield_max_g: None,
+            total_time_min_sec: Some(140),
+            total_time_max_sec: Some(165),
             pours: vec![
                 PourStep {
                     agitate: true,
@@ -111,35 +113,11 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(repo.list_recipes().await.unwrap().len(), 1);
+        assert_eq!(recipe.total_time_min_sec, Some(140));
+        assert_eq!(recipe.total_time_max_sec, Some(165));
 
-        // Equipment auto-saved from recipe (dripper + grinder + filter)
-        assert_eq!(
-            repo.list_equipment(Some(EquipmentKind::Dripper))
-                .await
-                .unwrap()
-                .len(),
-            1
-        );
-        assert!(
-            repo.list_equipment(Some(EquipmentKind::Dripper))
-                .await
-                .unwrap()[0]
-                .is_switch
-        );
-        assert_eq!(
-            repo.list_equipment(Some(EquipmentKind::Grinder))
-                .await
-                .unwrap()
-                .len(),
-            1
-        );
-        assert_eq!(
-            repo.list_equipment(Some(EquipmentKind::Filter))
-                .await
-                .unwrap()
-                .len(),
-            1
-        );
+        // Creating a recipe must NOT auto-save equipment.
+        assert!(repo.list_equipment(None).await.unwrap().is_empty());
 
         let updated = repo
             .update_recipe(
@@ -147,7 +125,7 @@ mod tests {
                 UpdateRecipeRequest {
                     name: "Switch Revised".to_string(),
                     grinder: None,
-                    dripper: "Hario Switch".to_string(), // case-insensitive duplicate should not add row
+                    dripper: "Hario Switch".to_string(),
                     filter: None,
                     is_switch_dripper: true,
                     grind: recipe.grind.clone(),
@@ -156,6 +134,8 @@ mod tests {
                     ref_coffee_g: 16.0,
                     ref_yield_g: Some(205.0),
                     ref_yield_max_g: None,
+                    total_time_min_sec: Some(150),
+                    total_time_max_sec: None,
                     pours: recipe.pours.clone(),
                     memo: Some("Updated".to_string()),
                 },
@@ -164,13 +144,10 @@ mod tests {
             .unwrap();
         assert_eq!(updated.name, "Switch Revised");
         assert!(updated.grinder.is_none());
-        assert_eq!(
-            repo.list_equipment(Some(EquipmentKind::Dripper))
-                .await
-                .unwrap()
-                .len(),
-            1
-        );
+        assert_eq!(updated.total_time_min_sec, Some(150));
+        assert_eq!(updated.total_time_max_sec, None);
+        // Updating a recipe must NOT auto-save equipment either.
+        assert!(repo.list_equipment(None).await.unwrap().is_empty());
 
         let bean = repo
             .create_bean(CreateBeanRequest {
@@ -223,7 +200,7 @@ mod tests {
         let snap = repo.export_snapshot().await.unwrap();
         assert!(snap.beans.iter().any(|b| b.id == mixed_bean.id));
 
-        // Creating note auto-saves new filter "Cafec T-90"
+        // Creating note auto-saves grinder "Comandante C40" and filter "Cafec T-90"
         let note_eth = repo
             .create_note(sample_note_req(
                 recipe.id,
@@ -237,7 +214,14 @@ mod tests {
                 .await
                 .unwrap()
                 .len(),
-            2
+            1
+        );
+        assert_eq!(
+            repo.list_equipment(Some(EquipmentKind::Grinder))
+                .await
+                .unwrap()
+                .len(),
+            1
         );
 
         let _note_col = repo
@@ -287,6 +271,17 @@ mod tests {
             .create_recipe(sample_recipe_req("Kalita Wave"))
             .await
             .unwrap();
+        let _dripper = device_a
+            .create_equipment(cofestory_core::CreateEquipmentRequest {
+                kind: EquipmentKind::Dripper,
+                name: "Kalita Wave".to_string(),
+                is_switch: false,
+                dripper_shape: Some(cofestory_core::DripperShape::FlatBottom),
+                filter_shape: None,
+                memo: None,
+            })
+            .await
+            .unwrap();
         let _bean = device_a
             .create_bean(CreateBeanRequest {
                 name: "Kenya AA".to_string(),
@@ -314,6 +309,14 @@ mod tests {
         assert_eq!(
             device_b.list_recipes().await.unwrap()[0].ref_yield_g,
             Some(210.0)
+        );
+        assert_eq!(
+            device_b.list_recipes().await.unwrap()[0].total_time_min_sec,
+            Some(140)
+        );
+        assert_eq!(
+            device_b.list_recipes().await.unwrap()[0].total_time_max_sec,
+            Some(165)
         );
         let synced_beans = device_b.list_beans().await.unwrap();
         assert_eq!(synced_beans.len(), 1);

@@ -152,6 +152,10 @@ pub struct Recipe {
     pub ref_yield_g: Option<f64>,
     #[serde(default)]
     pub ref_yield_max_g: Option<f64>,
+    #[serde(default)]
+    pub total_time_min_sec: Option<u32>,
+    #[serde(default)]
+    pub total_time_max_sec: Option<u32>,
     pub pours: Vec<PourStep>,
     pub memo: Option<String>,
     pub created_at: DateTime<Utc>,
@@ -181,6 +185,10 @@ pub struct CreateRecipeRequest {
     pub ref_yield_g: Option<f64>,
     #[serde(default)]
     pub ref_yield_max_g: Option<f64>,
+    #[serde(default)]
+    pub total_time_min_sec: Option<u32>,
+    #[serde(default)]
+    pub total_time_max_sec: Option<u32>,
     pub pours: Vec<PourStep>,
     pub memo: Option<String>,
 }
@@ -207,6 +215,10 @@ pub struct UpdateRecipeRequest {
     pub ref_yield_g: Option<f64>,
     #[serde(default)]
     pub ref_yield_max_g: Option<f64>,
+    #[serde(default)]
+    pub total_time_min_sec: Option<u32>,
+    #[serde(default)]
+    pub total_time_max_sec: Option<u32>,
     pub pours: Vec<PourStep>,
     pub memo: Option<String>,
 }
@@ -244,6 +256,8 @@ impl Recipe {
             ref_coffee_g: req.ref_coffee_g,
             ref_yield_g: req.ref_yield_g,
             ref_yield_max_g: req.ref_yield_max_g,
+            total_time_min_sec: req.total_time_min_sec,
+            total_time_max_sec: req.total_time_max_sec,
             pours,
             memo: normalize_optional(req.memo),
             created_at: now,
@@ -274,6 +288,8 @@ impl Recipe {
         candidate.ref_coffee_g = req.ref_coffee_g;
         candidate.ref_yield_g = req.ref_yield_g;
         candidate.ref_yield_max_g = req.ref_yield_max_g;
+        candidate.total_time_min_sec = req.total_time_min_sec;
+        candidate.total_time_max_sec = req.total_time_max_sec;
         candidate.pours = req
             .pours
             .into_iter()
@@ -308,6 +324,19 @@ impl Recipe {
         {
             return Err(CoreError::InvalidRange {
                 field: "ref_yield_g",
+            });
+        }
+        if self.total_time_min_sec == Some(0) || self.total_time_max_sec == Some(0) {
+            return Err(CoreError::NonPositiveValue {
+                field: "total_time_sec",
+                value: 0.0,
+            });
+        }
+        if let (Some(min_s), Some(max_s)) = (self.total_time_min_sec, self.total_time_max_sec)
+            && min_s > max_s
+        {
+            return Err(CoreError::InvalidRange {
+                field: "total_time_sec",
             });
         }
         self.grind.validate()?;
@@ -436,6 +465,21 @@ impl Recipe {
             (Some(a), Some(b)) if (a - b).abs() < 1e-6 => Some(format!("{}°C", format_weight(a))),
             (Some(a), Some(b)) => Some(format!("{}~{}°C", format_weight(a), format_weight(b))),
             (Some(a), None) | (None, Some(a)) => Some(format!("{}°C", format_weight(a))),
+            (None, None) => None,
+        }
+    }
+
+    /// Human-readable total brew time, e.g. `"02:30"` or `"02:20~02:45"`.
+    pub fn total_time_formatted(&self) -> Option<String> {
+        use crate::cupping_note::format_duration_mmss;
+        match (self.total_time_min_sec, self.total_time_max_sec) {
+            (Some(a), Some(b)) if a == b => Some(format_duration_mmss(a)),
+            (Some(a), Some(b)) => Some(format!(
+                "{}~{}",
+                format_duration_mmss(a),
+                format_duration_mmss(b)
+            )),
+            (Some(a), None) | (None, Some(a)) => Some(format_duration_mmss(a)),
             (None, None) => None,
         }
     }

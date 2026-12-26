@@ -1238,6 +1238,7 @@ pub fn CuppingNotesView(
                                     value=grinder
                                     options=grinder_options
                                     placeholder="선택 또는 변경 입력"
+                                    auto_save=true
                                 />
                             </div>
                             <div class="field">
@@ -1277,6 +1278,7 @@ pub fn CuppingNotesView(
                                 value=filter
                                 options=filter_options
                                 placeholder="선택 또는 변경 입력"
+                                auto_save=true
                             />
                         </div>
                         <div class="field">

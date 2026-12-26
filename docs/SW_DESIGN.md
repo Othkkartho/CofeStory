@@ -70,14 +70,15 @@ CofeStoryProject/
 | :--- | :--- | :--- | :--- |
 | `id` | `Uuid` | 레시피 고유 식별자 | PK |
 | `name` | `String` | 레시피명 (예: V60 4:6 20g) | 필수 |
-| `grinder` | `Option<String>` | 그라인더 모델명 | 선택 (입력 시 기물 자동 저장) |
-| `dripper` | `String` | 드리퍼 모델명 | 필수 (입력 시 기물 자동 저장) |
-| `filter` | `Option<String>` | 필터명 | 선택 (입력 시 기물 자동 저장) |
+| `grinder` | `Option<String>` | 그라인더 모델명 | 선택 (기물 선택 또는 임의 입력, 자동 등록 안 함) |
+| `dripper` | `String` | 드리퍼 모델명 | 필수 (기물 선택 또는 임의 입력, 자동 등록 안 함) |
+| `filter` | `Option<String>` | 필터명 | 선택 (기물 선택 또는 임의 입력, 자동 등록 안 함) |
 | `is_switch_dripper` | `bool` | 스위치/침출식 밸브 드리퍼 여부 | 기본 `false` |
 | `grind` | `GrindSpec` | 분쇄도 최소/최대 및 마이크론(µm) 최소/최대 | 선택 |
 | `water_temp_min_c` / `max_c` | `Option<f64>` | 물 온도 범위 (°C) | 선택, `0..=100` |
 | `ref_coffee_g` | `f64` | 기준 커피 양 (g) | 고정 변수, `> 0` |
 | `ref_yield_g` / `ref_yield_max_g` | `Option<f64>` | 기준 최종 추출량 범위 (g, UI 정수 입력 `최소 ~ 최대`) | 선택, `> 0`, `min <= max` (범위 내 오차 `0.0g`) |
+| `total_time_min_sec` / `total_time_max_sec` | `Option<u32>` | 총 추출 시간 (초, UI `단일 분:초` / `범위 최소~최대`) | 선택, `> 0`, `min <= max` |
 | `pours` | `Vec<PourStep>` | 차수별 물량·간격·교반·스위치·구간온도 리스트 | 1~N차 유연 지원, 최소 1개 |
 | `memo` | `Option<String>` | 레시피 메모 | 선택 |
 | `created_at` | `DateTime<Utc>` | 생성 일시 | 동기화 기준 |

@@ -1195,6 +1195,196 @@ textarea:user-invalid {
   font-size: 1.15rem;
 }
 
+/* Recipe Total Brew Time mode toggle & range input */
+.time-mode-toggle {
+  display: inline-flex;
+  gap: 0.25rem;
+  padding: 0.2rem;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface-alt);
+  border: 1px solid var(--border);
+}
+
+.time-mode-btn {
+  min-height: 30px;
+  padding: 0.2rem 0.65rem;
+  border: 0;
+  border-radius: calc(var(--radius-sm) - 2px);
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 0.8rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.time-mode-btn:hover {
+  color: var(--text-primary);
+}
+
+.time-mode-btn.active {
+  background: var(--brand);
+  color: var(--brand-text);
+}
+
+.time-single-box {
+  max-width: 240px;
+}
+
+.time-range-pair {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: 0.5rem;
+  max-width: 520px;
+}
+
+/* Chronological Pour Timeline */
+.pour-timeline {
+  list-style: none;
+  margin: 0;
+  padding: 0.25rem 0 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.pour-timeline-item {
+  display: grid;
+  grid-template-columns: 7.25rem 1.5rem minmax(0, 1fr);
+  gap: 0.55rem;
+  align-items: stretch;
+}
+
+.pour-timeline-time {
+  text-align: end;
+  font-size: 0.85rem;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+  padding-block-start: 0.22rem;
+  white-space: nowrap;
+}
+
+.pour-timeline-rail {
+  position: relative;
+  display: flex;
+  justify-content: center;
+}
+
+.pour-timeline-rail::before {
+  content: "";
+  position: absolute;
+  inset-block-start: 0.85rem;
+  inset-block-end: -0.25rem;
+  width: 2px;
+  background: var(--border-strong);
+}
+
+.pour-timeline-item:last-child .pour-timeline-rail::before {
+  display: none;
+}
+
+.pour-timeline-dot {
+  position: relative;
+  z-index: 1;
+  width: 12px;
+  height: 12px;
+  margin-block-start: 0.42rem;
+  border-radius: 50%;
+  background: var(--brand);
+  border: 2px solid var(--bg-surface);
+  box-shadow: 0 0 0 2px var(--brand);
+}
+
+.pour-timeline-dot.finish {
+  background: var(--positive);
+  box-shadow: 0 0 0 2px var(--positive);
+}
+
+.pour-timeline-content {
+  padding: 0.15rem 0.75rem 0.85rem 0.75rem;
+  margin-block-end: 0.45rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-canvas);
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.pour-timeline-item:last-child .pour-timeline-content {
+  margin-block-end: 0;
+}
+
+.pour-timeline-finish .pour-timeline-content {
+  border-color: color-mix(in srgb, var(--positive) 45%, var(--border));
+  background: color-mix(in srgb, var(--positive) 7%, var(--bg-canvas));
+}
+
+.pour-timeline-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.45rem 0.6rem;
+  padding-block-start: 0.35rem;
+}
+
+.pour-timeline-title {
+  font-size: 0.92rem;
+  color: var(--text-primary);
+}
+
+.pour-timeline-water {
+  font-size: 0.88rem;
+  font-weight: 800;
+  color: var(--brand);
+  font-variant-numeric: tabular-nums;
+}
+
+.pour-timeline-cum {
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.pour-timeline-interval {
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.pour-timeline-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+/* Recipe Detail Modal */
+dialog.confirm-dialog.recipe-detail-dialog {
+  width: min(94vw, 680px);
+  max-width: 94vw;
+  max-height: 92vh;
+  overflow-y: auto;
+  padding: 1.25rem 1.4rem;
+  gap: 0.75rem;
+}
+
+.recipe-detail-dialog .detail-dl {
+  gap: 0.45rem 1rem;
+  padding: 0.7rem 0.9rem;
+}
+
+.recipe-detail-dialog .pour-timeline-content {
+  padding: 0.1rem 0.7rem 0.55rem;
+  margin-block-end: 0.35rem;
+}
+
+.recipe-detail-dialog .dialog-actions {
+  margin-block-start: 0.15rem;
+}
+
 /* Bean Extended Details Disclosure & Paste Zone */
 .detail-disclosure {
   border: 1px solid var(--border);
@@ -2118,6 +2308,28 @@ dialog.confirm-dialog p {
 
   .date-range-pair > .time-sep {
     display: none;
+  }
+
+  .time-single-box,
+  .time-range-pair {
+    max-width: 100%;
+  }
+
+  .time-range-pair {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .time-range-pair > .time-sep {
+    display: none;
+  }
+
+  .pour-timeline-item {
+    grid-template-columns: 5.5rem 1.25rem minmax(0, 1fr);
+    gap: 0.4rem;
+  }
+
+  .pour-timeline-time {
+    font-size: 0.78rem;
   }
 
   .form-grid-2,

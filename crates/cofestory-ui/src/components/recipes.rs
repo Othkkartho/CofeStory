@@ -1,6 +1,6 @@
 use cofestory_core::{
-    CreateRecipeRequest, DripperShape, EquipmentItem, EquipmentKind, GrindSpec, PourStep, Recipe,
-    SwitchState, UpdateRecipeRequest,
+    CreateRecipeRequest, DripperShape, EquipmentItem, EquipmentKind, GrindSpec, PourSchedulePoint,
+    PourStep, Recipe, SwitchState, UpdateRecipeRequest, format_duration_mmss,
 };
 use leptos::prelude::*;
 use uuid::Uuid;
@@ -8,6 +8,12 @@ use uuid::Uuid;
 use crate::api::ApiClient;
 use crate::components::combobox::{ComboBox, ComboOption};
 use crate::components::confirm_dialog::ConfirmDialog;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TimeInputMode {
+    Single,
+    Range,
+}
 
 #[derive(Debug, Clone)]
 struct PourRowDraft {
@@ -54,9 +60,19 @@ pub fn RecipesView(
     let ref_coffee_g = RwSignal::new("16".to_string());
     let ref_yield_min_g = RwSignal::new(String::new());
     let ref_yield_max_g = RwSignal::new(String::new());
+    let time_mode = RwSignal::new(TimeInputMode::Single);
+    let time_single_min = RwSignal::new(String::new());
+    let time_single_sec = RwSignal::new(String::new());
+    let time_min_min = RwSignal::new(String::new());
+    let time_min_sec = RwSignal::new(String::new());
+    let time_max_min = RwSignal::new(String::new());
+    let time_max_sec = RwSignal::new(String::new());
     let memo = RwSignal::new(String::new());
     let next_row_key = RwSignal::new(5u64);
     let pours = RwSignal::new(default_pour_drafts());
+
+    let detail_recipe = RwSignal::new(Option::<Recipe>::None);
+    let detail_dialog_ref = NodeRef::<leptos::html::Dialog>::new();
 
     let (confirm_open, set_confirm_open) = signal(false);
     let (confirm_title, set_confirm_title) = signal(String::new());
@@ -159,6 +175,40 @@ pub fn RecipesView(
         }
     });
 
+    let open_detail = move |recipe: Recipe| {
+        detail_recipe.set(Some(recipe));
+        if let Some(el) = detail_dialog_ref.get() {
+            #[cfg(target_arch = "wasm32")]
+            {
+                let dialog: &web_sys::HtmlDialogElement = &el;
+                if !dialog.open() {
+                    let _ = dialog.show_modal();
+                }
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let _ = el;
+            }
+        }
+    };
+
+    let close_detail = move || {
+        if let Some(el) = detail_dialog_ref.get() {
+            #[cfg(target_arch = "wasm32")]
+            {
+                let dialog: &web_sys::HtmlDialogElement = &el;
+                if dialog.open() {
+                    dialog.close();
+                }
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let _ = el;
+            }
+        }
+        detail_recipe.set(None);
+    };
+
     let fill_from_recipe = move |recipe: Recipe| {
         name.set(recipe.name);
         grinder.set(recipe.grinder.unwrap_or_default());
@@ -201,6 +251,38 @@ pub fn RecipesView(
                 .map(format_input_int)
                 .unwrap_or_default(),
         );
+        match (recipe.total_time_min_sec, recipe.total_time_max_sec) {
+            (Some(a), Some(b)) if a != b => {
+                time_mode.set(TimeInputMode::Range);
+                time_single_min.set(String::new());
+                time_single_sec.set(String::new());
+                let (min_m, min_s) = split_mmss(a);
+                let (max_m, max_s) = split_mmss(b);
+                time_min_min.set(min_m);
+                time_min_sec.set(min_s);
+                time_max_min.set(max_m);
+                time_max_sec.set(max_s);
+            }
+            (Some(a), _) | (None, Some(a)) => {
+                time_mode.set(TimeInputMode::Single);
+                let (m, s) = split_mmss(a);
+                time_single_min.set(m);
+                time_single_sec.set(s);
+                time_min_min.set(String::new());
+                time_min_sec.set(String::new());
+                time_max_min.set(String::new());
+                time_max_sec.set(String::new());
+            }
+            (None, None) => {
+                time_mode.set(TimeInputMode::Single);
+                time_single_min.set(String::new());
+                time_single_sec.set(String::new());
+                time_min_min.set(String::new());
+                time_min_sec.set(String::new());
+                time_max_min.set(String::new());
+                time_max_sec.set(String::new());
+            }
+        }
         memo.set(recipe.memo.unwrap_or_default());
         let rows: Vec<PourRowDraft> = recipe
             .pours
@@ -242,6 +324,13 @@ pub fn RecipesView(
         ref_coffee_g.set("16".to_string());
         ref_yield_min_g.set(String::new());
         ref_yield_max_g.set(String::new());
+        time_mode.set(TimeInputMode::Single);
+        time_single_min.set(String::new());
+        time_single_sec.set(String::new());
+        time_min_min.set(String::new());
+        time_min_sec.set(String::new());
+        time_max_min.set(String::new());
+        time_max_sec.set(String::new());
         memo.set(String::new());
         pours.set(default_pour_drafts());
         next_row_key.set(5);
@@ -339,6 +428,110 @@ pub fn RecipesView(
         (total_water, ratio, list.len(), yield_opt)
     });
 
+    let preview_timeline = Memo::new(move |_| {
+        let switch_on = is_switch_dripper.get();
+        let mut elapsed_sec = 0u32;
+        let mut cumulative_water_g = 0.0;
+        let list = pours.get();
+        let schedule = list
+            .into_iter()
+            .enumerate()
+            .map(|(idx, row)| {
+                let interval_sec = if idx == 0 {
+                    0
+                } else {
+                    row.interval_sec.trim().parse::<u32>().unwrap_or(0)
+                };
+                if idx > 0 {
+                    elapsed_sec = elapsed_sec.saturating_add(interval_sec);
+                }
+                let water_g = row
+                    .water_g
+                    .trim()
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|v| v.is_finite() && *v > 0.0)
+                    .unwrap_or(0.0);
+                cumulative_water_g += water_g;
+                let step_order = u8::try_from(idx + 1).unwrap_or(u8::MAX);
+                let switch_state = if switch_on {
+                    Some(row.switch_state)
+                } else {
+                    None
+                };
+                let switch_open_after_sec = if switch_on && row.switch_state == SwitchState::Closed
+                {
+                    row.switch_open_after_sec.trim().parse::<u32>().ok()
+                } else {
+                    None
+                };
+                let water_temp_c = row
+                    .water_temp_c
+                    .trim()
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|v| v.is_finite());
+                PourSchedulePoint {
+                    step_order,
+                    start_sec: elapsed_sec,
+                    interval_sec,
+                    water_g,
+                    cumulative_water_g,
+                    agitate: row.agitate,
+                    agitation_note: non_empty(row.agitation_note),
+                    switch_state,
+                    switch_open_after_sec,
+                    water_temp_c,
+                }
+            })
+            .collect::<Vec<_>>();
+
+        let total_time_label = match time_mode.get() {
+            TimeInputMode::Single => parse_mmss_opt(&time_single_min.get(), &time_single_sec.get())
+                .ok()
+                .flatten()
+                .map(format_duration_mmss),
+            TimeInputMode::Range => {
+                let lo = parse_mmss_opt(&time_min_min.get(), &time_min_sec.get())
+                    .ok()
+                    .flatten();
+                let hi = parse_mmss_opt(&time_max_min.get(), &time_max_sec.get())
+                    .ok()
+                    .flatten();
+                match (lo, hi) {
+                    (Some(a), Some(b)) if a == b => Some(format_duration_mmss(a)),
+                    (Some(a), Some(b)) => Some(format!(
+                        "{}~{}",
+                        format_duration_mmss(a),
+                        format_duration_mmss(b)
+                    )),
+                    (Some(a), None) | (None, Some(a)) => Some(format_duration_mmss(a)),
+                    (None, None) => None,
+                }
+            }
+        };
+
+        let y_min = ref_yield_min_g
+            .get()
+            .trim()
+            .parse::<u32>()
+            .ok()
+            .filter(|&y| y > 0);
+        let y_max = ref_yield_max_g
+            .get()
+            .trim()
+            .parse::<u32>()
+            .ok()
+            .filter(|&y| y > 0);
+        let yield_label = match (y_min, y_max) {
+            (Some(a), Some(b)) if a != b => Some(format!("{a}~{b}g")),
+            (Some(y), _) | (None, Some(y)) => Some(format!("{y}g")),
+            (None, None) => None,
+        };
+
+        (schedule, cumulative_water_g, total_time_label, yield_label)
+    });
+
     let handle_submit = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
         if saving.get_untracked() {
@@ -382,6 +575,53 @@ pub fn RecipesView(
             ));
             return;
         }
+
+        let (total_time_min_sec, total_time_max_sec) = match time_mode.get_untracked() {
+            TimeInputMode::Single => {
+                match parse_mmss_opt(
+                    &time_single_min.get_untracked(),
+                    &time_single_sec.get_untracked(),
+                ) {
+                    Ok(v) => (v, None),
+                    Err(msg) => {
+                        on_notify.run((msg.to_string(), true));
+                        return;
+                    }
+                }
+            }
+            TimeInputMode::Range => {
+                let min_s = match parse_mmss_opt(
+                    &time_min_min.get_untracked(),
+                    &time_min_sec.get_untracked(),
+                ) {
+                    Ok(v) => v,
+                    Err(msg) => {
+                        on_notify.run((msg.to_string(), true));
+                        return;
+                    }
+                };
+                let max_s = match parse_mmss_opt(
+                    &time_max_min.get_untracked(),
+                    &time_max_sec.get_untracked(),
+                ) {
+                    Ok(v) => v,
+                    Err(msg) => {
+                        on_notify.run((msg.to_string(), true));
+                        return;
+                    }
+                };
+                if let (Some(lo), Some(hi)) = (min_s, max_s)
+                    && lo > hi
+                {
+                    on_notify.run((
+                        "총 추출 시간의 최소값은 최대값보다 클 수 없습니다.".to_string(),
+                        true,
+                    ));
+                    return;
+                }
+                (min_s, max_s)
+            }
+        };
 
         let min_micron = match parse_opt_u32(&grind_min_micron.get_untracked()) {
             Ok(v) => v,
@@ -516,11 +756,13 @@ pub fn RecipesView(
                         ref_coffee_g: coffee_val,
                         ref_yield_g: yield_min_opt,
                         ref_yield_max_g: yield_max_opt,
+                        total_time_min_sec,
+                        total_time_max_sec,
                         pours: steps,
                         memo: memo_opt,
                     })
                     .await
-                    .map(|_| "레시피를 저장했습니다. 새 기물명은 기물 관리에 자동 등록되었습니다."),
+                    .map(|_| "레시피를 저장했습니다."),
                 Some(id) => client
                     .update_recipe(
                         id,
@@ -536,6 +778,8 @@ pub fn RecipesView(
                             ref_coffee_g: coffee_val,
                             ref_yield_g: yield_min_opt,
                             ref_yield_max_g: yield_max_opt,
+                            total_time_min_sec,
+                            total_time_max_sec,
                             pours: steps,
                             memo: memo_opt,
                         },
@@ -609,7 +853,7 @@ pub fn RecipesView(
                     <div class="page-header">
                         <div>
                             <h1>"고정 레시피"</h1>
-                            <p>"기물 호환 선택/자동 등록, 분쇄도·온도 범위, 기준 추출량, 교반·스위치·구간 온도를 관리합니다."</p>
+                            <p>"고정 레시피, 분쇄도·온도·총 추출 시간, 차수별 추출 타임라인을 관리합니다."</p>
                         </div>
                         <button type="button" class="btn btn-primary" on:click=open_create>
                             "+ 새 레시피"
@@ -648,6 +892,7 @@ pub fn RecipesView(
                                     {items
                                         .into_iter()
                                         .map(|recipe| {
+                                            let recipe_for_detail = recipe.clone();
                                             let recipe_for_edit = recipe.clone();
                                             let recipe_for_dup = recipe.clone();
                                             let recipe_id = recipe.id;
@@ -656,6 +901,7 @@ pub fn RecipesView(
                                             let ratio = recipe.ref_ratio_formatted();
                                             let ref_yield_range = recipe.ref_yield_range_formatted();
                                             let ref_yield_ratio = recipe.ref_yield_ratio_formatted();
+                                            let total_time_summary = recipe.total_time_formatted();
                                             let summary = recipe.pour_summary();
                                             let grind_summary = recipe.grind.summary();
                                             let temp_summary = recipe.temp_range_formatted();
@@ -694,6 +940,9 @@ pub fn RecipesView(
                                                                 }}
                                                             </span>
                                                         })}
+                                                        {total_time_summary.map(|tt| view! {
+                                                            <span class="metric-chip">{format!("총 시간 {tt}")}</span>
+                                                        })}
                                                         {temp_summary.map(|t| view! { <span class="metric-chip">{format!("온도 {t}")}</span> })}
                                                         {grind_summary.map(|g| view! { <span class="metric-chip">{format!("분쇄 {g}")}</span> })}
                                                         {has_agitation.then(|| view! { <span class="metric-chip warn">"교반 포함"</span> })}
@@ -713,6 +962,13 @@ pub fn RecipesView(
                                                             on:click=move |_| on_start_brew.run(recipe_id)
                                                         >
                                                             "브루잉 시작"
+                                                        </button>
+                                                        <button
+                                                            type="button"
+                                                            class="btn btn-sm"
+                                                            on:click=move |_| open_detail(recipe_for_detail.clone())
+                                                        >
+                                                            "자세히 보기"
                                                         </button>
                                                         <button
                                                             type="button"
@@ -824,7 +1080,7 @@ pub fn RecipesView(
                                 id="recipe-dripper"
                                 value=dripper
                                 options=dripper_options
-                                placeholder="검색·선택 또는 새 드리퍼 입력"
+                                placeholder="등록된 기물 검색·선택 또는 직접 입력"
                                 required=true
                                 on_select=on_dripper_select
                             />
@@ -835,7 +1091,7 @@ pub fn RecipesView(
                                 id="recipe-grinder"
                                 value=grinder
                                 options=grinder_options
-                                placeholder="검색·선택 또는 비워두기"
+                                placeholder="등록된 기물 검색·선택 또는 직접 입력 (선택)"
                             />
                         </div>
                         <div class="field">
@@ -844,7 +1100,7 @@ pub fn RecipesView(
                                 id="recipe-filter"
                                 value=filter
                                 options=filter_options
-                                placeholder="검색·선택 또는 비워두기"
+                                placeholder="등록된 기물 검색·선택 또는 직접 입력 (선택)"
                                 hint=filter_hint
                             />
                         </div>
@@ -888,6 +1144,161 @@ pub fn RecipesView(
                                     on:input=move |ev| ref_yield_max_g.set(event_target_value(&ev))
                                 />
                             </div>
+                        </div>
+                        <div class="field field-full">
+                            <div class="row-between" style="flex-wrap: wrap; gap: 0.45rem;">
+                                <label for=move || {
+                                    if time_mode.get() == TimeInputMode::Single {
+                                        "recipe-time-single-min"
+                                    } else {
+                                        "recipe-time-min-min"
+                                    }
+                                }>"총 추출 시간 (선택)"</label>
+                                <div class="time-mode-toggle" role="group" aria-label="총 추출 시간 입력 방식">
+                                    <button
+                                        type="button"
+                                        class=move || {
+                                            if time_mode.get() == TimeInputMode::Single {
+                                                "time-mode-btn active"
+                                            } else {
+                                                "time-mode-btn"
+                                            }
+                                        }
+                                        aria-pressed=move || if time_mode.get() == TimeInputMode::Single { "true" } else { "false" }
+                                        on:click=move |_| {
+                                            if time_mode.get_untracked() != TimeInputMode::Single {
+                                                if time_single_min.get_untracked().trim().is_empty()
+                                                    && time_single_sec.get_untracked().trim().is_empty()
+                                                {
+                                                    let m = time_min_min.get_untracked();
+                                                    let s = time_min_sec.get_untracked();
+                                                    if !m.trim().is_empty() || !s.trim().is_empty() {
+                                                        time_single_min.set(m);
+                                                        time_single_sec.set(s);
+                                                    } else {
+                                                        time_single_min.set(time_max_min.get_untracked());
+                                                        time_single_sec.set(time_max_sec.get_untracked());
+                                                    }
+                                                }
+                                                time_mode.set(TimeInputMode::Single);
+                                            }
+                                        }
+                                    >
+                                        "단일 (분:초)"
+                                    </button>
+                                    <button
+                                        type="button"
+                                        class=move || {
+                                            if time_mode.get() == TimeInputMode::Range {
+                                                "time-mode-btn active"
+                                            } else {
+                                                "time-mode-btn"
+                                            }
+                                        }
+                                        aria-pressed=move || if time_mode.get() == TimeInputMode::Range { "true" } else { "false" }
+                                        on:click=move |_| {
+                                            if time_mode.get_untracked() != TimeInputMode::Range {
+                                                if time_min_min.get_untracked().trim().is_empty()
+                                                    && time_min_sec.get_untracked().trim().is_empty()
+                                                {
+                                                    time_min_min.set(time_single_min.get_untracked());
+                                                    time_min_sec.set(time_single_sec.get_untracked());
+                                                }
+                                                time_mode.set(TimeInputMode::Range);
+                                            }
+                                        }
+                                    >
+                                        "범위 (최소 ~ 최대)"
+                                    </button>
+                                </div>
+                            </div>
+                            <Show
+                                when=move || time_mode.get() == TimeInputMode::Range
+                                fallback=move || view! {
+                                    <div class="time-pair time-single-box">
+                                        <input
+                                            id="recipe-time-single-min"
+                                            type="number"
+                                            autocomplete="off"
+                                            step="1"
+                                            min="0"
+                                            placeholder="분"
+                                            aria-label="총 추출 시간 분"
+                                            prop:value=move || time_single_min.get()
+                                            on:input=move |ev| time_single_min.set(event_target_value(&ev))
+                                        />
+                                        <span class="time-sep" aria-hidden="true">":"</span>
+                                        <input
+                                            id="recipe-time-single-sec"
+                                            type="number"
+                                            autocomplete="off"
+                                            step="1"
+                                            min="0"
+                                            max="59"
+                                            placeholder="초"
+                                            aria-label="총 추출 시간 초"
+                                            prop:value=move || time_single_sec.get()
+                                            on:input=move |ev| time_single_sec.set(event_target_value(&ev))
+                                        />
+                                    </div>
+                                }
+                            >
+                                <div class="time-range-pair">
+                                    <div class="time-pair">
+                                        <input
+                                            id="recipe-time-min-min"
+                                            type="number"
+                                            autocomplete="off"
+                                            step="1"
+                                            min="0"
+                                            placeholder="최소 분"
+                                            aria-label="총 추출 시간 최소 분"
+                                            prop:value=move || time_min_min.get()
+                                            on:input=move |ev| time_min_min.set(event_target_value(&ev))
+                                        />
+                                        <span class="time-sep" aria-hidden="true">":"</span>
+                                        <input
+                                            id="recipe-time-min-sec"
+                                            type="number"
+                                            autocomplete="off"
+                                            step="1"
+                                            min="0"
+                                            max="59"
+                                            placeholder="초"
+                                            aria-label="총 추출 시간 최소 초"
+                                            prop:value=move || time_min_sec.get()
+                                            on:input=move |ev| time_min_sec.set(event_target_value(&ev))
+                                        />
+                                    </div>
+                                    <span class="time-sep" aria-hidden="true">"~"</span>
+                                    <div class="time-pair">
+                                        <input
+                                            id="recipe-time-max-min"
+                                            type="number"
+                                            autocomplete="off"
+                                            step="1"
+                                            min="0"
+                                            placeholder="최대 분"
+                                            aria-label="총 추출 시간 최대 분"
+                                            prop:value=move || time_max_min.get()
+                                            on:input=move |ev| time_max_min.set(event_target_value(&ev))
+                                        />
+                                        <span class="time-sep" aria-hidden="true">":"</span>
+                                        <input
+                                            id="recipe-time-max-sec"
+                                            type="number"
+                                            autocomplete="off"
+                                            step="1"
+                                            min="0"
+                                            max="59"
+                                            placeholder="초"
+                                            aria-label="총 추출 시간 최대 초"
+                                            prop:value=move || time_max_sec.get()
+                                            on:input=move |ev| time_max_sec.set(event_target_value(&ev))
+                                        />
+                                    </div>
+                                </div>
+                            </Show>
                         </div>
                     </div>
 
@@ -1222,6 +1633,25 @@ pub fn RecipesView(
                                 }
                             }}
                         </div>
+
+                        <div class="sub-panel stack" style="gap: 0.65rem;">
+                            <div class="row-between" style="flex-wrap: wrap; gap: 0.35rem;">
+                                <strong>"추출 타임라인 미리보기"</strong>
+                                <span class="hint">"입력 내용에 따라 시간 순서대로 실시간 업데이트됩니다."</span>
+                            </div>
+                            {move || {
+                                let (schedule, total_water_g, total_time_label, yield_label) = preview_timeline.get();
+                                view! {
+                                    <PourTimeline
+                                        schedule=schedule
+                                        is_switch=is_switch_dripper.get()
+                                        total_time_label=total_time_label
+                                        yield_label=yield_label
+                                        total_water_g=total_water_g
+                                    />
+                                }
+                            }}
+                        </div>
                     </div>
 
                     <div class="field">
@@ -1245,6 +1675,167 @@ pub fn RecipesView(
                 </form>
             </Show>
 
+            <dialog
+                node_ref=detail_dialog_ref
+                class="confirm-dialog recipe-detail-dialog"
+                aria-labelledby="recipe-detail-title"
+                on:click=move |ev| {
+                    #[cfg(target_arch = "wasm32")]
+                    {
+                        use wasm_bindgen::JsCast;
+                        if let Some(target) = ev.target()
+                            && let Some(dlg) = detail_dialog_ref.get()
+                        {
+                            let dlg_el: &web_sys::Element = dlg.as_ref();
+                            if target.dyn_ref::<web_sys::Element>() == Some(dlg_el) {
+                                close_detail();
+                            }
+                        }
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    let _ = ev;
+                }
+                on:close=move |_| detail_recipe.set(None)
+            >
+                {move || detail_recipe.get().map(|r| {
+                    let r_for_edit = r.clone();
+                    let r_for_dup = r.clone();
+                    let r_id = r.id;
+                    let total_water = r.ref_total_water_g();
+                    let ratio = r.ref_ratio_formatted();
+                    let yield_range = r.ref_yield_range_formatted();
+                    let yield_ratio = r.ref_yield_ratio_formatted();
+                    let yield_full = match (yield_range.clone(), yield_ratio) {
+                        (Some(yr), Some(rt)) => Some(format!("{yr} ({rt})")),
+                        (Some(yr), None) => Some(yr),
+                        _ => None,
+                    };
+                    let total_time = r.total_time_formatted();
+                    let grind_summary = r.grind.summary();
+                    let temp_summary = r.temp_range_formatted();
+                    let schedule = r.cumulative_water_schedule();
+                    let is_sw = r.is_switch_dripper;
+                    view! {
+                        <div class="row-between" style="gap: 0.75rem; align-items: flex-start;">
+                            <div class="row" style="gap: 0.5rem; align-items: center;">
+                                <h2 id="recipe-detail-title" class="card-title" style="margin: 0; font-size: 1.25rem;">
+                                    {r.name.clone()}
+                                </h2>
+                                {is_sw.then(|| view! { <span class="metric-chip positive">"스위치"</span> })}
+                            </div>
+                            <button type="button" class="btn btn-sm" on:click=move |_| close_detail()>
+                                "닫기"
+                            </button>
+                        </div>
+
+                        <dl class="detail-dl">
+                            <div>
+                                <dt>"드리퍼"</dt>
+                                <dd>{r.dripper.clone()}</dd>
+                            </div>
+                            <div>
+                                <dt>"그라인더"</dt>
+                                <dd>{r.grinder.clone().unwrap_or_else(|| "-".to_string())}</dd>
+                            </div>
+                            <div>
+                                <dt>"필터"</dt>
+                                <dd>{r.filter.clone().unwrap_or_else(|| "-".to_string())}</dd>
+                            </div>
+                            <div>
+                                <dt>"기준 커피 양"</dt>
+                                <dd>{format!("{}g", format_input_num(r.ref_coffee_g))}</dd>
+                            </div>
+                            <div>
+                                <dt>"기준 총 물량 · 비율"</dt>
+                                <dd>{format!("{}g ({ratio})", format_input_num(total_water))}</dd>
+                            </div>
+                            {yield_full.map(|yf| view! {
+                                <div>
+                                    <dt>"기준 최종 추출량"</dt>
+                                    <dd>{yf}</dd>
+                                </div>
+                            })}
+                            {total_time.clone().map(|tt| view! {
+                                <div>
+                                    <dt>"총 추출 시간"</dt>
+                                    <dd>{tt}</dd>
+                                </div>
+                            })}
+                            {grind_summary.map(|gs| view! {
+                                <div>
+                                    <dt>"분쇄도 (EK43 / C40)"</dt>
+                                    <dd>{gs}</dd>
+                                </div>
+                            })}
+                            {temp_summary.map(|ts| view! {
+                                <div>
+                                    <dt>"물 온도"</dt>
+                                    <dd>{ts}</dd>
+                                </div>
+                            })}
+                        </dl>
+
+                        <div class="stack" style="gap: 0.55rem;">
+                            <strong style="font-size: 0.95rem;">"추출 타임라인"</strong>
+                            <PourTimeline
+                                schedule=schedule
+                                is_switch=is_sw
+                                total_time_label=total_time
+                                yield_label=yield_range
+                                total_water_g=total_water
+                            />
+                        </div>
+
+                        {r.memo.clone().map(|m| view! {
+                            <div class="sub-panel stack" style="gap: 0.3rem;">
+                                <strong style="font-size: 0.85rem; color: var(--text-muted);">"메모"</strong>
+                                <p style="margin: 0; white-space: pre-wrap;">{m}</p>
+                            </div>
+                        })}
+
+                        <div class="dialog-actions" style="flex-wrap: wrap;">
+                            <button
+                                type="button"
+                                class="btn btn-primary btn-sm"
+                                on:click=move |_| {
+                                    close_detail();
+                                    on_start_brew.run(r_id);
+                                }
+                            >
+                                "브루잉 시작"
+                            </button>
+                            <button
+                                type="button"
+                                class="btn btn-sm"
+                                on:click=move |_| {
+                                    close_detail();
+                                    open_duplicate(r_for_dup.clone());
+                                }
+                            >
+                                "복제"
+                            </button>
+                            <button
+                                type="button"
+                                class="btn btn-sm"
+                                on:click=move |_| {
+                                    close_detail();
+                                    open_edit(r_for_edit.clone());
+                                }
+                            >
+                                "수정"
+                            </button>
+                            <button
+                                type="button"
+                                class="btn btn-sm"
+                                on:click=move |_| close_detail()
+                            >
+                                "닫기"
+                            </button>
+                        </div>
+                    }
+                })}
+            </dialog>
+
             <ConfirmDialog
                 open=confirm_open
                 title=confirm_title
@@ -1254,6 +1845,100 @@ pub fn RecipesView(
                 on_cancel=on_cancel_delete
             />
         </section>
+    }
+}
+
+#[component]
+fn PourTimeline(
+    schedule: Vec<PourSchedulePoint>,
+    is_switch: bool,
+    total_time_label: Option<String>,
+    yield_label: Option<String>,
+    total_water_g: f64,
+) -> impl IntoView {
+    view! {
+        <ol class="pour-timeline" aria-label="추출 타임라인">
+            {schedule
+                .into_iter()
+                .map(|pt| {
+                    let time_str = format_duration_mmss(pt.start_sec);
+                    let title = if pt.step_order == 1 {
+                        "1차 · 뜸들이기".to_string()
+                    } else {
+                        format!("{}차", pt.step_order)
+                    };
+                    let water_label = format!("+{}g", format_input_num(pt.water_g));
+                    let cum_label = format!("누적 {}g", format_input_num(pt.cumulative_water_g));
+                    let interval_note = (pt.step_order > 1)
+                        .then(|| format!("+{}초 후", pt.interval_sec));
+                    let ag_tag = pt.agitate.then(|| match pt.agitation_note.as_deref() {
+                        Some(note) if !note.is_empty() => format!("교반: {note}"),
+                        _ => "교반".to_string(),
+                    });
+                    let sw_tag = if is_switch {
+                        pt.switch_state.map(|st| match (st, pt.switch_open_after_sec) {
+                            (SwitchState::Closed, Some(sec)) => {
+                                let open_at = format_duration_mmss(pt.start_sec.saturating_add(sec));
+                                format!("스위치 닫힘 → {open_at} ({sec}초 후) 오픈")
+                            }
+                            (SwitchState::Closed, None) => "스위치 닫힘".to_string(),
+                            (SwitchState::Open, _) => "스위치 열림".to_string(),
+                        })
+                    } else {
+                        None
+                    };
+                    let temp_tag = pt
+                        .water_temp_c
+                        .map(|t| format!("온도 {}°C", format_input_num(t)));
+                    let has_tags = ag_tag.is_some() || sw_tag.is_some() || temp_tag.is_some();
+                    view! {
+                        <li class="pour-timeline-item">
+                            <span class="pour-timeline-time">{time_str}</span>
+                            <span class="pour-timeline-rail" aria-hidden="true">
+                                <span class="pour-timeline-dot"></span>
+                            </span>
+                            <div class="pour-timeline-content">
+                                <div class="pour-timeline-head">
+                                    <strong class="pour-timeline-title">{title}</strong>
+                                    <span class="pour-timeline-water">{water_label}</span>
+                                    <span class="pour-timeline-cum">{cum_label}</span>
+                                    {interval_note.map(|n| view! {
+                                        <span class="pour-timeline-interval">{n}</span>
+                                    })}
+                                </div>
+                                {has_tags.then(|| view! {
+                                    <div class="pour-timeline-tags">
+                                        {ag_tag.map(|t| view! { <span class="metric-chip warn">{t}</span> })}
+                                        {sw_tag.map(|t| view! { <span class="metric-chip positive">{t}</span> })}
+                                        {temp_tag.map(|t| view! { <span class="metric-chip">{t}</span> })}
+                                    </div>
+                                })}
+                            </div>
+                        </li>
+                    }
+                })
+                .collect_view()}
+
+            <li class="pour-timeline-item pour-timeline-finish">
+                <span class="pour-timeline-time">
+                    {total_time_label.unwrap_or_else(|| "완료".to_string())}
+                </span>
+                <span class="pour-timeline-rail" aria-hidden="true">
+                    <span class="pour-timeline-dot finish"></span>
+                </span>
+                <div class="pour-timeline-content">
+                    <div class="pour-timeline-head">
+                        <strong class="pour-timeline-title">"추출 완료 목표"</strong>
+                        <span class="pour-timeline-cum">
+                            {format!("총 물량 {}g", format_input_num(total_water_g))}
+                        </span>
+                        {yield_label.map(|yl| view! {
+                            <span class="metric-chip positive">{format!("목표 추출량 {yl}")}</span>
+                        })}
+                    </div>
+                </div>
+            </li>
+        </ol>
     }
 }
 
@@ -1317,4 +2002,43 @@ fn parse_opt_f64(raw: &str) -> Result<Option<f64>, ()> {
             .map(Some)
             .ok_or(())
     }
+}
+
+fn split_mmss(total_sec: u32) -> (String, String) {
+    let mins = total_sec / 60;
+    let secs = total_sec % 60;
+    (mins.to_string(), format!("{secs:02}"))
+}
+
+fn parse_mmss_opt(min_raw: &str, sec_raw: &str) -> Result<Option<u32>, &'static str> {
+    let m_trim = min_raw.trim();
+    let s_trim = sec_raw.trim();
+    if m_trim.is_empty() && s_trim.is_empty() {
+        return Ok(None);
+    }
+    let mins = if m_trim.is_empty() {
+        0u32
+    } else {
+        m_trim
+            .parse::<u32>()
+            .map_err(|_| "총 추출 시간(분)은 0 이상의 정수여야 합니다.")?
+    };
+    let secs = if s_trim.is_empty() {
+        0u32
+    } else {
+        s_trim
+            .parse::<u32>()
+            .map_err(|_| "총 추출 시간(초)은 0~59 사이의 정수여야 합니다.")?
+    };
+    if secs >= 60 {
+        return Err("총 추출 시간(초)은 0~59 사이여야 합니다.");
+    }
+    let total = mins
+        .checked_mul(60)
+        .and_then(|v| v.checked_add(secs))
+        .ok_or("총 추출 시간이 허용 범위를 초과했습니다.")?;
+    if total == 0 {
+        return Err("총 추출 시간은 1초 이상이어야 합니다.");
+    }
+    Ok(Some(total))
 }

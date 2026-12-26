@@ -92,6 +92,8 @@ mod tests {
                 ref_coffee_g: 15.0,
                 ref_yield_g: None,
                 ref_yield_max_g: None,
+                total_time_min_sec: None,
+                total_time_max_sec: None,
                 pours: vec![PourStep {
                     step_order: 1,
                     water_g: 225.0,

@@ -70,6 +70,8 @@ mod tests {
                 ref_coffee_g: 16.0,
                 ref_yield_g: Some(210.0),
                 ref_yield_max_g: None,
+                total_time_min_sec: None,
+                total_time_max_sec: None,
                 pours: vec![
                     PourStep {
                         agitate: true,
@@ -137,6 +139,8 @@ mod tests {
                 ref_coffee_g: 15.0,
                 ref_yield_g: None,
                 ref_yield_max_g: None,
+                total_time_min_sec: None,
+                total_time_max_sec: None,
                 pours: vec![simple_pour(1, 225.5, 0)],
                 memo: None,
             },
@@ -168,6 +172,8 @@ mod tests {
                 ref_coffee_g: 15.0,
                 ref_yield_g: None,
                 ref_yield_max_g: None,
+                total_time_min_sec: None,
+                total_time_max_sec: None,
                 pours: vec![simple_pour(1, 240.0, 0)],
                 memo: None,
             },
@@ -193,6 +199,8 @@ mod tests {
                 ref_coffee_g: 15.0,
                 ref_yield_g: None,
                 ref_yield_max_g: None,
+                total_time_min_sec: None,
+                total_time_max_sec: None,
                 pours: vec![simple_pour(1, 240.0, 0)],
                 memo: None,
             },
@@ -218,6 +226,8 @@ mod tests {
                 ref_coffee_g: 15.0,
                 ref_yield_g: None,
                 ref_yield_max_g: None,
+                total_time_min_sec: None,
+                total_time_max_sec: None,
                 pours: vec![simple_pour(1, 50.0, 30)],
                 memo: None,
             },
@@ -674,6 +684,8 @@ mod tests {
                 ref_coffee_g: 15.0,
                 ref_yield_g: Some(-10.0),
                 ref_yield_max_g: None,
+                total_time_min_sec: None,
+                total_time_max_sec: None,
                 pours: vec![simple_pour(1, 240.0, 0)],
                 memo: None,
             },
@@ -753,6 +765,8 @@ mod tests {
                 ref_coffee_g: 16.0,
                 ref_yield_g: Some(230.0),
                 ref_yield_max_g: Some(200.0),
+                total_time_min_sec: None,
+                total_time_max_sec: None,
                 pours: vec![simple_pour(1, 240.0, 0)],
                 memo: None,
             },
@@ -778,6 +792,8 @@ mod tests {
                 ref_coffee_g: 16.0,
                 ref_yield_g: Some(200.0),
                 ref_yield_max_g: Some(220.0),
+                total_time_min_sec: None,
+                total_time_max_sec: None,
                 pours: vec![simple_pour(1, 240.0, 0)],
                 memo: None,
             },
@@ -796,5 +812,56 @@ mod tests {
         assert_eq!(recipe.ref_yield_diff_g(195.0), Some(-5.0));
         assert_eq!(recipe.ref_yield_diff_g(210.0), Some(0.0));
         assert_eq!(recipe.ref_yield_diff_g(228.0), Some(8.0));
+    }
+
+    #[test]
+    fn recipe_total_time_validation_and_formatting() {
+        let now = sample_time();
+        let make_req = |min_s, max_s| CreateRecipeRequest {
+            name: "Total Time Test".to_string(),
+            grinder: None,
+            dripper: "V60".to_string(),
+            filter: None,
+            is_switch_dripper: false,
+            grind: GrindSpec::default(),
+            water_temp_min_c: None,
+            water_temp_max_c: None,
+            ref_coffee_g: 15.0,
+            ref_yield_g: None,
+            ref_yield_max_g: None,
+            total_time_min_sec: min_s,
+            total_time_max_sec: max_s,
+            pours: vec![simple_pour(1, 240.0, 0)],
+            memo: None,
+        };
+
+        let single = Recipe::from_create_request(make_req(Some(150), None), now).unwrap();
+        assert_eq!(single.total_time_formatted().as_deref(), Some("02:30"));
+
+        let equal_range = Recipe::from_create_request(make_req(Some(150), Some(150)), now).unwrap();
+        assert_eq!(equal_range.total_time_formatted().as_deref(), Some("02:30"));
+
+        let range = Recipe::from_create_request(make_req(Some(140), Some(165)), now).unwrap();
+        assert_eq!(range.total_time_formatted().as_deref(), Some("02:20~02:45"));
+
+        let unset = Recipe::from_create_request(make_req(None, None), now).unwrap();
+        assert_eq!(unset.total_time_formatted(), None);
+
+        let zero = Recipe::from_create_request(make_req(Some(0), None), now);
+        assert!(matches!(
+            zero,
+            Err(CoreError::NonPositiveValue {
+                field: "total_time_sec",
+                ..
+            })
+        ));
+
+        let bad_range = Recipe::from_create_request(make_req(Some(180), Some(150)), now);
+        assert!(matches!(
+            bad_range,
+            Err(CoreError::InvalidRange {
+                field: "total_time_sec"
+            })
+        ));
     }
 }

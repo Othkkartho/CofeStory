@@ -144,6 +144,8 @@ mod tests {
             ref_coffee_g: 16.0,
             ref_yield_g: Some(208.0),
             ref_yield_max_g: None,
+            total_time_min_sec: Some(150),
+            total_time_max_sec: Some(170),
             pours: vec![simple_pour(1, 45.0, 0), simple_pour(2, 195.0, 45)],
             memo: None,
         };
@@ -162,7 +164,7 @@ mod tests {
         assert_eq!(res.status(), StatusCode::CREATED);
         let recipe: Recipe = read_json(res).await;
 
-        // Verify auto-saved equipment
+        // Verify creating a recipe does NOT auto-save equipment
         let res = app
             .clone()
             .oneshot(
@@ -175,7 +177,9 @@ mod tests {
             .unwrap();
         assert_eq!(res.status(), StatusCode::OK);
         let equipment: Vec<EquipmentItem> = read_json(res).await;
-        assert_eq!(equipment.len(), 2);
+        assert!(equipment.is_empty());
+        assert_eq!(recipe.total_time_min_sec, Some(150));
+        assert_eq!(recipe.total_time_max_sec, Some(170));
 
         // Create bean
         let bean_req = CreateBeanRequest {
@@ -268,7 +272,7 @@ mod tests {
         assert_eq!(sync_result.report.recipes_total, 1);
         assert_eq!(sync_result.report.notes_total, 1);
         assert_eq!(sync_result.report.beans_total, 1);
-        assert_eq!(sync_result.report.equipment_total, 3);
+        assert_eq!(sync_result.report.equipment_total, 1);
         assert_eq!(sync_result.report.roasteries_total, 1);
     }
 }

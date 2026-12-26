@@ -8,12 +8,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.2.3] - 2026-12-26
 
 ### Added
+- **Recipe total brew time (`total_time_min_sec` / `total_time_max_sec`)**: supports single (`분:초`) and range (`최소 ~ 최대`) modes (`0007_v0_2_3_recipe_total_time.sql`) with validation (`> 0`, `min <= max`).
+- **Live chronological pour timeline preview (`PourTimeline`)**: dynamically displays step start times (`00:00`, `00:45`, ...), pour water (`+Xg`), cumulative water (`누적 Yg`), agitation, switch valve state/open-after timing, step temperature overrides, and final extraction goal below the recipe pour editor.
+- **Recipe detail modal (`자세히 보기`)**: native `<dialog>` displaying all recipe metadata, full chronological pour timeline, memo, and quick actions (`브루잉 시작`, `복제`, `수정`, `닫기`) without entering edit mode.
 - **Persistent `Roastery` entity & inline ComboBox CRUD**: added `roasteries` table (`0005_v0_2_3_roasteries.sql`), automatic backfill from existing beans, REST/IPC endpoints (`/api/roasteries`), and sync snapshot LWW merge. Typing a new roastery when saving a bean auto-saves it; the **`RoasteryComboBox`** supports live search, inline rename (propagating to active beans), and inline soft delete without a separate management page.
 - **Segmented `DateInput` (`YYYY-MM-DD`)**: auto-advances focus from Year (4 digits) → Month (`02`–`09` or 2 digits) → Day, supports natural `Tab` ordering, arrow/backspace navigation, paste (`YYYY-MM-DD` / `YYYYMMDD`), clear button, and a native calendar picker button.
 - **Template import & duplication**: Recipes and Beans now support loading an existing entry into a new-item editor via a template dropdown (`불러오기`) or card **`복제`** button to edit only changed fields.
 - **Auto-dismissing toast notifications**: fixed top-right status notifications auto-dismiss (4s success / 6s error, pausing on hover/focus) and immediately clear when switching tabs or entering/leaving editor views.
 
 ### Changed
+- **Disabled auto-saving equipment from Recipes**: creating or updating a recipe no longer inserts equipment rows into `equipment`; recipes only browse/select registered equipment or accept arbitrary text names directly (controlled via `ComboBox` `auto_save` prop). Coffee Notes retain auto-save for grinder/filter.
 - **Compact `min ~ max` range inputs in Recipes**: replaced stacked min/max fields for grind setting, micron, and water temperature with a single compact 3-column row (`최소 ~ 최대`), and added integer **`ref_yield_g` ~ `ref_yield_max_g`** range support (`0006_v0_2_3_recipe_yield_max.sql`) with range-aware yield ratio and difference calculation (`0.0g` when inside `[min, max]`).
 - **Nested sidebar navigation**: split `기물/원두` into collapsible sub-tabs **`기물 관리`** and **`원두 관리`** (with 7-item responsive mobile bottom nav).
 - **Clean list-first ↔ dedicated editor views**: Recipes, Coffee Notes, Equipment, and Beans show only search & list by default; clicking `+ ... 추가` or `수정`/`복제` opens a dedicated editor screen (`← 목록으로`).
