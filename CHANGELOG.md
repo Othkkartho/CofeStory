@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.3] - 2026-12-26
+
+### Added
+- **Persistent `Roastery` entity & inline ComboBox CRUD**: added `roasteries` table (`0005_v0_2_3_roasteries.sql`), automatic backfill from existing beans, REST/IPC endpoints (`/api/roasteries`), and sync snapshot LWW merge. Typing a new roastery when saving a bean auto-saves it; the **`RoasteryComboBox`** supports live search, inline rename (propagating to active beans), and inline soft delete without a separate management page.
+- **Segmented `DateInput` (`YYYY-MM-DD`)**: auto-advances focus from Year (4 digits) → Month (`02`–`09` or 2 digits) → Day, supports natural `Tab` ordering, arrow/backspace navigation, paste (`YYYY-MM-DD` / `YYYYMMDD`), clear button, and a native calendar picker button.
+- **Template import & duplication**: Recipes and Beans now support loading an existing entry into a new-item editor via a template dropdown (`불러오기`) or card **`복제`** button to edit only changed fields.
+- **Auto-dismissing toast notifications**: fixed top-right status notifications auto-dismiss (4s success / 6s error, pausing on hover/focus) and immediately clear when switching tabs or entering/leaving editor views.
+
+### Changed
+- **Nested sidebar navigation**: split `기물/원두` into collapsible sub-tabs **`기물 관리`** and **`원두 관리`** (with 7-item responsive mobile bottom nav).
+- **Clean list-first ↔ dedicated editor views**: Recipes, Coffee Notes, Equipment, and Beans show only search & list by default; clicking `+ ... 추가` or `수정`/`복제` opens a dedicated editor screen (`← 목록으로`).
+- **Disabled browser input history popups**: added `autocomplete="off"` across forms and non-password inputs (only persistent DB-backed `RoasteryComboBox` and equipment comboboxes provide reuse suggestions).
+
 ## [0.2.2] - 2026-12-25
 
 ### Added

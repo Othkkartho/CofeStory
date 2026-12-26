@@ -152,16 +152,20 @@ CofeStoryProject/
 * 기본 정렬: `ConsumedDateDesc` (**커피 섭취 일자 내림차순 → 등록 일시 내림차순**). 오름차순 및 점수/등록일 기준 사용자 지정 정렬 지원.
 * 검색 필터: 제품 이름(`bean_q`), 로스터리(`roastery_q`), 향미 노트(`tasting_q`), 통합 검색(`q`), 기준 레시피(`recipe_id`), 배전도(`roast_level`), 커피 섭취 일자 범위(`consumed_from`~`consumed_to`), 등록 일자 범위(`created_from`~`created_to`).
 
-### 3.3 기물(`EquipmentItem`) 및 원두(`Bean`) 관리
+### 3.3 기물(`EquipmentItem`), 원두(`Bean`) 및 로스팅 업체(`Roastery`) 관리
 
 * **`EquipmentItem`**: `kind`(`grinder`, `dripper`, `filter`), `name`, `is_switch`(스위치 드리퍼 여부), `dripper_shape`(`cone` / `flat_bottom` / `hybrid`, 선택), `filter_shape`(`cone` / `flat_bottom`, 선택), `memo`, `is_deleted`.
   * 레시피·커피 노트 작성 시 입력한 새 기물명은 대소문자 구분 없이 중복을 피해 자동 등록됩니다.
   * 기물 관리에서 이름, 드리퍼 형태, 필터 형태로 검색/필터할 수 있습니다.
   * 드리퍼에 형태가 지정되어 있으면 필터 `ComboBox`에는 호환 필터만 표시됩니다(`cone` → `cone`, `flat_bottom` → `flat_bottom`, `hybrid` → `cone` & `flat_bottom`).
+* **`Roastery`**: `id`, `name`, `created_at`, `updated_at`, `is_deleted`.
+  * 별도의 로스팅 업체 관리 페이지 없이, 원두 등록/수정 시 입력한 업체명을 대소문자 구분 없이 자동 저장합니다. (기존 `beans.roastery` 값은 마이그레이션 후 자동 백필됩니다.)
+  * `RoasteryComboBox` 드롭다운 내에서 검색, 인라인 이름 수정(연결된 활성 원두의 `roastery` 값도 함께 갱신), 인라인 소프트 삭제를 지원합니다.
 * **`Bean`**: `name`(제품 이름), `roastery`, `roast_date`(`YYYY-MM-DD`), `roast_level`, `bean_type`(`single` / `blend`), `blend_components`(`Vec<BlendComponent>`, 블렌드 시 비율 합계 **100%** 검증), `flavor_notes`, `memo`, `recommended_degassing_date`(`YYYY-MM-DD`), `is_archived`(원두 소진/아카이빙), 로스터 지표 5단계 구 형태·0.5 단위(`acidity`, `body`, `fermentation`, `0.5..=5.0`), 세부 산지(`region`, `farm`, `washing_station`, `producer`, `altitude`), `image_data_url`(무압축 원본 클립보드 붙여넣기/파일, 최대 30MB, 클릭 시 원본 크기 라이트박스 확대), `purchase_url`, `is_deleted`.
   * 원두 관리에서 제품 이름, 로스팅 업체, 향미, 배전도, 원두 구분(싱글/블렌드), 로스팅 날짜 범위로 검색/필터할 수 있습니다.
   * 기본 카드에는 핵심 정보 + 로스팅 경과일(`D+N일`) + 향미 + `원두 소진` 토글만 표시하고, 블렌드 구성 비율·메모·이미지·링크·산지·로스터 지표는 **`자세히 보기`** 모달에서 확인합니다.
   * 아카이빙된 원두는 커피 노트의 원두 선택 목록에서 자동으로 제외되며, 선택 드롭다운은 `제품 이름 (로스터리)` 형식으로 표시합니다.
+  * **템플릿 불러오기/복제**: 레시피와 원두 등록 화면에서 기존 항목을 불러와 수정할 부분만 변경한 뒤 새 항목으로 저장할 수 있습니다.
 
 ### 3.4 브루잉 타이머 (Brew Timer)
 
@@ -187,12 +191,16 @@ CofeStoryProject/
 | `GET` | `/api/notes/{id}` | 커핑 노트 단건 조회 |
 | `PUT` | `/api/notes/{id}` | 커핑 노트 수정 |
 | `DELETE` | `/api/notes/{id}` | 커핑 노트 소프트 삭제 |
+| `GET` | `/api/roasteries` | 로스팅 업체 목록 조회 (`is_deleted = false`) |
+| `POST` | `/api/roasteries` | 로스팅 업체 생성 (대소문자 무관 중복 재사용) |
+| `PUT` | `/api/roasteries/{id}` | 로스팅 업체명 수정 (활성 원두 `roastery` 연동 갱신) |
+| `DELETE` | `/api/roasteries/{id}` | 로스팅 업체 소프트 삭제 |
 | `GET` | `/api/sync/export` | 동기화 스냅샷(JSON, Tombstone 포함) 내보내기 |
 | `POST` | `/api/sync/run` | 지정된 `CloudBackendConfig`로 OpenDAL 양방향 LWW 동기화 실행 |
 
 ### 4.2 Tauri v2 IPC 커맨드 (`cofestory-app`)
 
-`health_check`, `list_recipes`, `get_recipe`, `create_recipe`, `update_recipe`, `delete_recipe`, `list_cupping_notes`, `get_cupping_note`, `create_cupping_note`, `update_cupping_note`, `delete_cupping_note`, `export_sync_snapshot`, `run_cloud_sync`.
+`health_check`, `list_recipes`, `get_recipe`, `create_recipe`, `update_recipe`, `delete_recipe`, `list_cupping_notes`, `get_cupping_note`, `create_cupping_note`, `update_cupping_note`, `delete_cupping_note`, `list_equipment`, `create_equipment`, `update_equipment`, `delete_equipment`, `list_beans`, `create_bean`, `update_bean`, `delete_bean`, `list_roasteries`, `create_roastery`, `update_roastery`, `delete_roastery`, `export_sync_snapshot`, `run_cloud_sync`.
 
 ---
 
@@ -220,7 +228,8 @@ CofeStoryProject/
 * **프레임워크**: Leptos CSR (Rust WASM + Trunk) + 자체 완결형 Modern CSS (Node/외부 CDN 빌드 의존성 없음).
 * **테마**: 스페셜티 커피 감성의 라이트/다크 컬러 토큰 (`color-scheme: light dark`, `light-dark()` + `prefers-color-scheme` 폴백), 설정 화면에서 3상태 테마 전환(`시스템`, `라이트`, `다크`).
 * **플레이버 휠**: 공식 [SCA Taster's Flavor Wheel v2 PDF](https://atlanticspecialtycoffee.com/wp-content/uploads/SCA_TasterWheel_English_8.5x11.pdf) 기준 9대 카테고리, Tier-2 리프 노드, 개별 색상/명도 대비 텍스트, 외부 방사형 라벨이 적용된 인터랙티브 선버스트 SVG.
-* **반응형 레이아웃**: 데스크톱 좌측 사이드바 + 메인 워크스페이스, 모바일(`<= 820px`) 하단 고정 탭 내비게이션.
+* **반응형 레이아웃 & 내비게이션**: 데스크톱 좌측 사이드바(`기물/원두` 하위에 `기물 관리`, `원두 관리` 접이식 분리) + 메인 워크스페이스, 모바일(`<= 820px`) 하단 7개 탭 내비게이션. 레시피·커피 노트·기물 관리·원두 관리는 기본 **목록/검색 뷰**만 표시하고, 추가/수정/복제 시 전용 **편집 뷰**(`← 목록으로`)로 전환됩니다.
+* **입력·알림 UX**: 분할형 `DateInput`(`YYYY-MM-DD`, 년→월→일 자동 이동 및 `Tab` 순차 이동, 달력 선택기 병행), 비비밀번호 입력 전반의 `autocomplete="off"`, 우측 상단 자동 소멸 토스트(성공 4초/오류 6초, hover·focus 시 일시정지, 탭·화면 전환 시 즉시 닫기).
 * **접근성 및 모던 웹 표준**: 네이티브 `<dialog>`(`showModal()`), `<search>` 필터 폼, `<fieldset>`/`<legend>` 라디오 그룹, `:user-invalid` 지연 유효성 검증, 48px 최소 터치 타겟, 4축 SVG 커피 노트 레이더 차트(`향`, `산미`, `단맛`, `쓴맛`).
 
 ---
