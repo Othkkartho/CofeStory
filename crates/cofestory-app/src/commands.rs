@@ -2,9 +2,9 @@ use std::sync::Arc;
 
 use cofestory_core::{
     Bean, CloudBackendConfig, CreateBeanRequest, CreateCuppingNoteRequest, CreateEquipmentRequest,
-    CreateRecipeRequest, CuppingNote, EquipmentItem, EquipmentKind, HealthStatus, NoteFilter,
-    Recipe, SyncResultDto, SyncSnapshot, UpdateBeanRequest, UpdateCuppingNoteRequest,
-    UpdateEquipmentRequest, UpdateRecipeRequest,
+    CreateRecipeRequest, CreateRoasteryRequest, CuppingNote, EquipmentItem, EquipmentKind,
+    HealthStatus, NoteFilter, Recipe, Roastery, SyncResultDto, SyncSnapshot, UpdateBeanRequest,
+    UpdateCuppingNoteRequest, UpdateEquipmentRequest, UpdateRecipeRequest, UpdateRoasteryRequest,
 };
 use cofestory_storage::{CloudSyncService, SqliteRepository, StorageRepository};
 use tauri::State;
@@ -197,6 +197,49 @@ pub async fn update_bean(
 #[tauri::command]
 pub async fn delete_bean(state: State<'_, AppState>, id: Uuid) -> Result<(), String> {
     state.repo.delete_bean(id).await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn list_roasteries(state: State<'_, AppState>) -> Result<Vec<Roastery>, String> {
+    state
+        .repo
+        .list_roasteries()
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn create_roastery(
+    state: State<'_, AppState>,
+    req: CreateRoasteryRequest,
+) -> Result<Roastery, String> {
+    state
+        .repo
+        .create_roastery(req)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn update_roastery(
+    state: State<'_, AppState>,
+    id: Uuid,
+    req: UpdateRoasteryRequest,
+) -> Result<Roastery, String> {
+    state
+        .repo
+        .update_roastery(id, req)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn delete_roastery(state: State<'_, AppState>, id: Uuid) -> Result<(), String> {
+    state
+        .repo
+        .delete_roastery(id)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]

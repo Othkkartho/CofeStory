@@ -1,8 +1,9 @@
 use async_trait::async_trait;
 use cofestory_core::{
     Bean, CreateBeanRequest, CreateCuppingNoteRequest, CreateEquipmentRequest, CreateRecipeRequest,
-    CuppingNote, EquipmentItem, EquipmentKind, NoteFilter, Recipe, SyncSnapshot, UpdateBeanRequest,
-    UpdateCuppingNoteRequest, UpdateEquipmentRequest, UpdateRecipeRequest,
+    CreateRoasteryRequest, CuppingNote, EquipmentItem, EquipmentKind, NoteFilter, Recipe, Roastery,
+    SyncSnapshot, UpdateBeanRequest, UpdateCuppingNoteRequest, UpdateEquipmentRequest,
+    UpdateRecipeRequest, UpdateRoasteryRequest,
 };
 use uuid::Uuid;
 
@@ -59,6 +60,17 @@ pub trait StorageRepository: Send + Sync {
     async fn create_bean(&self, req: CreateBeanRequest) -> Result<Bean, StorageError>;
     async fn update_bean(&self, id: Uuid, req: UpdateBeanRequest) -> Result<Bean, StorageError>;
     async fn delete_bean(&self, id: Uuid) -> Result<(), StorageError>;
+
+    async fn list_roasteries(&self) -> Result<Vec<Roastery>, StorageError>;
+    async fn get_roastery(&self, id: Uuid) -> Result<Roastery, StorageError>;
+    async fn create_roastery(&self, req: CreateRoasteryRequest) -> Result<Roastery, StorageError>;
+    async fn update_roastery(
+        &self,
+        id: Uuid,
+        req: UpdateRoasteryRequest,
+    ) -> Result<Roastery, StorageError>;
+    async fn delete_roastery(&self, id: Uuid) -> Result<(), StorageError>;
+    async fn ensure_roastery(&self, name: &str) -> Result<Roastery, StorageError>;
 
     /// Exports all records including tombstones (`is_deleted = true`) for sync.
     async fn export_snapshot(&self) -> Result<SyncSnapshot, StorageError>;

@@ -5,6 +5,40 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.3] - 2026-12-26
+
+### Added
+- **Recipe total brew time (`total_time_min_sec` / `total_time_max_sec`)**: supports single (`분:초`) and range (`최소 ~ 최대`) modes (`0007_v0_2_3_recipe_total_time.sql`) with validation (`> 0`, `min <= max`).
+- **Live chronological pour timeline preview (`PourTimeline`)**: dynamically displays step start times (`00:00`, `00:45`, ...), pour water (`+Xg`), cumulative water (`누적 Yg`), agitation, switch valve state/open-after timing, step temperature overrides, and final extraction goal below the recipe pour editor.
+- **Recipe detail modal (`자세히 보기`)**: native `<dialog>` displaying all recipe metadata, full chronological pour timeline, memo, and quick actions (`브루잉 시작`, `복제`, `수정`, `닫기`) without entering edit mode.
+- **Persistent `Roastery` entity & inline ComboBox CRUD**: added `roasteries` table (`0005_v0_2_3_roasteries.sql`), automatic backfill from existing beans, REST/IPC endpoints (`/api/roasteries`), and sync snapshot LWW merge. Typing a new roastery when saving a bean auto-saves it; the **`RoasteryComboBox`** supports live search, inline rename (propagating to active beans), and inline soft delete without a separate management page.
+- **Segmented `DateInput` (`YYYY-MM-DD`)**: auto-advances focus from Year (4 digits) → Month (`02`–`09` or 2 digits) → Day, supports natural `Tab` ordering, arrow/backspace navigation, paste (`YYYY-MM-DD` / `YYYYMMDD`), clear button, and a native calendar picker button.
+- **Template import & duplication**: Recipes and Beans now support loading an existing entry into a new-item editor via a template dropdown (`불러오기`) or card **`복제`** button to edit only changed fields.
+- **Auto-dismissing toast notifications**: fixed top-right status notifications auto-dismiss (4s success / 6s error, pausing on hover/focus) and immediately clear when switching tabs or entering/leaving editor views.
+
+### Changed
+- **Disabled auto-saving equipment from Recipes**: creating or updating a recipe no longer inserts equipment rows into `equipment`; recipes only browse/select registered equipment or accept arbitrary text names directly (controlled via `ComboBox` `auto_save` prop). Coffee Notes retain auto-save for grinder/filter.
+- **Compact `min ~ max` range inputs in Recipes**: replaced stacked min/max fields for grind setting, micron, and water temperature with a single compact 3-column row (`최소 ~ 최대`), and added integer **`ref_yield_g` ~ `ref_yield_max_g`** range support (`0006_v0_2_3_recipe_yield_max.sql`) with range-aware yield ratio and difference calculation (`0.0g` when inside `[min, max]`).
+- **Nested sidebar navigation**: split `기물/원두` into collapsible sub-tabs **`기물 관리`** and **`원두 관리`** (with 7-item responsive mobile bottom nav).
+- **Clean list-first ↔ dedicated editor views**: Recipes, Coffee Notes, Equipment, and Beans show only search & list by default; clicking `+ ... 추가` or `수정`/`복제` opens a dedicated editor screen (`← 목록으로`).
+- **Disabled browser input history popups**: added `autocomplete="off"` across forms and non-password inputs (only persistent DB-backed `RoasteryComboBox` and equipment comboboxes provide reuse suggestions).
+
+## [0.2.2] - 2026-12-25
+
+### Added
+- **Coffee Note aroma score & 4-axis radar chart**: added `aroma` (`향`, `1.0..=5.0`) to `CuppingScores` with backward-compatible default (`3.0`) and upgraded the SVG radar chart to 4 axes (`향`, `산미`, `단맛`, `쓴맛`).
+- **Coffee consumption date (`consumed_date`)**: defaults to the note registration date and can be customized via an explicit checkbox override in Coffee Notes.
+- **Flexible note search, filters & sorting (`NoteSortBy`)**: 2-tier search/filter UI separating text search (product name, roastery, flavor notes, all) from dropdown/date filters (recipe, roast level, consumed date range, created date range), defaulting to `consumed_date DESC, created_at DESC` with ascending/custom sort options.
+- **Bean type (`Single` / `Blend`) & blend composition**: added `BeanType` and `BlendComponent { origin_name, percentage }` with live sum readout and strict 100% validation; blend breakdowns render as bar rows inside the **`자세히 보기`** modal.
+- **Inventory search & shape filters**: Equipment supports text search plus dripper/filter shape filtering; Beans support 2-tier search by product name, roastery, flavor, roast level, bean type, and roast date range.
+- **PR release-environment CI matrix**: `.github/workflows/ci.yml` now tests and builds across Linux (`cofestory-server`), Windows (`x86_64-pc-windows-msvc`), and macOS (`aarch64-apple-darwin` & `x86_64-apple-darwin`) on every PR and push to `main`.
+- **SQLite migration `0004_v0_2_2_extensions.sql`**.
+
+### Changed
+- **Renamed UI terminology**: `"커핑 노트"` → **`"커피 노트"`**, `"원두 이름"` → **`"제품 이름"`**, `"다 마심"` → **`"원두 소진"`**, `"커피 마신 일자"` → **`"커피 섭취 일자"`**.
+- **UI polish**: removed `D+N일` from the Coffee Note bean selector (`제품 이름 (로스터리)`), aligned recipe grind/micron/water temperature inputs in a symmetric 2-column grid (3 rows), and vertically centered compact pour-step badges (`1차`, `2차`, ...).
+- **Official SCA Flavor Wheel v2**: rebuilt the sunburst SVG wheel to match [SCA_TasterWheel_English_8.5x11.pdf](https://atlanticspecialtycoffee.com/wp-content/uploads/SCA_TasterWheel_English_8.5x11.pdf) (clockwise order from `FLORAL`, direct Tier-2 leaves, per-leaf colors with luminance contrast, and outer radial labels).
+
 ## [0.2.1] - 2026-12-25
 
 ### Added

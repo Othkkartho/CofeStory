@@ -1,8 +1,8 @@
 use cofestory_core::{
     Bean, CloudBackendConfig, CreateBeanRequest, CreateCuppingNoteRequest, CreateEquipmentRequest,
     CreateRecipeRequest, CuppingNote, EquipmentItem, EquipmentKind, HealthStatus, NoteFilter,
-    Recipe, SyncResultDto, UpdateBeanRequest, UpdateCuppingNoteRequest, UpdateEquipmentRequest,
-    UpdateRecipeRequest,
+    Recipe, Roastery, SyncResultDto, UpdateBeanRequest, UpdateCuppingNoteRequest,
+    UpdateEquipmentRequest, UpdateRecipeRequest, UpdateRoasteryRequest,
 };
 use serde::Serialize;
 use uuid::Uuid;
@@ -364,6 +364,55 @@ impl ApiClient {
         }
     }
 
+    pub async fn list_roasteries(&self) -> Result<Vec<Roastery>, String> {
+        match &self.mode {
+            #[cfg(not(feature = "tauri"))]
+            ApiMode::WebRelative => http_get("/api/roasteries").await,
+            ApiMode::RemoteHttp(base) => http_get(&join_url(base, "/api/roasteries")).await,
+            #[cfg(feature = "tauri")]
+            ApiMode::TauriLocal => tauri_invoke("list_roasteries", &EmptyArgs {}).await,
+        }
+    }
+
+    pub async fn update_roastery(
+        &self,
+        id: Uuid,
+        req: &UpdateRoasteryRequest,
+    ) -> Result<Roastery, String> {
+        let path = format!("/api/roasteries/{id}");
+        match &self.mode {
+            #[cfg(not(feature = "tauri"))]
+            ApiMode::WebRelative => http_put(&path, req).await,
+            ApiMode::RemoteHttp(base) => http_put(&join_url(base, &path), req).await,
+            #[cfg(feature = "tauri")]
+            ApiMode::TauriLocal => {
+                #[derive(Serialize)]
+                struct Args<'a> {
+                    id: Uuid,
+                    req: &'a UpdateRoasteryRequest,
+                }
+                tauri_invoke("update_roastery", &Args { id, req }).await
+            }
+        }
+    }
+
+    pub async fn delete_roastery(&self, id: Uuid) -> Result<(), String> {
+        let path = format!("/api/roasteries/{id}");
+        match &self.mode {
+            #[cfg(not(feature = "tauri"))]
+            ApiMode::WebRelative => http_delete(&path).await,
+            ApiMode::RemoteHttp(base) => http_delete(&join_url(base, &path)).await,
+            #[cfg(feature = "tauri")]
+            ApiMode::TauriLocal => {
+                #[derive(Serialize)]
+                struct Args {
+                    id: Uuid,
+                }
+                tauri_invoke("delete_roastery", &Args { id }).await
+            }
+        }
+    }
+
     pub async fn run_sync(&self, config: &CloudBackendConfig) -> Result<SyncResultDto, String> {
         match &self.mode {
             #[cfg(not(feature = "tauri"))]
@@ -393,14 +442,22 @@ fn build_notes_query_path(filter: &NoteFilter) -> String {
     if let Some(roast) = filter.roast_level {
         params.push(format!("roast_level={}", roast.as_str()));
     }
-    if let Some(q) = filter.q.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        params.push(format!("q={}", encode_query_component(q)));
+    for (k, val) in [
+        ("q", &filter.q),
+        ("bean_q", &filter.bean_q),
+        ("roastery_q", &filter.roastery_q),
+        ("tasting_q", &filter.tasting_q),
+        ("consumed_from", &filter.consumed_from),
+        ("consumed_to", &filter.consumed_to),
+        ("created_from", &filter.created_from),
+        ("created_to", &filter.created_to),
+    ] {
+        if let Some(v) = val.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            params.push(format!("{k}={}", encode_query_component(v)));
+        }
     }
-    if params.is_empty() {
-        "/api/notes".to_string()
-    } else {
-        format!("/api/notes?{}", params.join("&"))
-    }
+    params.push(format!("sort_by={}", filter.sort_by.as_str()));
+    format!("/api/notes?{}", params.join("&"))
 }
 
 fn encode_query_component(input: &str) -> String {

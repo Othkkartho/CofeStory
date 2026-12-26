@@ -2,8 +2,12 @@ use std::f64::consts::PI;
 
 use leptos::prelude::*;
 
-/// Authentic SCA / World Coffee Research Coffee Taster's Flavor Wheel taxonomy
-/// (9 primary families, 27 subcategories, ~100 descriptors) with Korean + English labels.
+/// Official 2016 SCA & World Coffee Research Coffee Taster's Flavor Wheel (v2)
+/// matching `SCA_TasterWheel_English_8.5x11.pdf` exactly:
+/// clockwise from 12 o'clock: Floral -> Fruity -> Sour/Fermented -> Green/Vegetative
+/// -> Other -> Roasted -> Spices -> Nutty/Cocoa -> Sweet.
+/// Tier-2 direct leaves (`is_leaf = true`) render in Ring 2 with an outer radial label
+/// rather than duplicating into a synthetic Ring 3 wedge.
 #[derive(Clone, Copy)]
 struct FlavorCategory {
     name_en: &'static str,
@@ -17,315 +21,360 @@ struct FlavorSubcategory {
     name_en: &'static str,
     name_ko: &'static str,
     color: &'static str,
-    notes: &'static [(&'static str, &'static str)],
+    /// When true, this Tier-2 wedge is a terminal descriptor on the official PDF wheel.
+    is_leaf: bool,
+    notes: &'static [(&'static str, &'static str, &'static str)],
 }
 
 const FLAVOR_WHEEL: &[FlavorCategory] = &[
     FlavorCategory {
-        name_en: "Fruity",
-        name_ko: "과일",
-        color: "#da1d23",
-        subcategories: &[
-            FlavorSubcategory {
-                name_en: "Berry",
-                name_ko: "베리류",
-                color: "#dd4c51",
-                notes: &[
-                    ("Blackberry", "블랙베리"),
-                    ("Raspberry", "라즈베리"),
-                    ("Blueberry", "블루베리"),
-                    ("Strawberry", "딸기"),
-                ],
-            },
-            FlavorSubcategory {
-                name_en: "Dried Fruit",
-                name_ko: "말린 과일",
-                color: "#c94a44",
-                notes: &[("Raisin", "건포도"), ("Prune", "프룬")],
-            },
-            FlavorSubcategory {
-                name_en: "Other Fruit",
-                name_ko: "기타 과일",
-                color: "#e0719c",
-                notes: &[
-                    ("Coconut", "코코넛"),
-                    ("Cherry", "체리"),
-                    ("Pomegranate", "석류"),
-                    ("Pineapple", "파인애플"),
-                    ("Grape", "포도"),
-                    ("Apple", "사과"),
-                    ("Peach", "복숭아"),
-                    ("Pear", "배"),
-                ],
-            },
-            FlavorSubcategory {
-                name_en: "Citrus Fruit",
-                name_ko: "시트러스",
-                color: "#f7a128",
-                notes: &[
-                    ("Grapefruit", "자몽"),
-                    ("Orange", "오렌지"),
-                    ("Lemon", "레몬"),
-                    ("Lime", "라임"),
-                ],
-            },
-        ],
-    },
-    FlavorCategory {
-        name_en: "Sour / Fermented",
-        name_ko: "신맛/발효",
-        color: "#ebb40f",
-        subcategories: &[
-            FlavorSubcategory {
-                name_en: "Sour",
-                name_ko: "산미 계열",
-                color: "#e1c315",
-                notes: &[
-                    ("Sour Aromatics", "신 향미"),
-                    ("Acetic Acid", "아세트산"),
-                    ("Butyric Acid", "부티르산"),
-                    ("Isovaleric Acid", "이소발레르산"),
-                    ("Citric Acid", "구연산"),
-                    ("Malic Acid", "사과산"),
-                ],
-            },
-            FlavorSubcategory {
-                name_en: "Alcohol / Fermented",
-                name_ko: "알코올/발효",
-                color: "#b09733",
-                notes: &[
-                    ("Winey", "와이니"),
-                    ("Whiskey", "위스키"),
-                    ("Fermented", "발효"),
-                    ("Overripe", "과숙"),
-                ],
-            },
-        ],
-    },
-    FlavorCategory {
-        name_en: "Green / Vegetative",
-        name_ko: "풀/식물",
-        color: "#197a2f",
-        subcategories: &[
-            FlavorSubcategory {
-                name_en: "Olive Oil",
-                name_ko: "올리브오일",
-                color: "#a2b029",
-                notes: &[("Olive Oil", "올리브오일")],
-            },
-            FlavorSubcategory {
-                name_en: "Raw",
-                name_ko: "풋내",
-                color: "#718933",
-                notes: &[("Raw", "풋내")],
-            },
-            FlavorSubcategory {
-                name_en: "Green / Vegetative",
-                name_ko: "채소/허브",
-                color: "#3aa255",
-                notes: &[
-                    ("Under-ripe", "덜 익은"),
-                    ("Peapod", "완두콩 껍질"),
-                    ("Fresh", "신선한 풀"),
-                    ("Dark Green", "짙은 녹색"),
-                    ("Vegetative", "채소 같은"),
-                    ("Hay-like", "건초"),
-                    ("Herb-like", "허브"),
-                ],
-            },
-            FlavorSubcategory {
-                name_en: "Beany",
-                name_ko: "생두/콩",
-                color: "#5e9a80",
-                notes: &[("Beany", "풋콩")],
-            },
-        ],
-    },
-    FlavorCategory {
-        name_en: "Other",
-        name_ko: "기타",
-        color: "#0aa3b5",
-        subcategories: &[
-            FlavorSubcategory {
-                name_en: "Papery / Musty",
-                name_ko: "종이/곰팡이",
-                color: "#9db2b7",
-                notes: &[
-                    ("Stale", "묵은"),
-                    ("Cardboard", "골판지"),
-                    ("Papery", "종이"),
-                    ("Woody", "우디"),
-                    ("Moldy / Damp", "습한 곰팡이"),
-                    ("Musty / Dusty", "먼지"),
-                    ("Musty / Earthy", "흙내음"),
-                    ("Animalic", "동물성"),
-                    ("Meaty Brothy", "고기 육수"),
-                    ("Phenolic", "페놀"),
-                ],
-            },
-            FlavorSubcategory {
-                name_en: "Chemical",
-                name_ko: "화학",
-                color: "#76c0cb",
-                notes: &[
-                    ("Bitter", "쓴"),
-                    ("Salty", "짠"),
-                    ("Medicinal", "약품"),
-                    ("Petroleum", "석유"),
-                    ("Skunky", "스컹크"),
-                    ("Rubber", "고무"),
-                ],
-            },
-        ],
-    },
-    FlavorCategory {
-        name_en: "Roasted",
-        name_ko: "로스팅",
-        color: "#c94930",
-        subcategories: &[
-            FlavorSubcategory {
-                name_en: "Pipe Tobacco",
-                name_ko: "파이프 담배",
-                color: "#caa465",
-                notes: &[("Pipe Tobacco", "파이프 담배")],
-            },
-            FlavorSubcategory {
-                name_en: "Tobacco",
-                name_ko: "담배",
-                color: "#dfbd7e",
-                notes: &[("Tobacco", "담배")],
-            },
-            FlavorSubcategory {
-                name_en: "Burnt",
-                name_ko: "탄 내",
-                color: "#be8663",
-                notes: &[
-                    ("Acrid", "매캐한"),
-                    ("Ashy", "재"),
-                    ("Smoky", "스모키"),
-                    ("Brown Roast", "강배전 향"),
-                ],
-            },
-            FlavorSubcategory {
-                name_en: "Cereal",
-                name_ko: "곡물",
-                color: "#ddaf61",
-                notes: &[("Grain", "곡물"), ("Malt", "몰트")],
-            },
-        ],
-    },
-    FlavorCategory {
-        name_en: "Spices",
-        name_ko: "향신료",
-        color: "#ad213e",
-        subcategories: &[
-            FlavorSubcategory {
-                name_en: "Pungent",
-                name_ko: "톡 쏘는",
-                color: "#794752",
-                notes: &[("Pungent", "톡 쏘는")],
-            },
-            FlavorSubcategory {
-                name_en: "Pepper",
-                name_ko: "후추",
-                color: "#cc3d41",
-                notes: &[("Pepper", "후추")],
-            },
-            FlavorSubcategory {
-                name_en: "Brown Spice",
-                name_ko: "브라운 스파이스",
-                color: "#b14d57",
-                notes: &[
-                    ("Anise", "아니스"),
-                    ("Nutmeg", "육두구"),
-                    ("Cinnamon", "시나몬"),
-                    ("Clove", "정향"),
-                ],
-            },
-        ],
-    },
-    FlavorCategory {
-        name_en: "Nutty / Cocoa",
-        name_ko: "견과/코코아",
-        color: "#a87b64",
-        subcategories: &[
-            FlavorSubcategory {
-                name_en: "Nutty",
-                name_ko: "견과류",
-                color: "#c78869",
-                notes: &[
-                    ("Peanuts", "땅콩"),
-                    ("Hazelnut", "헤이즐넛"),
-                    ("Almond", "아몬드"),
-                ],
-            },
-            FlavorSubcategory {
-                name_en: "Cocoa",
-                name_ko: "코코아",
-                color: "#bb764c",
-                notes: &[("Chocolate", "초콜릿"), ("Dark Chocolate", "다크 초콜릿")],
-            },
-        ],
-    },
-    FlavorCategory {
-        name_en: "Sweet",
-        name_ko: "단맛",
-        color: "#e65832",
-        subcategories: &[
-            FlavorSubcategory {
-                name_en: "Brown Sugar",
-                name_ko: "흑설탕",
-                color: "#d45a59",
-                notes: &[
-                    ("Molasses", "당밀"),
-                    ("Maple Syrup", "메이플 시럽"),
-                    ("Caramelized", "캐러멜"),
-                    ("Honey", "꿀"),
-                ],
-            },
-            FlavorSubcategory {
-                name_en: "Vanilla",
-                name_ko: "바닐라",
-                color: "#f89a80",
-                notes: &[("Vanilla", "바닐라"), ("Vanillin", "바닐린")],
-            },
-            FlavorSubcategory {
-                name_en: "Overall Sweet",
-                name_ko: "전반적 단맛",
-                color: "#f37674",
-                notes: &[
-                    ("Overall Sweet", "은은한 단맛"),
-                    ("Sweet Aromatics", "달콤한 향"),
-                ],
-            },
-        ],
-    },
-    FlavorCategory {
-        name_en: "Floral",
+        name_en: "FLORAL",
         name_ko: "꽃",
         color: "#da0d68",
         subcategories: &[
             FlavorSubcategory {
-                name_en: "Black Tea",
+                name_en: "BLACK TEA",
                 name_ko: "홍차",
                 color: "#975e6d",
-                notes: &[("Black Tea", "홍차")],
+                is_leaf: true,
+                notes: &[("Black Tea", "홍차", "#975e6d")],
             },
             FlavorSubcategory {
-                name_en: "Floral",
+                name_en: "FLORAL",
                 name_ko: "플로럴",
                 color: "#e0719c",
+                is_leaf: false,
                 notes: &[
-                    ("Chamomile", "캐모마일"),
-                    ("Rose", "장미"),
-                    ("Jasmine", "자스민"),
+                    ("CHAMOMILE", "캐모마일", "#f99e1c"),
+                    ("ROSE", "장미", "#ef5a78"),
+                    ("JASMINE", "자스민", "#f7f1bd"),
                 ],
+            },
+        ],
+    },
+    FlavorCategory {
+        name_en: "FRUITY",
+        name_ko: "과일",
+        color: "#da1d23",
+        subcategories: &[
+            FlavorSubcategory {
+                name_en: "BERRY",
+                name_ko: "베리류",
+                color: "#dd4c51",
+                is_leaf: false,
+                notes: &[
+                    ("BLACKBERRY", "블랙베리", "#3e0317"),
+                    ("RASPBERRY", "라즈베리", "#e62969"),
+                    ("BLUEBERRY", "블루베리", "#6569b0"),
+                    ("STRAWBERRY", "딸기", "#ef2d36"),
+                ],
+            },
+            FlavorSubcategory {
+                name_en: "DRIED FRUIT",
+                name_ko: "말린 과일",
+                color: "#c94a44",
+                is_leaf: false,
+                notes: &[
+                    ("RAISIN", "건포도", "#b53b54"),
+                    ("PRUNE", "프룬", "#a5446f"),
+                ],
+            },
+            FlavorSubcategory {
+                name_en: "OTHER FRUIT",
+                name_ko: "기타 과일",
+                color: "#f2684b",
+                is_leaf: false,
+                notes: &[
+                    ("COCONUT", "코코넛", "#d07c36"),
+                    ("CHERRY", "체리", "#e73451"),
+                    ("POMEGRANATE", "석류", "#e65656"),
+                    ("PINEAPPLE", "파인애플", "#f89a1c"),
+                    ("GRAPE", "포도", "#aeb92c"),
+                    ("APPLE", "사과", "#4eb849"),
+                    ("PEACH", "복숭아", "#f68a5c"),
+                    ("PEAR", "배", "#baa635"),
+                ],
+            },
+            FlavorSubcategory {
+                name_en: "CITRUS FRUIT",
+                name_ko: "시트러스",
+                color: "#f7a128",
+                is_leaf: false,
+                notes: &[
+                    ("GRAPEFRUIT", "자몽", "#f26355"),
+                    ("ORANGE", "오렌지", "#e2631e"),
+                    ("LEMON", "레몬", "#fde404"),
+                    ("LIME", "라임", "#7eb138"),
+                ],
+            },
+        ],
+    },
+    FlavorCategory {
+        name_en: "SOUR / FERMENTED",
+        name_ko: "신맛/발효",
+        color: "#ebb40f",
+        subcategories: &[
+            FlavorSubcategory {
+                name_en: "SOUR",
+                name_ko: "신맛 계열",
+                color: "#e1c315",
+                is_leaf: false,
+                notes: &[
+                    ("SOUR AROMATICS", "신 향미", "#9ea718"),
+                    ("ACETIC ACID", "아세트산", "#94a770"),
+                    ("BUTYRIC ACID", "부티르산", "#d0b24f"),
+                    ("ISOVALERIC ACID", "이소발레르산", "#8eb646"),
+                    ("CITRIC ACID", "구연산", "#faef07"),
+                    ("MALIC ACID", "사과산", "#c1ba07"),
+                ],
+            },
+            FlavorSubcategory {
+                name_en: "ALCOHOL / FERMENTED",
+                name_ko: "알코올/발효",
+                color: "#b09733",
+                is_leaf: false,
+                notes: &[
+                    ("WINEY", "와이니", "#8f1c53"),
+                    ("WHISKEY", "위스키", "#b34039"),
+                    ("FERMENTED", "발효", "#ba9232"),
+                    ("OVERRIPE", "과숙", "#8b6439"),
+                ],
+            },
+        ],
+    },
+    FlavorCategory {
+        name_en: "GREEN / VEGETATIVE",
+        name_ko: "풀/식물",
+        color: "#197a2f",
+        subcategories: &[
+            FlavorSubcategory {
+                name_en: "OLIVE OIL",
+                name_ko: "올리브오일",
+                color: "#a2b029",
+                is_leaf: true,
+                notes: &[("OLIVE OIL", "올리브오일", "#a2b029")],
+            },
+            FlavorSubcategory {
+                name_en: "RAW",
+                name_ko: "풋내",
+                color: "#718933",
+                is_leaf: true,
+                notes: &[("RAW", "풋내", "#718933")],
+            },
+            FlavorSubcategory {
+                name_en: "GREEN / VEGETATIVE",
+                name_ko: "채소/허브",
+                color: "#3aa255",
+                is_leaf: false,
+                notes: &[
+                    ("UNDER-RIPE", "덜 익은", "#a2bb2b"),
+                    ("PEAPOD", "완두콩 껍질", "#62aa3c"),
+                    ("FRESH", "신선한 풀", "#03a653"),
+                    ("DARK GREEN", "짙은 녹색", "#038549"),
+                    ("VEGETATIVE", "채소 같은", "#28b44b"),
+                    ("HAY-LIKE", "건초", "#a3a830"),
+                    ("HERB-LIKE", "허브", "#7ac141"),
+                ],
+            },
+            FlavorSubcategory {
+                name_en: "BEANY",
+                name_ko: "생두/콩",
+                color: "#5e9a80",
+                is_leaf: true,
+                notes: &[("BEANY", "생두/콩", "#5e9a80")],
+            },
+        ],
+    },
+    FlavorCategory {
+        name_en: "OTHER",
+        name_ko: "기타",
+        color: "#0aa3b5",
+        subcategories: &[
+            FlavorSubcategory {
+                name_en: "PAPERY / MUSTY",
+                name_ko: "종이/곰팡이",
+                color: "#9db2b7",
+                is_leaf: false,
+                notes: &[
+                    ("STALE", "묵은", "#8b8c90"),
+                    ("CARDBOARD", "골판지", "#beb276"),
+                    ("PAPERY", "종이", "#fefef4"),
+                    ("WOODY", "우디", "#744e03"),
+                    ("MOLDY / DAMP", "습한 곰팡이", "#a3a36f"),
+                    ("MUSTY / DUSTY", "먼지", "#c9b583"),
+                    ("MUSTY / EARTHY", "흙내음", "#978847"),
+                    ("ANIMALIC", "동물성", "#9d977f"),
+                    ("MEATY BROTHY", "고기 육수", "#cc7b6a"),
+                    ("PHENOLIC", "페놀", "#db646a"),
+                ],
+            },
+            FlavorSubcategory {
+                name_en: "CHEMICAL",
+                name_ko: "화학",
+                color: "#76c0cb",
+                is_leaf: false,
+                notes: &[
+                    ("BITTER", "쓴", "#80a89d"),
+                    ("SALTY", "짠", "#def2fd"),
+                    ("MEDICINAL", "약품", "#7a9bae"),
+                    ("PETROLEUM", "석유", "#039fb8"),
+                    ("SKUNKY", "스컹크", "#5e777b"),
+                    ("RUBBER", "고무", "#120c0c"),
+                ],
+            },
+        ],
+    },
+    FlavorCategory {
+        name_en: "ROASTED",
+        name_ko: "로스팅",
+        color: "#c94930",
+        subcategories: &[
+            FlavorSubcategory {
+                name_en: "PIPE TOBACCO",
+                name_ko: "파이프 담배",
+                color: "#caa465",
+                is_leaf: true,
+                notes: &[("PIPE TOBACCO", "파이프 담배", "#caa465")],
+            },
+            FlavorSubcategory {
+                name_en: "TOBACCO",
+                name_ko: "담배",
+                color: "#dfbd7e",
+                is_leaf: true,
+                notes: &[("TOBACCO", "담배", "#dfbd7e")],
+            },
+            FlavorSubcategory {
+                name_en: "BURNT",
+                name_ko: "탄 내",
+                color: "#be8663",
+                is_leaf: false,
+                notes: &[
+                    ("ACRID", "매캐한", "#b9a449"),
+                    ("ASHY", "재", "#899893"),
+                    ("SMOKY", "스모키", "#a1743b"),
+                    ("BROWN, ROAST", "강배전 향", "#894810"),
+                ],
+            },
+            FlavorSubcategory {
+                name_en: "CEREAL",
+                name_ko: "곡물",
+                color: "#ddaf61",
+                is_leaf: false,
+                notes: &[("GRAIN", "곡물", "#d0a77c"), ("MALT", "몰트", "#d09b38")],
+            },
+        ],
+    },
+    FlavorCategory {
+        name_en: "SPICES",
+        name_ko: "향신료",
+        color: "#ad213e",
+        subcategories: &[
+            FlavorSubcategory {
+                name_en: "PUNGENT",
+                name_ko: "톡 쏘는",
+                color: "#794752",
+                is_leaf: true,
+                notes: &[("PUNGENT", "톡 쏘는", "#794752")],
+            },
+            FlavorSubcategory {
+                name_en: "PEPPER",
+                name_ko: "후추",
+                color: "#cc3d41",
+                is_leaf: true,
+                notes: &[("PEPPER", "후추", "#cc3d41")],
+            },
+            FlavorSubcategory {
+                name_en: "BROWN SPICE",
+                name_ko: "브라운 스파이스",
+                color: "#b14d57",
+                is_leaf: false,
+                notes: &[
+                    ("ANISE", "아니스", "#c78936"),
+                    ("NUTMEG", "육두구", "#8c292c"),
+                    ("CINNAMON", "시나몬", "#e5762e"),
+                    ("CLOVE", "정향", "#a16c5a"),
+                ],
+            },
+        ],
+    },
+    FlavorCategory {
+        name_en: "NUTTY / COCOA",
+        name_ko: "견과/코코아",
+        color: "#a87b64",
+        subcategories: &[
+            FlavorSubcategory {
+                name_en: "NUTTY",
+                name_ko: "견과류",
+                color: "#c78869",
+                is_leaf: false,
+                notes: &[
+                    ("PEANUTS", "땅콩", "#d4ad12"),
+                    ("HAZELNUT", "헤이즐넛", "#9d5433"),
+                    ("ALMOND", "아몬드", "#c89f83"),
+                ],
+            },
+            FlavorSubcategory {
+                name_en: "COCOA",
+                name_ko: "코코아",
+                color: "#bb764c",
+                is_leaf: false,
+                notes: &[
+                    ("CHOCOLATE", "초콜릿", "#692a19"),
+                    ("DARK CHOCOLATE", "다크 초콜릿", "#470604"),
+                ],
+            },
+        ],
+    },
+    FlavorCategory {
+        name_en: "SWEET",
+        name_ko: "단맛",
+        color: "#e65832",
+        subcategories: &[
+            FlavorSubcategory {
+                name_en: "BROWN SUGAR",
+                name_ko: "흑설탕",
+                color: "#d45a59",
+                is_leaf: false,
+                notes: &[
+                    ("MOLASSES", "당밀", "#310d0f"),
+                    ("MAPLE SYRUP", "메이플 시럽", "#ae341f"),
+                    ("CARAMELIZED", "캐러멜", "#d78823"),
+                    ("HONEY", "꿀", "#da5c1f"),
+                ],
+            },
+            FlavorSubcategory {
+                name_en: "VANILLA",
+                name_ko: "바닐라",
+                color: "#f89a80",
+                is_leaf: true,
+                notes: &[("VANILLA", "바닐라", "#f89a80")],
+            },
+            FlavorSubcategory {
+                name_en: "VANILLIN",
+                name_ko: "바닐린",
+                color: "#f37674",
+                is_leaf: true,
+                notes: &[("VANILLIN", "바닐린", "#f37674")],
+            },
+            FlavorSubcategory {
+                name_en: "OVERALL SWEET",
+                name_ko: "전반적 단맛",
+                color: "#e75b68",
+                is_leaf: true,
+                notes: &[("OVERALL SWEET", "전반적 단맛", "#e75b68")],
+            },
+            FlavorSubcategory {
+                name_en: "SWEET AROMATICS",
+                name_ko: "달콤한 향",
+                color: "#d0545f",
+                is_leaf: true,
+                notes: &[("SWEET AROMATICS", "달콤한 향", "#d0545f")],
             },
         ],
     },
 ];
 
-/// Standalone tab showing the full interactive SCA Coffee Taster's Flavor Wheel.
+/// Standalone tab showing the official SCA Coffee Taster's Flavor Wheel (v2 PDF layout).
 #[component]
 pub fn FlavorWheelView(on_notify: Callback<(String, bool)>) -> impl IntoView {
     let selected_notes = RwSignal::new(Vec::<String>::new());
@@ -345,21 +394,21 @@ pub fn FlavorWheelView(on_notify: Callback<(String, bool)>) -> impl IntoView {
             <div class="page-header">
                 <div>
                     <h1>"플레이버 휠 (Flavor Wheel)"</h1>
-                    <p>"SCA / World Coffee Research 기준 3단계 커피 테이스터 플레이버 휠을 탐색하고 향미 노트를 선택하세요."</p>
+                    <p>"SCA / World Coffee Research 공식 v2 플레이버 휠(PDF 기준 9대 분류·세부 향미)을 탐색하세요."</p>
                 </div>
                 <a
                     class="btn btn-sm"
-                    href="https://notbadcoffee.com/flavor-wheel-en/"
+                    href="https://atlanticspecialtycoffee.com/wp-content/uploads/SCA_TasterWheel_English_8.5x11.pdf"
                     target="_blank"
                     rel="noreferrer"
                 >
-                    "원본 참고 (Not Bad Coffee) ↗"
+                    "SCA 공식 플레이버 휠 (PDF) ↗"
                 </a>
             </div>
 
             <div class="card stack">
                 <div class="row-between">
-                    <strong>"선택한 향미 노트"</strong>
+                    <strong>"선택한 향미 노트 (참고용)"</strong>
                     <div class="row">
                         <button
                             type="button"
@@ -386,7 +435,7 @@ pub fn FlavorWheelView(on_notify: Callback<(String, bool)>) -> impl IntoView {
                     {move || {
                         let list = selected_notes.get();
                         if list.is_empty() {
-                            view! { <span class="hint">"휠 조각이나 검색 결과를 클릭해 향미 노트를 모아 보세요."</span> }.into_any()
+                            view! { <span class="hint">"휠 조각이나 검색 결과를 클릭해 참고 향미를 모아 보세요."</span> }.into_any()
                         } else {
                             list.into_iter()
                                 .map(|item| {
@@ -416,7 +465,7 @@ pub fn FlavorWheelView(on_notify: Callback<(String, bool)>) -> impl IntoView {
     }
 }
 
-/// Interactive sunburst SVG flavor wheel + Korean/English live search.
+/// Interactive sunburst SVG flavor wheel matching the official SCA PDF + Korean/English search.
 #[component]
 pub fn FlavorWheelExplorer(
     selected_notes: RwSignal<Vec<String>>,
@@ -425,7 +474,7 @@ pub fn FlavorWheelExplorer(
     let focus_cat = RwSignal::new(Option::<usize>::None);
     let focus_sub = RwSignal::new(Option::<usize>::None);
     let hover_path = RwSignal::new(String::from(
-        "카테고리를 클릭해 확대하거나 향미를 선택하세요.",
+        "카테고리를 클릭해 확대하거나 향미를 클릭하세요.",
     ));
     let search_q = RwSignal::new(String::new());
 
@@ -437,7 +486,7 @@ pub fn FlavorWheelExplorer(
         let mut matches = Vec::new();
         for cat in FLAVOR_WHEEL {
             for sub in cat.subcategories {
-                for (en, ko) in sub.notes {
+                for (en, ko, color) in sub.notes {
                     if en.to_lowercase().contains(&q)
                         || ko.contains(&q)
                         || cat.name_en.to_lowercase().contains(&q)
@@ -445,7 +494,7 @@ pub fn FlavorWheelExplorer(
                         || sub.name_en.to_lowercase().contains(&q)
                         || sub.name_ko.contains(&q)
                     {
-                        matches.push((*en, *ko, cat.name_ko, sub.color));
+                        matches.push((*en, *ko, cat.name_ko, *color));
                     }
                 }
             }
@@ -461,7 +510,8 @@ pub fn FlavorWheelExplorer(
                     <input
                         id="flavor-search"
                         type="search"
-                        placeholder="예: 자스민, 복숭아, jasmine, citrus, chocolate..."
+                        autocomplete="off"
+                        placeholder="예: 자스민, 복숭아, jasmine, bergamot, molasses, rubber..."
                         prop:value=move || search_q.get()
                         on:input=move |ev| search_q.set(event_target_value(&ev))
                     />
@@ -499,7 +549,7 @@ pub fn FlavorWheelExplorer(
                 </div>
             </Show>
 
-            <div class="wheel-layout">
+            <div class="wheel-layout wheel-layout-sca">
                 <div class="wheel-canvas">
                     <div class="wheel-breadcrumb" aria-live="polite">
                         {move || hover_path.get()}
@@ -546,6 +596,7 @@ pub fn FlavorWheelExplorer(
                                 .iter()
                                 .enumerate()
                                 .map(|(ci, cat)| {
+                                    let total_items: usize = cat.subcategories.iter().map(|s| s.notes.len()).sum();
                                     view! {
                                         <button
                                             type="button"
@@ -558,7 +609,7 @@ pub fn FlavorWheelExplorer(
                                             }
                                         >
                                             <span>{format!("{} ({})", cat.name_ko, cat.name_en)}</span>
-                                            <span class="hint">{format!("{}개 분류", cat.subcategories.len())}</span>
+                                            <span class="hint">{format!("{total_items}개 향미")}</span>
                                         </button>
                                     }
                                 })
@@ -570,19 +621,46 @@ pub fn FlavorWheelExplorer(
                                     .iter()
                                     .enumerate()
                                     .map(|(si, sub)| {
-                                        view! {
-                                            <button
-                                                type="button"
-                                                class="flavor-cat-btn"
-                                                style=format!("border-inline-start: 6px solid {};", sub.color)
-                                                on:click=move |_| {
-                                                    focus_sub.set(Some(si));
-                                                    hover_path.set(format!("{} > {} ({})", cat.name_ko, sub.name_ko, sub.name_en));
-                                                }
-                                            >
-                                                <span>{format!("{} ({})", sub.name_ko, sub.name_en)}</span>
-                                                <span class="hint">{format!("{}개 향미", sub.notes.len())}</span>
-                                            </button>
+                                        if sub.is_leaf {
+                                            let (en, ko, color) = sub.notes[0];
+                                            let label = format!("{ko} ({en})");
+                                            let label_check = label.clone();
+                                            let label_click = label.clone();
+                                            view! {
+                                                <button
+                                                    type="button"
+                                                    class=move || {
+                                                        if selected_notes.get().contains(&label_check) {
+                                                            "flavor-cat-btn active"
+                                                        } else {
+                                                            "flavor-cat-btn"
+                                                        }
+                                                    }
+                                                    style=format!("border-inline-start: 6px solid {color};")
+                                                    on:click=move |_| {
+                                                        hover_path.set(format!("{} > {ko} ({en})", cat.name_ko));
+                                                        on_toggle_note.run(label_click.clone());
+                                                    }
+                                                >
+                                                    <span>{format!("{ko} ({en})")}</span>
+                                                    <span class="hint">"선택/해제"</span>
+                                                </button>
+                                            }.into_any()
+                                        } else {
+                                            view! {
+                                                <button
+                                                    type="button"
+                                                    class="flavor-cat-btn"
+                                                    style=format!("border-inline-start: 6px solid {};", sub.color)
+                                                    on:click=move |_| {
+                                                        focus_sub.set(Some(si));
+                                                        hover_path.set(format!("{} > {} ({})", cat.name_ko, sub.name_ko, sub.name_en));
+                                                    }
+                                                >
+                                                    <span>{format!("{} ({})", sub.name_ko, sub.name_en)}</span>
+                                                    <span class="hint">{format!("{}개 향미", sub.notes.len())}</span>
+                                                </button>
+                                            }.into_any()
                                         }
                                     })
                                     .collect_view()
@@ -593,7 +671,7 @@ pub fn FlavorWheelExplorer(
                                 let sub = &cat.subcategories[si];
                                 sub.notes
                                     .iter()
-                                    .map(|(en, ko)| {
+                                    .map(|(en, ko, color)| {
                                         let label = format!("{ko} ({en})");
                                         let label_check = label.clone();
                                         let label_click = label.clone();
@@ -607,7 +685,7 @@ pub fn FlavorWheelExplorer(
                                                         "flavor-cat-btn"
                                                     }
                                                 }
-                                                style=format!("border-inline-start: 6px solid {};", sub.color)
+                                                style=format!("border-inline-start: 6px solid {color};")
                                                 on:click=move |_| {
                                                     hover_path.set(format!("{} > {} > {ko} ({en})", cat.name_ko, sub.name_ko));
                                                     on_toggle_note.run(label_click.clone());
@@ -637,12 +715,13 @@ fn render_sunburst_svg(
     hover_path: RwSignal<String>,
     on_toggle_note: Callback<String>,
 ) -> impl IntoView {
-    let cx = 240.0_f64;
-    let cy = 240.0_f64;
+    let cx = 370.0_f64;
+    let cy = 370.0_f64;
+    let is_overview = focus_cat.is_none();
 
     let mut slices = Vec::new();
     let total_notes = count_notes_in_scope(focus_cat, focus_sub).max(1) as f64;
-    let mut cursor = -PI / 2.0;
+    let mut cursor = -PI / 2.0 - 0.08;
 
     let cats_range: Vec<usize> = match focus_cat {
         Some(ci) => vec![ci],
@@ -665,8 +744,8 @@ fn render_sunburst_svg(
         let cat_end = cat_start + cat_sweep;
 
         let mid_c = (cat_start + cat_end) / 2.0;
-        let path_c = arc_wedge_path(cx, cy, 62.0, 118.0, cat_start, cat_end);
-        let (lx_c, ly_c, rot_c) = label_pose(cx, cy, 90.0, mid_c);
+        let path_c = arc_wedge_path(cx, cy, 58.0, 120.0, cat_start, cat_end);
+        let (lx_c, ly_c, rot_c) = label_pose(cx, cy, 89.0, mid_c);
         let cat_label = cat.name_ko;
         let cat_en = cat.name_en;
         slices.push(
@@ -679,7 +758,7 @@ fn render_sunburst_svg(
                         focus_sub_sig.set(None);
                     }
                 >
-                    <path d=path_c fill=cat.color stroke="var(--bg-surface)" stroke-width="1.5" />
+                    <path d=path_c fill=cat.color stroke="var(--bg-surface)" stroke-width="1.6" />
                     {if cat_sweep > 0.22 {
                         Some(view! {
                             <text
@@ -709,76 +788,136 @@ fn render_sunburst_svg(
             let sub_end = sub_start + sub_sweep;
 
             let mid_s = (sub_start + sub_end) / 2.0;
-            let path_s = arc_wedge_path(cx, cy, 119.0, 174.0, sub_start, sub_end);
-            let (lx_s, ly_s, rot_s) = label_pose(cx, cy, 146.5, mid_s);
+            let outer_r = if sub.is_leaf { 196.0 } else { 184.0 };
+            let path_s = arc_wedge_path(cx, cy, 121.0, outer_r, sub_start, sub_end);
+            let (lx_s, ly_s, rot_s) = label_pose(cx, cy, (121.0 + outer_r) / 2.0, mid_s);
             let sub_label = sub.name_ko;
             let sub_en = sub.name_en;
-            slices.push(view! {
-                <g
-                    class="wheel-slice"
-                    on:mouseenter=move |_| hover_path.set(format!("{cat_label} > {sub_label} ({sub_en})"))
-                    on:click=move |_| {
-                        focus_cat_sig.set(Some(ci));
-                        focus_sub_sig.set(Some(si));
-                    }
-                >
-                    <path d=path_s fill=sub.color stroke="var(--bg-surface)" stroke-width="1.2" />
-                    {if sub_sweep > 0.17 {
-                        Some(view! {
+
+            if sub.is_leaf {
+                let (en_val, ko_val, leaf_color) = sub.notes[0];
+                let note_label = format!("{ko_val} ({en_val})");
+                let text_fill = readable_text_color(leaf_color);
+                slices.push(
+                    view! {
+                        <g
+                            class="wheel-slice"
+                            on:mouseenter=move |_| hover_path.set(format!("{cat_label} > {ko_val} ({en_val})"))
+                            on:click=move |_| on_toggle_note.run(note_label.clone())
+                        >
+                            <path d=path_s fill=leaf_color stroke="var(--bg-surface)" stroke-width="1.2" />
                             <text
                                 class="wheel-text wheel-text-sm"
+                                fill=text_fill
                                 x=format!("{lx_s:.1}")
                                 y=format!("{ly_s:.1}")
                                 transform=format!("rotate({rot_s:.1} {lx_s:.1} {ly_s:.1})")
                                 text-anchor="middle"
                                 dominant-baseline="middle"
                             >
-                                {sub_label}
+                                {ko_val}
                             </text>
-                        })
-                    } else {
-                        None
-                    }}
-                </g>
-            }.into_any());
+                        </g>
+                    }
+                    .into_any(),
+                );
+            } else {
+                slices.push(
+                    view! {
+                        <g
+                            class="wheel-slice"
+                            on:mouseenter=move |_| hover_path.set(format!("{cat_label} > {sub_label} ({sub_en})"))
+                            on:click=move |_| {
+                                focus_cat_sig.set(Some(ci));
+                                focus_sub_sig.set(Some(si));
+                            }
+                        >
+                            <path d=path_s fill=sub.color stroke="var(--bg-surface)" stroke-width="1.2" />
+                            {if sub_sweep > 0.14 {
+                                Some(view! {
+                                    <text
+                                        class="wheel-text wheel-text-sm"
+                                        x=format!("{lx_s:.1}")
+                                        y=format!("{ly_s:.1}")
+                                        transform=format!("rotate({rot_s:.1} {lx_s:.1} {ly_s:.1})")
+                                        text-anchor="middle"
+                                        dominant-baseline="middle"
+                                    >
+                                        {sub_label}
+                                    </text>
+                                })
+                            } else {
+                                None
+                            }}
+                        </g>
+                    }
+                    .into_any(),
+                );
 
-            let note_sweep = sub_sweep / sub.notes.len().max(1) as f64;
-            let mut note_cursor = sub_start;
-            for (en, ko) in sub.notes {
-                let n_start = note_cursor;
-                let n_end = n_start + note_sweep;
-                let mid_n = (n_start + n_end) / 2.0;
-                let path_n = arc_wedge_path(cx, cy, 175.0, 230.0, n_start, n_end);
-                let (lx_n, ly_n, rot_n) = label_pose(cx, cy, 202.5, mid_n);
-                let en_val = *en;
-                let ko_val = *ko;
-                let note_label = format!("{ko_val} ({en_val})");
-                slices.push(view! {
-                    <g
-                        class="wheel-slice"
-                        on:mouseenter=move |_| hover_path.set(format!("{cat_label} > {sub_label} > {ko_val} ({en_val})"))
-                        on:click=move |_| on_toggle_note.run(note_label.clone())
-                    >
-                        <path d=path_n fill=sub.color fill-opacity="0.78" stroke="var(--bg-surface)" stroke-width="0.9" />
-                        {if note_sweep > 0.13 {
-                            Some(view! {
+                let note_sweep = sub_sweep / sub.notes.len().max(1) as f64;
+                let mut note_cursor = sub_start;
+                for (en, ko, color) in sub.notes {
+                    let n_start = note_cursor;
+                    let n_end = n_start + note_sweep;
+                    let mid_n = (n_start + n_end) / 2.0;
+                    let path_n = arc_wedge_path(cx, cy, 185.0, 232.0, n_start, n_end);
+                    let en_val = *en;
+                    let ko_val = *ko;
+                    let color_val = *color;
+                    let note_label = format!("{ko_val} ({en_val})");
+
+                    // Outer radial label mirroring the official SCA PDF layout
+                    let (ox, oy, orot, anchor) = outer_label_pose(cx, cy, 241.0, mid_n);
+                    let outer_label = if is_overview { ko_val } else { en_val };
+                    let outer_txt = if is_overview {
+                        ko_val.to_string()
+                    } else {
+                        format!("{ko_val} ({outer_label})")
+                    };
+                    let inner_label_ok = !is_overview && note_sweep > 0.22;
+                    let (lx_n, ly_n, rot_n) = label_pose(cx, cy, 208.5, mid_n);
+
+                    slices.push(
+                        view! {
+                            <g
+                                class="wheel-slice"
+                                on:mouseenter=move |_| hover_path.set(format!("{cat_label} > {sub_label} > {ko_val} ({en_val})"))
+                                on:click=move |_| on_toggle_note.run(note_label.clone())
+                            >
+                                <path d=path_n fill=color_val stroke="var(--bg-surface)" stroke-width="0.9" />
+                                {if inner_label_ok {
+                                    Some(view! {
+                                        <text
+                                            class="wheel-text wheel-text-xs"
+                                            fill=readable_text_color(color_val)
+                                            x=format!("{lx_n:.1}")
+                                            y=format!("{ly_n:.1}")
+                                            transform=format!("rotate({rot_n:.1} {lx_n:.1} {ly_n:.1})")
+                                            text-anchor="middle"
+                                            dominant-baseline="middle"
+                                        >
+                                            {ko_val}
+                                        </text>
+                                    })
+                                } else {
+                                    None
+                                }}
                                 <text
-                                    class="wheel-text wheel-text-xs"
-                                    x=format!("{lx_n:.1}")
-                                    y=format!("{ly_n:.1}")
-                                    transform=format!("rotate({rot_n:.1} {lx_n:.1} {ly_n:.1})")
-                                    text-anchor="middle"
+                                    class=if is_overview { "wheel-outer-label" } else { "wheel-outer-label wheel-outer-label-lg" }
+                                    x=format!("{ox:.1}")
+                                    y=format!("{oy:.1}")
+                                    transform=format!("rotate({orot:.1} {ox:.1} {oy:.1})")
+                                    text-anchor=anchor
                                     dominant-baseline="middle"
                                 >
-                                    {ko_val}
+                                    {outer_txt}
                                 </text>
-                            })
-                        } else {
-                            None
-                        }}
-                    </g>
-                }.into_any());
-                note_cursor = n_end;
+                            </g>
+                        }
+                        .into_any(),
+                    );
+                    note_cursor = n_end;
+                }
             }
             sub_cursor = sub_end;
         }
@@ -786,13 +925,13 @@ fn render_sunburst_svg(
     }
 
     let center_text = match (focus_cat, focus_sub) {
-        (None, _) => "전체",
+        (None, _) => "SCA v2",
         (Some(_), None) => "← 전체",
         (Some(_), Some(_)) => "← 분류",
     };
 
     view! {
-        <svg class="wheel-svg" viewBox="0 0 480 480" role="img" aria-label="SCA 커피 플레이버 휠">
+        <svg class="wheel-svg wheel-svg-sca" viewBox="0 0 740 740" role="img" aria-label="SCA 공식 커피 플레이버 휠 v2">
             {slices}
             <g
                 class="wheel-center"
@@ -804,13 +943,13 @@ fn render_sunburst_svg(
                     }
                 }
             >
-                <circle cx=cx cy=cy r="58" fill="var(--bg-surface)" stroke="var(--border-strong)" stroke-width="2" />
+                <circle cx=format!("{cx:.1}") cy=format!("{cy:.1}") r="56" fill="var(--bg-surface)" stroke="var(--border)" stroke-width="2" />
                 <text
-                    x=cx
-                    y=cy
+                    class="wheel-center-text"
+                    x=format!("{cx:.1}")
+                    y=format!("{cy:.1}")
                     text-anchor="middle"
                     dominant-baseline="middle"
-                    class="wheel-center-text"
                 >
                     {center_text}
                 </text>
@@ -821,50 +960,76 @@ fn render_sunburst_svg(
 
 fn count_notes_in_scope(focus_cat: Option<usize>, focus_sub: Option<usize>) -> usize {
     match (focus_cat, focus_sub) {
-        (Some(ci), Some(si)) => FLAVOR_WHEEL[ci].subcategories[si].notes.len(),
+        (None, _) => FLAVOR_WHEEL
+            .iter()
+            .flat_map(|c| c.subcategories.iter())
+            .map(|s| s.notes.len())
+            .sum(),
         (Some(ci), None) => FLAVOR_WHEEL[ci]
             .subcategories
             .iter()
             .map(|s| s.notes.len())
             .sum(),
-        _ => FLAVOR_WHEEL
-            .iter()
-            .flat_map(|c| c.subcategories.iter())
-            .map(|s| s.notes.len())
-            .sum(),
+        (Some(ci), Some(si)) => FLAVOR_WHEEL[ci].subcategories[si].notes.len(),
     }
 }
 
-fn arc_wedge_path(cx: f64, cy: f64, r_inner: f64, r_outer: f64, start: f64, end: f64) -> String {
-    let sweep = end - start;
-    // Clamp near-full circle so SVG arc renders properly.
-    let end_adj = if sweep >= 2.0 * PI - 1e-4 {
-        start + 2.0 * PI - 0.002
+fn arc_wedge_path(cx: f64, cy: f64, r_in: f64, r_out: f64, a0: f64, a1: f64) -> String {
+    let sweep = a1 - a0;
+    let clamped_a1 = if sweep >= 2.0 * PI - 1e-4 {
+        a0 + 2.0 * PI - 1e-4
     } else {
-        end
+        a1
     };
-    let large = if end_adj - start > PI { 1 } else { 0 };
-    let x1 = cx + r_outer * start.cos();
-    let y1 = cy + r_outer * start.sin();
-    let x2 = cx + r_outer * end_adj.cos();
-    let y2 = cy + r_outer * end_adj.sin();
-    let x3 = cx + r_inner * end_adj.cos();
-    let y3 = cy + r_inner * end_adj.sin();
-    let x4 = cx + r_inner * start.cos();
-    let y4 = cy + r_inner * start.sin();
+    let large = if (clamped_a1 - a0) > PI { 1 } else { 0 };
+
+    let x0_out = cx + r_out * a0.cos();
+    let y0_out = cy + r_out * a0.sin();
+    let x1_out = cx + r_out * clamped_a1.cos();
+    let y1_out = cy + r_out * clamped_a1.sin();
+    let x1_in = cx + r_in * clamped_a1.cos();
+    let y1_in = cy + r_in * clamped_a1.sin();
+    let x0_in = cx + r_in * a0.cos();
+    let y0_in = cy + r_in * a0.sin();
 
     format!(
-        "M {x1:.2} {y1:.2} A {r_outer:.2} {r_outer:.2} 0 {large} 1 {x2:.2} {y2:.2} \
-         L {x3:.2} {y3:.2} A {r_inner:.2} {r_inner:.2} 0 {large} 0 {x4:.2} {y4:.2} Z"
+        "M {x0_out:.2} {y0_out:.2} A {r_out:.2} {r_out:.2} 0 {large} 1 {x1_out:.2} {y1_out:.2} \
+         L {x1_in:.2} {y1_in:.2} A {r_in:.2} {r_in:.2} 0 {large} 0 {x0_in:.2} {y0_in:.2} Z"
     )
 }
 
-fn label_pose(cx: f64, cy: f64, r: f64, mid_angle: f64) -> (f64, f64, f64) {
-    let x = cx + r * mid_angle.cos();
-    let y = cy + r * mid_angle.sin();
-    let mut deg = mid_angle.to_degrees();
-    if deg > 90.0 || deg < -90.0 {
+fn label_pose(cx: f64, cy: f64, r: f64, angle: f64) -> (f64, f64, f64) {
+    let x = cx + r * angle.cos();
+    let y = cy + r * angle.sin();
+    let mut deg = angle.to_degrees();
+    if deg > 90.0 && deg < 270.0 {
+        deg -= 180.0;
+    } else if deg < -90.0 {
         deg += 180.0;
     }
     (x, y, deg)
+}
+
+fn outer_label_pose(cx: f64, cy: f64, r: f64, angle: f64) -> (f64, f64, f64, &'static str) {
+    let x = cx + r * angle.cos();
+    let y = cy + r * angle.sin();
+    let deg = angle.to_degrees();
+    let norm = ((deg % 360.0) + 360.0) % 360.0;
+    if norm > 90.0 && norm < 270.0 {
+        (x, y, norm - 180.0, "end")
+    } else {
+        (x, y, norm, "start")
+    }
+}
+
+fn readable_text_color(hex: &str) -> &'static str {
+    let h = hex.trim_start_matches('#');
+    if h.len() != 6 {
+        return "#ffffff";
+    }
+    let r = u8::from_str_radix(&h[0..2], 16).unwrap_or(120) as f64;
+    let g = u8::from_str_radix(&h[2..4], 16).unwrap_or(120) as f64;
+    let b = u8::from_str_radix(&h[4..6], 16).unwrap_or(120) as f64;
+    let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    if lum > 170.0 { "#221915" } else { "#ffffff" }
 }

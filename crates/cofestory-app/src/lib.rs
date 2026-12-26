@@ -47,6 +47,10 @@ pub fn run() {
             commands::create_bean,
             commands::update_bean,
             commands::delete_bean,
+            commands::list_roasteries,
+            commands::create_roastery,
+            commands::update_roastery,
+            commands::delete_roastery,
             commands::export_sync_snapshot,
             commands::run_cloud_sync,
         ]);
@@ -87,6 +91,9 @@ mod tests {
                 water_temp_max_c: None,
                 ref_coffee_g: 15.0,
                 ref_yield_g: None,
+                ref_yield_max_g: None,
+                total_time_min_sec: None,
+                total_time_max_sec: None,
                 pours: vec![PourStep {
                     step_order: 1,
                     water_g: 225.0,

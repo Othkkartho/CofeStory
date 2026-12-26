@@ -49,6 +49,9 @@ mod tests {
             water_temp_max_c: Some(93.0),
             ref_coffee_g: 16.0,
             ref_yield_g: Some(210.0),
+            ref_yield_max_g: None,
+            total_time_min_sec: Some(140),
+            total_time_max_sec: Some(165),
             pours: vec![
                 PourStep {
                     agitate: true,
@@ -74,6 +77,7 @@ mod tests {
         CreateCuppingNoteRequest {
             recipe_id,
             brewed_at: None,
+            consumed_date: None,
             bean_id: None,
             bean_name: bean_name.to_string(),
             roastery: Some("Roast Lab".to_string()),
@@ -89,6 +93,7 @@ mod tests {
             actual_water_g: 242.0,
             actual_yield_g: Some(210.0),
             scores: CuppingScores {
+                aroma: 4.0,
                 acidity: 4.5,
                 sweetness: 4.0,
                 bitterness: 2.0,
@@ -108,35 +113,11 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(repo.list_recipes().await.unwrap().len(), 1);
+        assert_eq!(recipe.total_time_min_sec, Some(140));
+        assert_eq!(recipe.total_time_max_sec, Some(165));
 
-        // Equipment auto-saved from recipe (dripper + grinder + filter)
-        assert_eq!(
-            repo.list_equipment(Some(EquipmentKind::Dripper))
-                .await
-                .unwrap()
-                .len(),
-            1
-        );
-        assert!(
-            repo.list_equipment(Some(EquipmentKind::Dripper))
-                .await
-                .unwrap()[0]
-                .is_switch
-        );
-        assert_eq!(
-            repo.list_equipment(Some(EquipmentKind::Grinder))
-                .await
-                .unwrap()
-                .len(),
-            1
-        );
-        assert_eq!(
-            repo.list_equipment(Some(EquipmentKind::Filter))
-                .await
-                .unwrap()
-                .len(),
-            1
-        );
+        // Creating a recipe must NOT auto-save equipment.
+        assert!(repo.list_equipment(None).await.unwrap().is_empty());
 
         let updated = repo
             .update_recipe(
@@ -144,7 +125,7 @@ mod tests {
                 UpdateRecipeRequest {
                     name: "Switch Revised".to_string(),
                     grinder: None,
-                    dripper: "Hario Switch".to_string(), // case-insensitive duplicate should not add row
+                    dripper: "Hario Switch".to_string(),
                     filter: None,
                     is_switch_dripper: true,
                     grind: recipe.grind.clone(),
@@ -152,6 +133,9 @@ mod tests {
                     water_temp_max_c: Some(92.0),
                     ref_coffee_g: 16.0,
                     ref_yield_g: Some(205.0),
+                    ref_yield_max_g: None,
+                    total_time_min_sec: Some(150),
+                    total_time_max_sec: None,
                     pours: recipe.pours.clone(),
                     memo: Some("Updated".to_string()),
                 },
@@ -160,17 +144,16 @@ mod tests {
             .unwrap();
         assert_eq!(updated.name, "Switch Revised");
         assert!(updated.grinder.is_none());
-        assert_eq!(
-            repo.list_equipment(Some(EquipmentKind::Dripper))
-                .await
-                .unwrap()
-                .len(),
-            1
-        );
+        assert_eq!(updated.total_time_min_sec, Some(150));
+        assert_eq!(updated.total_time_max_sec, None);
+        // Updating a recipe must NOT auto-save equipment either.
+        assert!(repo.list_equipment(None).await.unwrap().is_empty());
 
         let bean = repo
             .create_bean(CreateBeanRequest {
                 name: "Ethiopia Guji".to_string(),
+                bean_type: cofestory_core::BeanType::Single,
+                blend_components: Vec::new(),
                 roastery: Some("Roast Lab".to_string()),
                 roast_date: Some("2026-12-20".to_string()),
                 roast_level: Some(RoastLevel::Light),
@@ -217,7 +200,7 @@ mod tests {
         let snap = repo.export_snapshot().await.unwrap();
         assert!(snap.beans.iter().any(|b| b.id == mixed_bean.id));
 
-        // Creating note auto-saves new filter "Cafec T-90"
+        // Creating note auto-saves grinder "Comandante C40" and filter "Cafec T-90"
         let note_eth = repo
             .create_note(sample_note_req(
                 recipe.id,
@@ -231,7 +214,14 @@ mod tests {
                 .await
                 .unwrap()
                 .len(),
-            2
+            1
+        );
+        assert_eq!(
+            repo.list_equipment(Some(EquipmentKind::Grinder))
+                .await
+                .unwrap()
+                .len(),
+            1
         );
 
         let _note_col = repo
@@ -281,6 +271,17 @@ mod tests {
             .create_recipe(sample_recipe_req("Kalita Wave"))
             .await
             .unwrap();
+        let _dripper = device_a
+            .create_equipment(cofestory_core::CreateEquipmentRequest {
+                kind: EquipmentKind::Dripper,
+                name: "Kalita Wave".to_string(),
+                is_switch: false,
+                dripper_shape: Some(cofestory_core::DripperShape::FlatBottom),
+                filter_shape: None,
+                memo: None,
+            })
+            .await
+            .unwrap();
         let _bean = device_a
             .create_bean(CreateBeanRequest {
                 name: "Kenya AA".to_string(),
@@ -308,6 +309,14 @@ mod tests {
         assert_eq!(
             device_b.list_recipes().await.unwrap()[0].ref_yield_g,
             Some(210.0)
+        );
+        assert_eq!(
+            device_b.list_recipes().await.unwrap()[0].total_time_min_sec,
+            Some(140)
+        );
+        assert_eq!(
+            device_b.list_recipes().await.unwrap()[0].total_time_max_sec,
+            Some(165)
         );
         let synced_beans = device_b.list_beans().await.unwrap();
         assert_eq!(synced_beans.len(), 1);
@@ -343,5 +352,76 @@ mod tests {
             .unwrap();
         assert_eq!(repo.list_recipes().await.unwrap(), vec![recipe]);
         assert!(db_path.exists());
+    }
+
+    #[tokio::test]
+    async fn roastery_auto_save_rename_propagation_and_soft_delete() {
+        let repo = SqliteRepository::connect_in_memory().await.unwrap();
+
+        let bean = repo
+            .create_bean(CreateBeanRequest {
+                name: "Worka Sakaro".to_string(),
+                roastery: Some("Momos Coffee".to_string()),
+                ..CreateBeanRequest::default()
+            })
+            .await
+            .unwrap();
+
+        let roasteries = repo.list_roasteries().await.unwrap();
+        assert_eq!(roasteries.len(), 1);
+        assert_eq!(roasteries[0].name, "Momos Coffee");
+
+        // Second bean with different case deduplicates roastery
+        let _bean2 = repo
+            .create_bean(CreateBeanRequest {
+                name: "Gute Natural".to_string(),
+                roastery: Some("momos coffee".to_string()),
+                ..CreateBeanRequest::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(repo.list_roasteries().await.unwrap().len(), 1);
+
+        // Renaming updates both roastery row and matching beans
+        let renamed = repo
+            .update_roastery(
+                roasteries[0].id,
+                cofestory_core::UpdateRoasteryRequest {
+                    name: "Momos Busan".to_string(),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(renamed.name, "Momos Busan");
+        assert_eq!(
+            repo.get_bean(bean.id).await.unwrap().roastery.as_deref(),
+            Some("Momos Busan")
+        );
+
+        // Duplicate rename is rejected
+        let other = repo
+            .create_roastery(cofestory_core::CreateRoasteryRequest {
+                name: "Fritz Coffee".to_string(),
+            })
+            .await
+            .unwrap();
+        assert!(matches!(
+            repo.update_roastery(
+                other.id,
+                cofestory_core::UpdateRoasteryRequest {
+                    name: "momos busan".to_string(),
+                }
+            )
+            .await,
+            Err(StorageError::DuplicateRoastery(_))
+        ));
+
+        // Soft delete hides roastery from list while preserving historical bean text
+        repo.delete_roastery(renamed.id).await.unwrap();
+        assert_eq!(repo.list_roasteries().await.unwrap().len(), 1);
+        assert_eq!(
+            repo.get_bean(bean.id).await.unwrap().roastery.as_deref(),
+            Some("Momos Busan")
+        );
     }
 }

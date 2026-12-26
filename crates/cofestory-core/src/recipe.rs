@@ -150,6 +150,12 @@ pub struct Recipe {
     pub ref_coffee_g: f64,
     #[serde(default)]
     pub ref_yield_g: Option<f64>,
+    #[serde(default)]
+    pub ref_yield_max_g: Option<f64>,
+    #[serde(default)]
+    pub total_time_min_sec: Option<u32>,
+    #[serde(default)]
+    pub total_time_max_sec: Option<u32>,
     pub pours: Vec<PourStep>,
     pub memo: Option<String>,
     pub created_at: DateTime<Utc>,
@@ -177,6 +183,12 @@ pub struct CreateRecipeRequest {
     pub ref_coffee_g: f64,
     #[serde(default)]
     pub ref_yield_g: Option<f64>,
+    #[serde(default)]
+    pub ref_yield_max_g: Option<f64>,
+    #[serde(default)]
+    pub total_time_min_sec: Option<u32>,
+    #[serde(default)]
+    pub total_time_max_sec: Option<u32>,
     pub pours: Vec<PourStep>,
     pub memo: Option<String>,
 }
@@ -201,6 +213,12 @@ pub struct UpdateRecipeRequest {
     pub ref_coffee_g: f64,
     #[serde(default)]
     pub ref_yield_g: Option<f64>,
+    #[serde(default)]
+    pub ref_yield_max_g: Option<f64>,
+    #[serde(default)]
+    pub total_time_min_sec: Option<u32>,
+    #[serde(default)]
+    pub total_time_max_sec: Option<u32>,
     pub pours: Vec<PourStep>,
     pub memo: Option<String>,
 }
@@ -237,6 +255,9 @@ impl Recipe {
             water_temp_max_c: req.water_temp_max_c,
             ref_coffee_g: req.ref_coffee_g,
             ref_yield_g: req.ref_yield_g,
+            ref_yield_max_g: req.ref_yield_max_g,
+            total_time_min_sec: req.total_time_min_sec,
+            total_time_max_sec: req.total_time_max_sec,
             pours,
             memo: normalize_optional(req.memo),
             created_at: now,
@@ -266,6 +287,9 @@ impl Recipe {
         candidate.water_temp_max_c = req.water_temp_max_c;
         candidate.ref_coffee_g = req.ref_coffee_g;
         candidate.ref_yield_g = req.ref_yield_g;
+        candidate.ref_yield_max_g = req.ref_yield_max_g;
+        candidate.total_time_min_sec = req.total_time_min_sec;
+        candidate.total_time_max_sec = req.total_time_max_sec;
         candidate.pours = req
             .pours
             .into_iter()
@@ -291,6 +315,29 @@ impl Recipe {
         validate_positive("ref_coffee_g", self.ref_coffee_g)?;
         if let Some(y) = self.ref_yield_g {
             validate_positive("ref_yield_g", y)?;
+        }
+        if let Some(y) = self.ref_yield_max_g {
+            validate_positive("ref_yield_max_g", y)?;
+        }
+        if let (Some(min_y), Some(max_y)) = (self.ref_yield_g, self.ref_yield_max_g)
+            && min_y > max_y
+        {
+            return Err(CoreError::InvalidRange {
+                field: "ref_yield_g",
+            });
+        }
+        if self.total_time_min_sec == Some(0) || self.total_time_max_sec == Some(0) {
+            return Err(CoreError::NonPositiveValue {
+                field: "total_time_sec",
+                value: 0.0,
+            });
+        }
+        if let (Some(min_s), Some(max_s)) = (self.total_time_min_sec, self.total_time_max_sec)
+            && min_s > max_s
+        {
+            return Err(CoreError::InvalidRange {
+                field: "total_time_sec",
+            });
         }
         self.grind.validate()?;
 
@@ -359,7 +406,7 @@ impl Recipe {
 
     /// Reference beverage yield-to-coffee ratio (`ref_yield_g / ref_coffee_g`).
     pub fn ref_yield_ratio(&self) -> Option<f64> {
-        let y = self.ref_yield_g?;
+        let y = self.ref_yield_g.or(self.ref_yield_max_g)?;
         if self.ref_coffee_g > 0.0 && self.ref_coffee_g.is_finite() && y > 0.0 {
             Some(y / self.ref_coffee_g)
         } else {
@@ -367,9 +414,49 @@ impl Recipe {
         }
     }
 
-    /// Human-readable reference yield ratio, e.g. `"1 : 13.1"`.
+    /// Human-readable reference yield range, e.g. `"200~220g"` or `"210g"`.
+    pub fn ref_yield_range_formatted(&self) -> Option<String> {
+        match (self.ref_yield_g, self.ref_yield_max_g) {
+            (Some(a), Some(b)) if (a - b).abs() < 1e-6 => Some(format!("{}g", format_weight(a))),
+            (Some(a), Some(b)) => Some(format!("{}~{}g", format_weight(a), format_weight(b))),
+            (Some(a), None) | (None, Some(a)) => Some(format!("{}g", format_weight(a))),
+            (None, None) => None,
+        }
+    }
+
+    /// Human-readable reference yield ratio, e.g. `"1 : 12.5~13.8"` or `"1 : 13.1"`.
     pub fn ref_yield_ratio_formatted(&self) -> Option<String> {
-        self.ref_yield_ratio().map(|r| format_ratio(Some(r)))
+        if self.ref_coffee_g <= 0.0 || !self.ref_coffee_g.is_finite() {
+            return None;
+        }
+        match (self.ref_yield_g, self.ref_yield_max_g) {
+            (Some(a), Some(b)) if (a - b).abs() >= 1e-6 => Some(format!(
+                "1 : {:.1}~{:.1}",
+                a / self.ref_coffee_g,
+                b / self.ref_coffee_g
+            )),
+            (Some(y), _) | (None, Some(y)) if y > 0.0 => {
+                Some(format_ratio(Some(y / self.ref_coffee_g)))
+            }
+            _ => None,
+        }
+    }
+
+    /// Difference between actual yield and the target range (`0.0` when inside `[min, max]`).
+    pub fn ref_yield_diff_g(&self, actual_yield_g: f64) -> Option<f64> {
+        match (self.ref_yield_g, self.ref_yield_max_g) {
+            (Some(lo), Some(hi)) => {
+                if actual_yield_g < lo {
+                    Some(actual_yield_g - lo)
+                } else if actual_yield_g > hi {
+                    Some(actual_yield_g - hi)
+                } else {
+                    Some(0.0)
+                }
+            }
+            (Some(t), None) | (None, Some(t)) => Some(actual_yield_g - t),
+            (None, None) => None,
+        }
     }
 
     /// Human-readable water temperature range, e.g. `"90~93°C"` or `"92°C"`.
@@ -378,6 +465,21 @@ impl Recipe {
             (Some(a), Some(b)) if (a - b).abs() < 1e-6 => Some(format!("{}°C", format_weight(a))),
             (Some(a), Some(b)) => Some(format!("{}~{}°C", format_weight(a), format_weight(b))),
             (Some(a), None) | (None, Some(a)) => Some(format!("{}°C", format_weight(a))),
+            (None, None) => None,
+        }
+    }
+
+    /// Human-readable total brew time, e.g. `"02:30"` or `"02:20~02:45"`.
+    pub fn total_time_formatted(&self) -> Option<String> {
+        use crate::cupping_note::format_duration_mmss;
+        match (self.total_time_min_sec, self.total_time_max_sec) {
+            (Some(a), Some(b)) if a == b => Some(format_duration_mmss(a)),
+            (Some(a), Some(b)) => Some(format!(
+                "{}~{}",
+                format_duration_mmss(a),
+                format_duration_mmss(b)
+            )),
+            (Some(a), None) | (None, Some(a)) => Some(format_duration_mmss(a)),
             (None, None) => None,
         }
     }

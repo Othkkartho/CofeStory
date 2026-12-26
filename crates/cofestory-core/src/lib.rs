@@ -5,12 +5,13 @@ pub mod cupping_note;
 pub mod equipment;
 pub mod error;
 pub mod recipe;
+pub mod roastery;
 pub mod sync;
 
-pub use bean::{Bean, CreateBeanRequest, UpdateBeanRequest};
+pub use bean::{Bean, BeanType, BlendComponent, CreateBeanRequest, UpdateBeanRequest};
 pub use cupping_note::{
-    BrewMetrics, CreateCuppingNoteRequest, CuppingNote, CuppingScores, NoteFilter, RoastLevel,
-    UpdateCuppingNoteRequest, format_duration_mmss, format_signed_diff_g,
+    BrewMetrics, CreateCuppingNoteRequest, CuppingNote, CuppingScores, NoteFilter, NoteSortBy,
+    RoastLevel, UpdateCuppingNoteRequest, format_duration_mmss, format_signed_diff_g,
 };
 pub use equipment::{
     CreateEquipmentRequest, DripperShape, EquipmentItem, EquipmentKind, FilterShape,
@@ -21,6 +22,7 @@ pub use recipe::{
     CreateRecipeRequest, GrindSpec, PourSchedulePoint, PourStep, Recipe, SwitchState,
     UpdateRecipeRequest,
 };
+pub use roastery::{CreateRoasteryRequest, Roastery, UpdateRoasteryRequest};
 pub use sync::{
     CloudBackendConfig, HealthStatus, SyncMergeReport, SyncResultDto, SyncSnapshot, merge_lww,
 };
@@ -67,6 +69,9 @@ mod tests {
                 water_temp_max_c: Some(93.0),
                 ref_coffee_g: 16.0,
                 ref_yield_g: Some(210.0),
+                ref_yield_max_g: None,
+                total_time_min_sec: None,
+                total_time_max_sec: None,
                 pours: vec![
                     PourStep {
                         agitate: true,
@@ -133,6 +138,9 @@ mod tests {
                 water_temp_max_c: None,
                 ref_coffee_g: 15.0,
                 ref_yield_g: None,
+                ref_yield_max_g: None,
+                total_time_min_sec: None,
+                total_time_max_sec: None,
                 pours: vec![simple_pour(1, 225.5, 0)],
                 memo: None,
             },
@@ -163,6 +171,9 @@ mod tests {
                 water_temp_max_c: None,
                 ref_coffee_g: 15.0,
                 ref_yield_g: None,
+                ref_yield_max_g: None,
+                total_time_min_sec: None,
+                total_time_max_sec: None,
                 pours: vec![simple_pour(1, 240.0, 0)],
                 memo: None,
             },
@@ -187,6 +198,9 @@ mod tests {
                 water_temp_max_c: Some(90.0),
                 ref_coffee_g: 15.0,
                 ref_yield_g: None,
+                ref_yield_max_g: None,
+                total_time_min_sec: None,
+                total_time_max_sec: None,
                 pours: vec![simple_pour(1, 240.0, 0)],
                 memo: None,
             },
@@ -211,6 +225,9 @@ mod tests {
                 water_temp_max_c: None,
                 ref_coffee_g: 15.0,
                 ref_yield_g: None,
+                ref_yield_max_g: None,
+                total_time_min_sec: None,
+                total_time_max_sec: None,
                 pours: vec![simple_pour(1, 50.0, 30)],
                 memo: None,
             },
@@ -230,6 +247,7 @@ mod tests {
             CreateCuppingNoteRequest {
                 recipe_id: recipe.id,
                 brewed_at: Some(now),
+                consumed_date: Some("2026-12-24".to_string()),
                 bean_id: None,
                 bean_name: "Ethiopia Yirgacheffe".to_string(),
                 roastery: Some("Local Roasters".to_string()),
@@ -245,6 +263,7 @@ mod tests {
                 actual_water_g: 245.0,
                 actual_yield_g: Some(214.5),
                 scores: CuppingScores {
+                    aroma: 3.5,
                     acidity: 4.5,
                     sweetness: 4.0,
                     bitterness: 2.0,
@@ -256,6 +275,7 @@ mod tests {
             now,
         )
         .unwrap();
+        assert_eq!(note.effective_consumed_date(), "2026-12-24");
 
         let metrics = note.metrics(&recipe);
         assert!((metrics.coffee_diff_g - 0.5).abs() < 1e-6);
@@ -277,6 +297,7 @@ mod tests {
             CreateCuppingNoteRequest {
                 recipe_id: recipe.id,
                 brewed_at: None,
+                consumed_date: None,
                 bean_id: None,
                 bean_name: "Kenya".to_string(),
                 roastery: None,
@@ -357,6 +378,8 @@ mod tests {
         let bean_local = Bean::from_create_request(
             CreateBeanRequest {
                 name: "Geisha".to_string(),
+                bean_type: BeanType::Single,
+                blend_components: Vec::new(),
                 roastery: Some("Roaster A".to_string()),
                 roast_date: Some("2026-12-20".to_string()),
                 roast_level: Some(RoastLevel::Light),
@@ -392,6 +415,7 @@ mod tests {
             cupping_notes: Vec::new(),
             equipment: vec![eq.clone()],
             beans: vec![bean_local],
+            roasteries: Vec::new(),
         };
         let remote = SyncSnapshot {
             schema_version: SyncSnapshot::CURRENT_SCHEMA_VERSION,
@@ -400,6 +424,7 @@ mod tests {
             cupping_notes: Vec::new(),
             equipment: vec![grinder],
             beans: vec![bean_remote],
+            roasteries: Vec::new(),
         };
 
         let (merged, report) = merge_lww(&local, &remote);
@@ -434,6 +459,7 @@ mod tests {
             cupping_notes: Vec::new(),
             equipment: Vec::new(),
             beans: Vec::new(),
+            roasteries: Vec::new(),
         };
         let remote = SyncSnapshot {
             schema_version: 2,
@@ -442,6 +468,7 @@ mod tests {
             cupping_notes: Vec::new(),
             equipment: Vec::new(),
             beans: Vec::new(),
+            roasteries: Vec::new(),
         };
 
         let (merged, report) = merge_lww(&local, &remote);
@@ -556,6 +583,78 @@ mod tests {
         );
         assert!(valid_half.is_ok());
 
+        // Blend ratio validation (must sum to 100%)
+        let good_blend = Bean::from_create_request(
+            CreateBeanRequest {
+                name: "House Blend".to_string(),
+                bean_type: BeanType::Blend,
+                blend_components: vec![
+                    BlendComponent {
+                        origin_name: "Ethiopia".to_string(),
+                        percentage: 60.0,
+                    },
+                    BlendComponent {
+                        origin_name: "Colombia".to_string(),
+                        percentage: 40.0,
+                    },
+                ],
+                ..CreateBeanRequest::default()
+            },
+            now,
+        );
+        assert!(good_blend.is_ok());
+        assert!(good_blend.unwrap().has_detail_info());
+
+        let bad_blend = Bean::from_create_request(
+            CreateBeanRequest {
+                name: "Bad Blend".to_string(),
+                bean_type: BeanType::Blend,
+                blend_components: vec![
+                    BlendComponent {
+                        origin_name: "Brazil".to_string(),
+                        percentage: 50.0,
+                    },
+                    BlendComponent {
+                        origin_name: "Guatemala".to_string(),
+                        percentage: 40.0,
+                    },
+                ],
+                ..CreateBeanRequest::default()
+            },
+            now,
+        );
+        assert!(matches!(
+            bad_blend,
+            Err(CoreError::InvalidBlendRatio { total }) if (total - 90.0).abs() < 1e-6
+        ));
+
+        let single_clears = Bean::from_create_request(
+            CreateBeanRequest {
+                name: "Single Clears".to_string(),
+                bean_type: BeanType::Single,
+                blend_components: vec![BlendComponent {
+                    origin_name: "Kenya".to_string(),
+                    percentage: 100.0,
+                }],
+                ..CreateBeanRequest::default()
+            },
+            now,
+        )
+        .unwrap();
+        assert!(single_clears.blend_components.is_empty());
+
+        // Legacy CuppingScores JSON without aroma defaults aroma to 3.0
+        let legacy: CuppingScores = serde_json::from_str(
+            r#"{"acidity":4.0,"sweetness":3.5,"bitterness":2.0,"overall_score":86.0}"#,
+        )
+        .unwrap();
+        assert!((legacy.aroma - 3.0).abs() < 1e-6);
+
+        // NoteSortBy round-trip
+        for sort in NoteSortBy::all() {
+            assert_eq!(sort.as_str().parse::<NoteSortBy>().unwrap(), sort);
+        }
+
         let bad_degas = Bean::from_create_request(
             CreateBeanRequest {
                 name: "Bad Degas".to_string(),
@@ -584,6 +683,9 @@ mod tests {
                 water_temp_max_c: None,
                 ref_coffee_g: 15.0,
                 ref_yield_g: Some(-10.0),
+                ref_yield_max_g: None,
+                total_time_min_sec: None,
+                total_time_max_sec: None,
                 pours: vec![simple_pour(1, 240.0, 0)],
                 memo: None,
             },
@@ -594,6 +696,171 @@ mod tests {
             Err(CoreError::NonPositiveValue {
                 field: "ref_yield_g",
                 ..
+            })
+        ));
+    }
+
+    #[test]
+    fn roastery_validation_update_soft_delete_and_lww_merge() {
+        let now = sample_time();
+        assert!(matches!(
+            Roastery::from_create_request(
+                CreateRoasteryRequest {
+                    name: "   ".to_string()
+                },
+                now
+            ),
+            Err(CoreError::EmptyField {
+                field: "roastery.name"
+            })
+        ));
+
+        let mut r = Roastery::from_create_request(
+            CreateRoasteryRequest {
+                name: "  Momos Coffee  ".to_string(),
+            },
+            now,
+        )
+        .unwrap();
+        assert_eq!(r.name, "Momos Coffee");
+
+        let t2 = now + Duration::seconds(10);
+        r.apply_update(
+            UpdateRoasteryRequest {
+                name: "Momos Busan".to_string(),
+            },
+            t2,
+        )
+        .unwrap();
+        assert_eq!(r.name, "Momos Busan");
+        assert_eq!(r.updated_at, t2);
+
+        let mut local = SyncSnapshot::empty(now);
+        local.roasteries.push(r.clone());
+
+        let mut remote = SyncSnapshot::empty(t2);
+        let mut deleted = r.clone();
+        deleted.soft_delete(t2);
+        remote.roasteries.push(deleted);
+
+        let (merged, report) = merge_lww(&local, &remote);
+        assert_eq!(report.roasteries_total, 1);
+        assert_eq!(report.roasteries_updated_from_remote, 1);
+        assert!(merged.roasteries[0].is_deleted);
+    }
+
+    #[test]
+    fn recipe_yield_range_validation_formatting_and_diff() {
+        let now = sample_time();
+        let bad = Recipe::from_create_request(
+            CreateRecipeRequest {
+                name: "Bad Yield Range".to_string(),
+                grinder: None,
+                dripper: "V60".to_string(),
+                filter: None,
+                is_switch_dripper: false,
+                grind: GrindSpec::default(),
+                water_temp_min_c: None,
+                water_temp_max_c: None,
+                ref_coffee_g: 16.0,
+                ref_yield_g: Some(230.0),
+                ref_yield_max_g: Some(200.0),
+                total_time_min_sec: None,
+                total_time_max_sec: None,
+                pours: vec![simple_pour(1, 240.0, 0)],
+                memo: None,
+            },
+            now,
+        );
+        assert!(matches!(
+            bad,
+            Err(CoreError::InvalidRange {
+                field: "ref_yield_g"
+            })
+        ));
+
+        let recipe = Recipe::from_create_request(
+            CreateRecipeRequest {
+                name: "Range Recipe".to_string(),
+                grinder: None,
+                dripper: "V60".to_string(),
+                filter: None,
+                is_switch_dripper: false,
+                grind: GrindSpec::default(),
+                water_temp_min_c: Some(90.0),
+                water_temp_max_c: Some(93.0),
+                ref_coffee_g: 16.0,
+                ref_yield_g: Some(200.0),
+                ref_yield_max_g: Some(220.0),
+                total_time_min_sec: None,
+                total_time_max_sec: None,
+                pours: vec![simple_pour(1, 240.0, 0)],
+                memo: None,
+            },
+            now,
+        )
+        .unwrap();
+
+        assert_eq!(
+            recipe.ref_yield_range_formatted().as_deref(),
+            Some("200~220g")
+        );
+        assert_eq!(
+            recipe.ref_yield_ratio_formatted().as_deref(),
+            Some("1 : 12.5~13.8")
+        );
+        assert_eq!(recipe.ref_yield_diff_g(195.0), Some(-5.0));
+        assert_eq!(recipe.ref_yield_diff_g(210.0), Some(0.0));
+        assert_eq!(recipe.ref_yield_diff_g(228.0), Some(8.0));
+    }
+
+    #[test]
+    fn recipe_total_time_validation_and_formatting() {
+        let now = sample_time();
+        let make_req = |min_s, max_s| CreateRecipeRequest {
+            name: "Total Time Test".to_string(),
+            grinder: None,
+            dripper: "V60".to_string(),
+            filter: None,
+            is_switch_dripper: false,
+            grind: GrindSpec::default(),
+            water_temp_min_c: None,
+            water_temp_max_c: None,
+            ref_coffee_g: 15.0,
+            ref_yield_g: None,
+            ref_yield_max_g: None,
+            total_time_min_sec: min_s,
+            total_time_max_sec: max_s,
+            pours: vec![simple_pour(1, 240.0, 0)],
+            memo: None,
+        };
+
+        let single = Recipe::from_create_request(make_req(Some(150), None), now).unwrap();
+        assert_eq!(single.total_time_formatted().as_deref(), Some("02:30"));
+
+        let equal_range = Recipe::from_create_request(make_req(Some(150), Some(150)), now).unwrap();
+        assert_eq!(equal_range.total_time_formatted().as_deref(), Some("02:30"));
+
+        let range = Recipe::from_create_request(make_req(Some(140), Some(165)), now).unwrap();
+        assert_eq!(range.total_time_formatted().as_deref(), Some("02:20~02:45"));
+
+        let unset = Recipe::from_create_request(make_req(None, None), now).unwrap();
+        assert_eq!(unset.total_time_formatted(), None);
+
+        let zero = Recipe::from_create_request(make_req(Some(0), None), now);
+        assert!(matches!(
+            zero,
+            Err(CoreError::NonPositiveValue {
+                field: "total_time_sec",
+                ..
+            })
+        ));
+
+        let bad_range = Recipe::from_create_request(make_req(Some(180), Some(150)), now);
+        assert!(matches!(
+            bad_range,
+            Err(CoreError::InvalidRange {
+                field: "total_time_sec"
             })
         ));
     }

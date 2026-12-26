@@ -39,6 +39,15 @@ pub enum CoreError {
     #[error("Invalid equipment shape value for '{field}': '{value}'.")]
     InvalidEquipmentShape { field: &'static str, value: String },
 
+    #[error("Invalid bean type value: '{value}'.")]
+    InvalidBeanType { value: String },
+
+    #[error("Blend component percentages must sum to 100% (got {total:.1}%).")]
+    InvalidBlendRatio { total: f64 },
+
+    #[error("Invalid note sort value: '{value}'.")]
+    InvalidNoteSort { value: String },
+
     #[error("Bean rating '{field}' must be between 0.5 and 5.0 in 0.5 steps (got {value}).")]
     InvalidBeanRating { field: &'static str, value: f64 },
 

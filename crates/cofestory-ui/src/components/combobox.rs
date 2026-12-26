@@ -8,7 +8,8 @@ pub struct ComboOption {
 }
 
 /// Custom UI-matched searchable combobox that supports selecting an existing item,
-/// clearing the value, or typing a brand-new value (auto-saved on submit).
+/// clearing the value, or typing a brand-new value. When `auto_save` is `true`,
+/// hints indicate that a new value will be registered automatically on submit.
 #[component]
 pub fn ComboBox(
     id: &'static str,
@@ -16,6 +17,7 @@ pub fn ComboBox(
     options: Signal<Vec<ComboOption>>,
     placeholder: &'static str,
     #[prop(default = false)] required: bool,
+    #[prop(default = false)] auto_save: bool,
     #[prop(optional)] hint: Option<Signal<String>>,
     #[prop(optional)] on_select: Option<Callback<String>>,
 ) -> impl IntoView {
@@ -85,9 +87,9 @@ pub fn ComboBox(
                         highlighted.set(None);
                     }
                     on:blur=move |_| {
-                        open.set(false);
-                        show_all.set(false);
-                        highlighted.set(None);
+                        let _ = open.try_set(false);
+                        let _ = show_all.try_set(false);
+                        let _ = highlighted.try_set(None);
                     }
                     on:input=move |ev| {
                         let next = event_target_value(&ev);
@@ -204,8 +206,13 @@ pub fn ComboBox(
                         let exact = has_exact_match.get();
 
                         if list.is_empty() && trimmed.is_empty() {
+                            let empty_msg = if auto_save {
+                                "등록된 항목이 없습니다. 직접 입력하면 자동 저장됩니다."
+                            } else {
+                                "등록된 기물이 없습니다. 임의로 직접 입력해 사용할 수 있습니다."
+                            };
                             view! {
-                                <div class="combobox-empty">"등록된 항목이 없습니다. 직접 입력하면 자동 저장됩니다."</div>
+                                <div class="combobox-empty">{empty_msg}</div>
                             }.into_any()
                         } else {
                             view! {
@@ -249,6 +256,11 @@ pub fn ComboBox(
                                         .collect_view()}
                                     {(!exact && !trimmed.is_empty()).then(|| {
                                         let create_val = trimmed.clone();
+                                        let label = if auto_save {
+                                            format!("+ '{trimmed}' 새로 사용 (자동 등록)")
+                                        } else {
+                                            format!("'{trimmed}' 그대로 사용")
+                                        };
                                         view! {
                                             <button
                                                 type="button"
@@ -259,7 +271,7 @@ pub fn ComboBox(
                                                     select_value(create_val.clone());
                                                 }
                                             >
-                                                <span>{format!("+ '{trimmed}' 새로 사용 (자동 등록)")}</span>
+                                                <span>{label}</span>
                                             </button>
                                         }
                                     })}

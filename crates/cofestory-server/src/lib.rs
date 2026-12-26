@@ -58,6 +58,14 @@ pub fn build_router(repo: Arc<SqliteRepository>) -> Router {
             "/api/beans/{id}",
             put(routes::update_bean).delete(routes::delete_bean),
         )
+        .route(
+            "/api/roasteries",
+            get(routes::list_roasteries).post(routes::create_roastery),
+        )
+        .route(
+            "/api/roasteries/{id}",
+            put(routes::update_roastery).delete(routes::delete_roastery),
+        )
         .route("/api/sync/export", get(routes::export_sync))
         .route("/api/sync/run", post(routes::run_sync))
         .fallback(routes::static_handler)
@@ -135,6 +143,9 @@ mod tests {
             water_temp_max_c: Some(93.0),
             ref_coffee_g: 16.0,
             ref_yield_g: Some(208.0),
+            ref_yield_max_g: None,
+            total_time_min_sec: Some(150),
+            total_time_max_sec: Some(170),
             pours: vec![simple_pour(1, 45.0, 0), simple_pour(2, 195.0, 45)],
             memo: None,
         };
@@ -153,7 +164,7 @@ mod tests {
         assert_eq!(res.status(), StatusCode::CREATED);
         let recipe: Recipe = read_json(res).await;
 
-        // Verify auto-saved equipment
+        // Verify creating a recipe does NOT auto-save equipment
         let res = app
             .clone()
             .oneshot(
@@ -166,7 +177,9 @@ mod tests {
             .unwrap();
         assert_eq!(res.status(), StatusCode::OK);
         let equipment: Vec<EquipmentItem> = read_json(res).await;
-        assert_eq!(equipment.len(), 2);
+        assert!(equipment.is_empty());
+        assert_eq!(recipe.total_time_min_sec, Some(150));
+        assert_eq!(recipe.total_time_max_sec, Some(170));
 
         // Create bean
         let bean_req = CreateBeanRequest {
@@ -195,6 +208,7 @@ mod tests {
         let note_req = CreateCuppingNoteRequest {
             recipe_id: recipe.id,
             brewed_at: None,
+            consumed_date: Some("2026-12-24".to_string()),
             bean_id: Some(bean.id),
             bean_name: bean.name.clone(),
             roastery: bean.roastery.clone(),
@@ -210,6 +224,7 @@ mod tests {
             actual_water_g: 241.0,
             actual_yield_g: Some(208.0),
             scores: CuppingScores {
+                aroma: 4.0,
                 acidity: 4.5,
                 sweetness: 4.0,
                 bitterness: 2.0,
@@ -257,6 +272,7 @@ mod tests {
         assert_eq!(sync_result.report.recipes_total, 1);
         assert_eq!(sync_result.report.notes_total, 1);
         assert_eq!(sync_result.report.beans_total, 1);
-        assert_eq!(sync_result.report.equipment_total, 3);
+        assert_eq!(sync_result.report.equipment_total, 1);
+        assert_eq!(sync_result.report.roasteries_total, 1);
     }
 }

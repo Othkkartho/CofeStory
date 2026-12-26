@@ -32,7 +32,9 @@ impl From<StorageError> for ApiError {
             StorageError::RecipeNotFound(_)
             | StorageError::NoteNotFound(_)
             | StorageError::EquipmentNotFound(_)
-            | StorageError::BeanNotFound(_) => StatusCode::NOT_FOUND,
+            | StorageError::BeanNotFound(_)
+            | StorageError::RoasteryNotFound(_) => StatusCode::NOT_FOUND,
+            StorageError::DuplicateRoastery(_) => StatusCode::CONFLICT,
             _ => StatusCode::INTERNAL_SERVER_ERROR,
         };
         Self {

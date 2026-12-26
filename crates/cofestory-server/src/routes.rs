@@ -6,9 +6,10 @@ use axum::http::{HeaderValue, StatusCode, Uri, header};
 use axum::response::{Html, IntoResponse, Response};
 use cofestory_core::{
     Bean, CloudBackendConfig, CreateBeanRequest, CreateCuppingNoteRequest, CreateEquipmentRequest,
-    CreateRecipeRequest, CuppingNote, EquipmentItem, EquipmentKind, HealthStatus, NoteFilter,
-    Recipe, RoastLevel, SyncResultDto, SyncSnapshot, UpdateBeanRequest, UpdateCuppingNoteRequest,
-    UpdateEquipmentRequest, UpdateRecipeRequest,
+    CreateRecipeRequest, CreateRoasteryRequest, CuppingNote, EquipmentItem, EquipmentKind,
+    HealthStatus, NoteFilter, Recipe, RoastLevel, Roastery, SyncResultDto, SyncSnapshot,
+    UpdateBeanRequest, UpdateCuppingNoteRequest, UpdateEquipmentRequest, UpdateRecipeRequest,
+    UpdateRoasteryRequest,
 };
 use cofestory_storage::{CloudSyncService, SqliteRepository, StorageRepository};
 use rust_embed::RustEmbed;
@@ -31,6 +32,14 @@ pub struct NotesQueryParams {
     pub recipe_id: Option<String>,
     pub roast_level: Option<String>,
     pub q: Option<String>,
+    pub bean_q: Option<String>,
+    pub roastery_q: Option<String>,
+    pub tasting_q: Option<String>,
+    pub consumed_from: Option<String>,
+    pub consumed_to: Option<String>,
+    pub created_from: Option<String>,
+    pub created_to: Option<String>,
+    pub sort_by: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -104,10 +113,27 @@ pub async fn list_notes(
         .map(|s| s.parse::<RoastLevel>())
         .transpose()?;
 
+    let sort_by = params
+        .sort_by
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.parse::<cofestory_core::NoteSortBy>())
+        .transpose()?
+        .unwrap_or_default();
+
     let filter = NoteFilter {
         recipe_id,
         roast_level,
         q: params.q,
+        bean_q: params.bean_q,
+        roastery_q: params.roastery_q,
+        tasting_q: params.tasting_q,
+        consumed_from: params.consumed_from,
+        consumed_to: params.consumed_to,
+        created_from: params.created_from,
+        created_to: params.created_to,
+        sort_by,
     };
 
     Ok(Json(state.repo.list_notes(&filter).await?))
@@ -213,6 +239,38 @@ pub async fn delete_bean(
     Path(id): Path<Uuid>,
 ) -> Result<StatusCode, ApiError> {
     state.repo.delete_bean(id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn list_roasteries(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<Roastery>>, ApiError> {
+    Ok(Json(state.repo.list_roasteries().await?))
+}
+
+pub async fn create_roastery(
+    State(state): State<AppState>,
+    Json(req): Json<CreateRoasteryRequest>,
+) -> Result<(StatusCode, Json<Roastery>), ApiError> {
+    Ok((
+        StatusCode::CREATED,
+        Json(state.repo.create_roastery(req).await?),
+    ))
+}
+
+pub async fn update_roastery(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    Json(req): Json<UpdateRoasteryRequest>,
+) -> Result<Json<Roastery>, ApiError> {
+    Ok(Json(state.repo.update_roastery(id, req).await?))
+}
+
+pub async fn delete_roastery(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+) -> Result<StatusCode, ApiError> {
+    state.repo.delete_roastery(id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

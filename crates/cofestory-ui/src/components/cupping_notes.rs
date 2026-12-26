@@ -1,7 +1,7 @@
 use chrono::{DateTime, Utc};
 use cofestory_core::{
     Bean, CreateCuppingNoteRequest, CuppingNote, CuppingScores, EquipmentItem, EquipmentKind,
-    NoteFilter, Recipe, RoastLevel, UpdateCuppingNoteRequest, format_duration_mmss,
+    NoteSortBy, Recipe, RoastLevel, UpdateCuppingNoteRequest, format_duration_mmss,
     format_signed_diff_g,
 };
 use leptos::prelude::*;
@@ -10,6 +10,7 @@ use uuid::Uuid;
 use crate::api::ApiClient;
 use crate::components::combobox::{ComboBox, ComboOption};
 use crate::components::confirm_dialog::ConfirmDialog;
+use crate::components::date_input::DateInput;
 use crate::components::inventory::{format_roast_elapsed, today_local_date};
 use crate::components::radar_chart::RadarChart;
 
@@ -29,6 +30,25 @@ struct LegacyBeanFallback {
     roast_level: RoastLevel,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NoteSearchField {
+    All,
+    Bean,
+    Roastery,
+    Tasting,
+}
+
+impl NoteSearchField {
+    fn from_str_opt(s: &str) -> Self {
+        match s {
+            "bean" => Self::Bean,
+            "roastery" => Self::Roastery,
+            "tasting" => Self::Tasting,
+            _ => Self::All,
+        }
+    }
+}
+
 #[component]
 pub fn CuppingNotesView(
     api: RwSignal<ApiClient>,
@@ -39,10 +59,18 @@ pub fn CuppingNotesView(
     prefill: RwSignal<Option<BrewDraftPrefill>>,
     on_reload: Callback<()>,
     on_notify: Callback<(String, bool)>,
+    on_clear_notify: Callback<()>,
 ) -> impl IntoView {
-    let filter_q = RwSignal::new(String::new());
+    // 2-tier search & filter state
+    let search_field = RwSignal::new(NoteSearchField::All);
+    let search_q = RwSignal::new(String::new());
     let filter_recipe_id = RwSignal::new(String::new());
     let filter_roast = RwSignal::new(String::new());
+    let sort_by = RwSignal::new(NoteSortBy::ConsumedDateDesc);
+    let consumed_from = RwSignal::new(String::new());
+    let consumed_to = RwSignal::new(String::new());
+    let created_from = RwSignal::new(String::new());
+    let created_to = RwSignal::new(String::new());
 
     let show_form = RwSignal::new(false);
     let saving = RwSignal::new(false);
@@ -51,8 +79,11 @@ pub fn CuppingNotesView(
 
     let recipe_id = RwSignal::new(String::new());
     let bean_id = RwSignal::new(String::new());
-    // Preserves bean metadata when editing an older note whose bean was archived/deleted.
+    // Preserves bean metadata when editing an older note whose bean was exhausted/deleted.
     let legacy_bean = RwSignal::new(Option::<LegacyBeanFallback>::None);
+
+    let custom_consumed_date = RwSignal::new(false);
+    let consumed_date_str = RwSignal::new(today_local_date().format("%Y-%m-%d").to_string());
 
     let grinder = RwSignal::new(String::new());
     let filter = RwSignal::new(String::new());
@@ -66,6 +97,7 @@ pub fn CuppingNotesView(
     let yield_g = RwSignal::new(String::new());
 
     let overall_score_str = RwSignal::new("85".to_string());
+    let aroma_str = RwSignal::new("3".to_string());
     let acidity_str = RwSignal::new("3".to_string());
     let sweetness_str = RwSignal::new("3".to_string());
     let bitterness_str = RwSignal::new("3".to_string());
@@ -77,6 +109,137 @@ pub fn CuppingNotesView(
     let (confirm_title, set_confirm_title) = signal(String::new());
     let (confirm_message, set_confirm_message) = signal(String::new());
     let delete_target = RwSignal::new(Option::<Uuid>::None);
+
+    let has_active_filters = Memo::new(move |_| {
+        !search_q.get().trim().is_empty()
+            || !filter_recipe_id.get().is_empty()
+            || !filter_roast.get().is_empty()
+            || !consumed_from.get().is_empty()
+            || !consumed_to.get().is_empty()
+            || !created_from.get().is_empty()
+            || !created_to.get().is_empty()
+            || sort_by.get() != NoteSortBy::ConsumedDateDesc
+            || search_field.get() != NoteSearchField::All
+    });
+
+    let reset_filters = move |_| {
+        search_field.set(NoteSearchField::All);
+        search_q.set(String::new());
+        filter_recipe_id.set(String::new());
+        filter_roast.set(String::new());
+        sort_by.set(NoteSortBy::ConsumedDateDesc);
+        consumed_from.set(String::new());
+        consumed_to.set(String::new());
+        created_from.set(String::new());
+        created_to.set(String::new());
+    };
+
+    let filtered_notes = Memo::new(move |_| {
+        let q = search_q.get().trim().to_lowercase();
+        let field = search_field.get();
+        let rid_opt = Uuid::parse_str(filter_recipe_id.get().trim()).ok();
+        let roast_opt = filter_roast.get().trim().parse::<RoastLevel>().ok();
+        let c_from = consumed_from.get();
+        let c_to = consumed_to.get();
+        let r_from = created_from.get();
+        let r_to = created_to.get();
+        let sort = sort_by.get();
+
+        let mut list: Vec<CuppingNote> = notes
+            .get()
+            .into_iter()
+            .filter(|n| {
+                if let Some(rid) = rid_opt
+                    && n.recipe_id != rid
+                {
+                    return false;
+                }
+                if let Some(rl) = roast_opt
+                    && n.roast_level != rl
+                {
+                    return false;
+                }
+                let consumed = n.effective_consumed_date();
+                if !c_from.is_empty() && consumed.as_str() < c_from.as_str() {
+                    return false;
+                }
+                if !c_to.is_empty() && consumed.as_str() > c_to.as_str() {
+                    return false;
+                }
+                let created_date = n.created_at.format("%Y-%m-%d").to_string();
+                if !r_from.is_empty() && created_date.as_str() < r_from.as_str() {
+                    return false;
+                }
+                if !r_to.is_empty() && created_date.as_str() > r_to.as_str() {
+                    return false;
+                }
+                if !q.is_empty() {
+                    let matched = match field {
+                        NoteSearchField::Bean => n.bean_name.to_lowercase().contains(&q),
+                        NoteSearchField::Roastery => n
+                            .roastery
+                            .as_deref()
+                            .unwrap_or("")
+                            .to_lowercase()
+                            .contains(&q),
+                        NoteSearchField::Tasting => n
+                            .tasting_notes
+                            .as_deref()
+                            .unwrap_or("")
+                            .to_lowercase()
+                            .contains(&q),
+                        NoteSearchField::All => {
+                            let hay = [
+                                n.bean_name.as_str(),
+                                n.roastery.as_deref().unwrap_or(""),
+                                n.actual_grinder.as_deref().unwrap_or(""),
+                                n.actual_filter.as_deref().unwrap_or(""),
+                                n.grinder_setting.as_str(),
+                                n.tasting_notes.as_deref().unwrap_or(""),
+                                n.cupping_memo.as_deref().unwrap_or(""),
+                            ]
+                            .join(" ")
+                            .to_lowercase();
+                            hay.contains(&q)
+                        }
+                    };
+                    if !matched {
+                        return false;
+                    }
+                }
+                true
+            })
+            .collect();
+
+        list.sort_by(|a, b| match sort {
+            NoteSortBy::ConsumedDateDesc => b
+                .effective_consumed_date()
+                .cmp(&a.effective_consumed_date())
+                .then_with(|| b.created_at.cmp(&a.created_at)),
+            NoteSortBy::ConsumedDateAsc => a
+                .effective_consumed_date()
+                .cmp(&b.effective_consumed_date())
+                .then_with(|| a.created_at.cmp(&b.created_at)),
+            NoteSortBy::CreatedAtDesc => b.created_at.cmp(&a.created_at),
+            NoteSortBy::CreatedAtAsc => a.created_at.cmp(&b.created_at),
+            NoteSortBy::OverallScoreDesc => b
+                .scores
+                .overall_score
+                .total_cmp(&a.scores.overall_score)
+                .then_with(|| b.created_at.cmp(&a.created_at)),
+            NoteSortBy::OverallScoreAsc => a
+                .scores
+                .overall_score
+                .total_cmp(&b.scores.overall_score)
+                .then_with(|| a.created_at.cmp(&b.created_at)),
+            NoteSortBy::BeanNameAsc => a
+                .bean_name
+                .to_lowercase()
+                .cmp(&b.bean_name.to_lowercase())
+                .then_with(|| b.created_at.cmp(&a.created_at)),
+        });
+        list
+    });
 
     let active_beans = Memo::new(move |_| {
         beans
@@ -130,6 +293,12 @@ pub fn CuppingNotesView(
     });
 
     let parsed_scores = Memo::new(move |_| CuppingScores {
+        aroma: aroma_str
+            .get()
+            .trim()
+            .parse::<f64>()
+            .unwrap_or(3.0)
+            .clamp(1.0, 5.0),
         acidity: acidity_str
             .get()
             .trim()
@@ -214,6 +383,8 @@ pub fn CuppingNotesView(
             editing_id.set(None);
             editing_brewed_at.set(None);
             legacy_bean.set(None);
+            custom_consumed_date.set(false);
+            consumed_date_str.set(today_local_date().format("%Y-%m-%d").to_string());
             recipe_id.set(draft.recipe_id.to_string());
             let first_bean = active_beans.get_untracked().first().map(|b| b.id);
             bean_id.set(first_bean.map(|id| id.to_string()).unwrap_or_default());
@@ -223,6 +394,7 @@ pub fn CuppingNotesView(
             set_time_from_secs((draft.total_time_sec > 0).then_some(draft.total_time_sec));
             apply_recipe_defaults(draft.recipe_id, true);
             overall_score_str.set("85".to_string());
+            aroma_str.set("3".to_string());
             acidity_str.set("3".to_string());
             sweetness_str.set("3".to_string());
             bitterness_str.set("3".to_string());
@@ -234,11 +406,14 @@ pub fn CuppingNotesView(
     });
 
     let open_create = move |_| {
+        on_clear_notify.run(());
         let first_recipe = recipes.get_untracked().first().cloned();
         let first_bean = active_beans.get_untracked().first().cloned();
         editing_id.set(None);
         editing_brewed_at.set(None);
         legacy_bean.set(None);
+        custom_consumed_date.set(false);
+        consumed_date_str.set(today_local_date().format("%Y-%m-%d").to_string());
         grinder.set(String::new());
         filter.set(String::new());
         if let Some(r) = first_recipe {
@@ -253,6 +428,7 @@ pub fn CuppingNotesView(
         set_time_from_secs(None);
         yield_g.set(String::new());
         overall_score_str.set("85".to_string());
+        aroma_str.set("3".to_string());
         acidity_str.set("3".to_string());
         sweetness_str.set("3".to_string());
         bitterness_str.set("3".to_string());
@@ -262,9 +438,16 @@ pub fn CuppingNotesView(
     };
 
     let open_edit = move |note: CuppingNote| {
+        on_clear_notify.run(());
         editing_id.set(Some(note.id));
         editing_brewed_at.set(Some(note.brewed_at));
         recipe_id.set(note.recipe_id.to_string());
+
+        let created_date = note.created_at.format("%Y-%m-%d").to_string();
+        let eff_consumed = note.effective_consumed_date();
+        let is_custom = eff_consumed != created_date;
+        custom_consumed_date.set(is_custom);
+        consumed_date_str.set(eff_consumed);
 
         let is_active_match = note
             .bean_id
@@ -297,31 +480,13 @@ pub fn CuppingNotesView(
         water_g.set(format_num(note.actual_water_g));
         yield_g.set(note.actual_yield_g.map(format_num).unwrap_or_default());
         overall_score_str.set(format_num(note.scores.overall_score));
+        aroma_str.set(format_num(note.scores.aroma));
         acidity_str.set(format_num(note.scores.acidity));
         sweetness_str.set(format_num(note.scores.sweetness));
         bitterness_str.set(format_num(note.scores.bitterness));
         tasting_notes.set(note.tasting_notes.unwrap_or_default());
         cupping_memo.set(note.cupping_memo.unwrap_or_default());
         show_form.set(true);
-    };
-
-    let apply_filters = move || {
-        let filter_req = NoteFilter {
-            recipe_id: Uuid::parse_str(filter_recipe_id.get_untracked().trim()).ok(),
-            roast_level: filter_roast
-                .get_untracked()
-                .trim()
-                .parse::<RoastLevel>()
-                .ok(),
-            q: non_empty_opt(filter_q.get_untracked()),
-        };
-        let client = api.get_untracked();
-        leptos::task::spawn_local(async move {
-            match client.list_notes(&filter_req).await {
-                Ok(list) => notes.set(list),
-                Err(err) => on_notify.run((err, true)),
-            }
-        });
     };
 
     let live_comparison = Memo::new(move |_| {
@@ -338,7 +503,7 @@ pub fn CuppingNotesView(
         let yield_ratio = ay_opt
             .filter(|_| ac > 0.0)
             .map(|y| format!("1 : {:.1}", y / ac));
-        let yield_diff = ay_opt.zip(base.ref_yield_g).map(|(ay, ry)| ay - ry);
+        let yield_diff = ay_opt.and_then(|ay| base.ref_yield_diff_g(ay));
         let coffee_diff = ac - base.ref_coffee_g;
         let water_diff = aw - base.ref_total_water_g();
         let ratio = if ac > 0.0 {
@@ -353,7 +518,7 @@ pub fn CuppingNotesView(
             coffee_diff,
             water_diff,
             yield_diff,
-            base.ref_yield_g,
+            base.ref_yield_range_formatted(),
         ))
     });
 
@@ -371,43 +536,55 @@ pub fn CuppingNotesView(
         };
 
         let raw_bid = bean_id.get_untracked();
-        let (sel_bean_id, sel_bean_name, sel_roastery, sel_roast_date, sel_roast_level) =
-            if raw_bid == "__legacy__" {
-                match legacy_bean.get_untracked() {
-                    Some(lb) => (lb.id, lb.name, lb.roastery, lb.roast_date, lb.roast_level),
-                    None => {
-                        on_notify.run(("원두를 선택해 주세요.".to_string(), true));
-                        return;
-                    }
-                }
-            } else {
-                let Ok(bid) = Uuid::parse_str(raw_bid.trim()) else {
-                    on_notify.run((
-                        "저장된 원두를 선택해 주세요. (기물/원두 탭에서 먼저 등록)".to_string(),
-                        true,
-                    ));
+        let (sel_bean_id, sel_bean_name, sel_roastery, sel_roast_date, sel_roast_level) = if raw_bid
+            == "__legacy__"
+        {
+            match legacy_bean.get_untracked() {
+                Some(lb) => (lb.id, lb.name, lb.roastery, lb.roast_date, lb.roast_level),
+                None => {
+                    on_notify.run(("제품(원두)을 선택해 주세요.".to_string(), true));
                     return;
-                };
-                match beans.get_untracked().into_iter().find(|b| b.id == bid) {
-                    Some(b) => (
-                        Some(b.id),
-                        b.name,
-                        b.roastery,
-                        b.roast_date,
-                        b.roast_level.unwrap_or(RoastLevel::Medium),
-                    ),
-                    None => {
-                        on_notify.run(("선택한 원두를 찾을 수 없습니다.".to_string(), true));
-                        return;
-                    }
                 }
+            }
+        } else {
+            let Ok(bid) = Uuid::parse_str(raw_bid.trim()) else {
+                on_notify.run((
+                    "저장된 제품(원두)을 선택해 주세요. (기물/원두 탭에서 먼저 등록)".to_string(),
+                    true,
+                ));
+                return;
             };
+            match beans.get_untracked().into_iter().find(|b| b.id == bid) {
+                Some(b) => (
+                    Some(b.id),
+                    b.name,
+                    b.roastery,
+                    b.roast_date,
+                    b.roast_level.unwrap_or(RoastLevel::Medium),
+                ),
+                None => {
+                    on_notify.run(("선택한 제품(원두)을 찾을 수 없습니다.".to_string(), true));
+                    return;
+                }
+            }
+        };
 
         let setting_val = grinder_setting.get_untracked();
         if setting_val.trim().is_empty() {
             on_notify.run(("분쇄도를 입력해 주세요.".to_string(), true));
             return;
         }
+
+        let consumed_opt = if custom_consumed_date.get_untracked() {
+            let raw = consumed_date_str.get_untracked();
+            if raw.trim().is_empty() {
+                on_notify.run(("커피 섭취 일자를 선택해 주세요.".to_string(), true));
+                return;
+            }
+            Some(raw.trim().to_string())
+        } else {
+            Some(today_local_date().format("%Y-%m-%d").to_string())
+        };
 
         let temp = match water_temp_c.get_untracked().trim().parse::<f64>() {
             Ok(v) if (0.0..=100.0).contains(&v) => v,
@@ -509,6 +686,9 @@ pub fn CuppingNotesView(
         let Some(ov) = parse_score(&overall_score_str.get_untracked(), "종합", 0.0, 100.0) else {
             return;
         };
+        let Some(ar_sc) = parse_score(&aroma_str.get_untracked(), "향", 1.0, 5.0) else {
+            return;
+        };
         let Some(ac_sc) = parse_score(&acidity_str.get_untracked(), "산미", 1.0, 5.0) else {
             return;
         };
@@ -519,6 +699,7 @@ pub fn CuppingNotesView(
             return;
         };
         let sc = CuppingScores {
+            aroma: ar_sc,
             acidity: ac_sc,
             sweetness: sw_sc,
             bitterness: bi_sc,
@@ -540,6 +721,7 @@ pub fn CuppingNotesView(
                     .create_note(&CreateCuppingNoteRequest {
                         recipe_id: rid,
                         brewed_at: None,
+                        consumed_date: consumed_opt,
                         bean_id: sel_bean_id,
                         bean_name: sel_bean_name,
                         roastery: sel_roastery,
@@ -559,13 +741,14 @@ pub fn CuppingNotesView(
                         cupping_memo: memo_opt,
                     })
                     .await
-                    .map(|_| "커핑 노트를 저장했습니다."),
+                    .map(|_| "커피 노트를 저장했습니다."),
                 Some(id) => client
                     .update_note(
                         id,
                         &UpdateCuppingNoteRequest {
                             recipe_id: rid,
                             brewed_at: brewed_at_val.unwrap_or_else(Utc::now),
+                            consumed_date: consumed_opt,
                             bean_id: sel_bean_id,
                             bean_name: sel_bean_name,
                             roastery: sel_roastery,
@@ -586,7 +769,7 @@ pub fn CuppingNotesView(
                         },
                     )
                     .await
-                    .map(|_| "커핑 노트를 수정했습니다."),
+                    .map(|_| "커피 노트를 수정했습니다."),
             };
             saving.set(false);
             match result {
@@ -607,7 +790,7 @@ pub fn CuppingNotesView(
                 match client.delete_note(id).await {
                     Ok(()) => {
                         on_notify
-                            .run(("커핑 노트를 삭제(소프트 삭제)했습니다.".to_string(), false));
+                            .run(("커피 노트를 삭제(소프트 삭제)했습니다.".to_string(), false));
                         on_reload.run(());
                     }
                     Err(err) => on_notify.run((err, true)),
@@ -623,87 +806,307 @@ pub fn CuppingNotesView(
         set_confirm_open.set(false);
     });
 
+    let close_editor = move |_| {
+        on_clear_notify.run(());
+        show_form.set(false);
+    };
+
     view! {
         <section>
-            <div class="page-header">
-                <div>
-                    <h1>"커핑 노트"</h1>
-                    <p>"보유 중인 원두와 레시피를 선택해 추출 변수와 맛 평가를 간결하게 기록합니다."</p>
-                </div>
-                <button type="button" class="btn btn-primary" on:click=open_create>
-                    "+ 새 커핑 노트"
-                </button>
-            </div>
-
-            <search>
-                <form
-                    class="filter-bar"
-                    on:submit=move |ev| {
-                        ev.prevent_default();
-                        apply_filters();
-                    }
-                >
-                    <div class="field grow">
-                        <label for="note-search-q">"검색"</label>
-                        <input
-                            id="note-search-q"
-                            type="search"
-                            placeholder="원두명, 로스터리, 향미 노트, 커핑 메모..."
-                            prop:value=move || filter_q.get()
-                            on:input=move |ev| filter_q.set(event_target_value(&ev))
-                        />
-                    </div>
-                    <div class="field">
-                        <label for="note-filter-recipe">"레시피"</label>
-                        <select
-                            id="note-filter-recipe"
-                            on:change=move |ev| {
-                                filter_recipe_id.set(event_target_value(&ev));
-                                apply_filters();
-                            }
-                        >
-                            <option value="">"전체 레시피"</option>
-                            {move || {
-                                recipes
-                                    .get()
-                                    .into_iter()
-                                    .map(|r| view! { <option value=r.id.to_string()>{r.name}</option> })
-                                    .collect_view()
-                            }}
-                        </select>
-                    </div>
-                    <div class="field">
-                        <label for="note-filter-roast">"배전도"</label>
-                        <select
-                            id="note-filter-roast"
-                            on:change=move |ev| {
-                                filter_roast.set(event_target_value(&ev));
-                                apply_filters();
-                            }
-                        >
-                            <option value="">"전체 배전도"</option>
-                            {RoastLevel::all()
-                                .into_iter()
-                                .map(|rl| view! { <option value=rl.as_str()>{rl.label_ko()}</option> })
-                                .collect_view()}
-                        </select>
-                    </div>
-                    <button type="submit" class="btn">"필터 적용"</button>
-                </form>
-            </search>
-
-            <Show when=move || show_form.get()>
-                <form class="card stack" style="margin-block-end: 1.5rem;" on:submit=handle_submit>
-                    <div class="row-between">
-                        <h2 class="card-title">
-                            {move || if editing_id.get().is_some() { "커핑 노트 수정" } else { "새 커핑 노트 작성" }}
-                        </h2>
-                        <button type="button" class="btn btn-sm" on:click=move |_| show_form.set(false)>
-                            "닫기"
+            <Show
+                when=move || show_form.get()
+                fallback=move || view! {
+                    <div class="page-header">
+                        <div>
+                            <h1>"커피 노트"</h1>
+                            <p>"보유 중인 원두와 레시피를 선택해 추출 변수와 향·맛 평가를 간결하게 기록합니다."</p>
+                        </div>
+                        <button type="button" class="btn btn-primary" on:click=open_create>
+                            "+ 새 커피 노트"
                         </button>
                     </div>
 
-                    // Group 1: Recipe & Bean
+                    // Clean 2-tier Search & Filter panel
+                    <search>
+                        <div class="card filter-panel stack" style="margin-block-end: 1.25rem; gap: 0.85rem;">
+                            // Tier 1: Text Search
+                            <div class="search-row">
+                                <div class="field search-field-select">
+                                    <label for="note-search-field">"검색 항목"</label>
+                                    <select
+                                        id="note-search-field"
+                                        prop:value=move || match search_field.get() {
+                                            NoteSearchField::All => "all",
+                                            NoteSearchField::Bean => "bean",
+                                            NoteSearchField::Roastery => "roastery",
+                                            NoteSearchField::Tasting => "tasting",
+                                        }
+                                        on:change=move |ev| search_field.set(NoteSearchField::from_str_opt(&event_target_value(&ev)))
+                                    >
+                                        <option value="all" prop:selected=move || search_field.get() == NoteSearchField::All>"통합 검색"</option>
+                                        <option value="bean" prop:selected=move || search_field.get() == NoteSearchField::Bean>"제품 이름 (원두)"</option>
+                                        <option value="roastery" prop:selected=move || search_field.get() == NoteSearchField::Roastery>"로스터리"</option>
+                                        <option value="tasting" prop:selected=move || search_field.get() == NoteSearchField::Tasting>"향미 노트"</option>
+                                    </select>
+                                </div>
+                                <div class="field grow">
+                                    <label for="note-search-q">"검색어"</label>
+                                    <input
+                                        id="note-search-q"
+                                        type="search"
+                                        autocomplete="off"
+                                        placeholder="검색어를 입력하세요..."
+                                        prop:value=move || search_q.get()
+                                        on:input=move |ev| search_q.set(event_target_value(&ev))
+                                    />
+                                </div>
+                                <Show when=move || has_active_filters.get()>
+                                    <button type="button" class="btn btn-sm" on:click=reset_filters>
+                                        "필터 초기화"
+                                    </button>
+                                </Show>
+                            </div>
+
+                            // Tier 2: Select Filters & Sort
+                            <div class="form-grid-3">
+                                <div class="field">
+                                    <label for="note-filter-recipe">"기준 레시피"</label>
+                                    <select
+                                        id="note-filter-recipe"
+                                        prop:value=move || filter_recipe_id.get()
+                                        on:change=move |ev| filter_recipe_id.set(event_target_value(&ev))
+                                    >
+                                        <option value="" prop:selected=move || filter_recipe_id.get().is_empty()>"전체 레시피"</option>
+                                        {move || {
+                                            recipes
+                                                .get()
+                                                .into_iter()
+                                                .map(|r| {
+                                                    let id_s = r.id.to_string();
+                                                    let id_cmp = id_s.clone();
+                                                    view! {
+                                                        <option value=id_s prop:selected=move || filter_recipe_id.get() == id_cmp>
+                                                            {r.name}
+                                                        </option>
+                                                    }
+                                                })
+                                                .collect_view()
+                                        }}
+                                    </select>
+                                </div>
+                                <div class="field">
+                                    <label for="note-filter-roast">"배전도"</label>
+                                    <select
+                                        id="note-filter-roast"
+                                        prop:value=move || filter_roast.get()
+                                        on:change=move |ev| filter_roast.set(event_target_value(&ev))
+                                    >
+                                        <option value="" prop:selected=move || filter_roast.get().is_empty()>"전체 배전도"</option>
+                                        {RoastLevel::all()
+                                            .into_iter()
+                                            .map(|rl| view! {
+                                                <option value=rl.as_str() prop:selected=move || filter_roast.get() == rl.as_str()>
+                                                    {rl.label_ko()}
+                                                </option>
+                                            })
+                                            .collect_view()}
+                                    </select>
+                                </div>
+                                <div class="field">
+                                    <label for="note-sort-by">"정렬 기준"</label>
+                                    <select
+                                        id="note-sort-by"
+                                        prop:value=move || sort_by.get().as_str()
+                                        on:change=move |ev| {
+                                            if let Ok(s) = event_target_value(&ev).parse::<NoteSortBy>() {
+                                                sort_by.set(s);
+                                            }
+                                        }
+                                    >
+                                        {NoteSortBy::all()
+                                            .into_iter()
+                                            .map(|s| view! {
+                                                <option value=s.as_str() prop:selected=move || sort_by.get() == s>
+                                                    {s.label_ko()}
+                                                </option>
+                                            })
+                                            .collect_view()}
+                                    </select>
+                                </div>
+                            </div>
+
+                            // Tier 3 (collapsible): Date range filters
+                            <details class="detail-disclosure">
+                                <summary>"일자별 필터 (커피 섭취 일자 · 등록 일자)"</summary>
+                                <div class="detail-disclosure-body form-grid-2">
+                                    <div class="field">
+                                        <label for="note-consumed-from">"커피 섭취 일자"</label>
+                                        <div class="date-range-pair">
+                                            <DateInput id="note-consumed-from" value=consumed_from aria_label="커피 섭취 시작일" />
+                                            <span class="time-sep" aria-hidden="true">"~"</span>
+                                            <DateInput id="note-consumed-to" value=consumed_to aria_label="커피 섭취 종료일" />
+                                        </div>
+                                    </div>
+                                    <div class="field">
+                                        <label for="note-created-from">"등록 일자"</label>
+                                        <div class="date-range-pair">
+                                            <DateInput id="note-created-from" value=created_from aria_label="등록 시작일" />
+                                            <span class="time-sep" aria-hidden="true">"~"</span>
+                                            <DateInput id="note-created-to" value=created_to aria_label="등록 종료일" />
+                                        </div>
+                                    </div>
+                                </div>
+                            </details>
+                        </div>
+                    </search>
+
+                    {move || {
+                        let list = filtered_notes.get();
+                        let recipe_map = recipes.get();
+                        if list.is_empty() {
+                            view! {
+                                <div class="empty-state">
+                                    <p>{if notes.get().is_empty() {
+                                        "기록된 커피 노트가 없습니다. 추출 후 첫 노트를 남겨 보세요."
+                                    } else {
+                                        "검색/필터 조건에 일치하는 커피 노트가 없습니다."
+                                    }}</p>
+                                </div>
+                            }
+                            .into_any()
+                        } else {
+                            view! {
+                                <div class="stack">
+                                    {list
+                                        .into_iter()
+                                        .map(|note| {
+                                            let note_for_edit = note.clone();
+                                            let note_id = note.id;
+                                            let bean_for_del = note.bean_name.clone();
+                                            let base_recipe = recipe_map.iter().find(|r| r.id == note.recipe_id);
+                                            let recipe_name = base_recipe
+                                                .map(|r| r.name.clone())
+                                                .unwrap_or_else(|| "알 수 없는 레시피".to_string());
+                                            let ratio_str = note.actual_ratio_formatted();
+                                            let yield_ratio_str = note.yield_ratio_formatted();
+                                            let yield_val = note.actual_yield_g;
+                                            let metrics = base_recipe.map(|r| note.metrics(r));
+                                            let eff_consumed = note.effective_consumed_date();
+                                            let created_date = note.created_at.format("%Y-%m-%d").to_string();
+                                            let meta_parts = [
+                                                Some(recipe_name),
+                                                Some(note.roast_level.label_ko().to_string()),
+                                                note.actual_grinder.clone(),
+                                                Some(note.grinder_setting.clone()),
+                                                note.actual_micron.map(|m| format!("{m}µm")),
+                                                note.actual_filter.clone(),
+                                                Some(format!("{:.0}°C", note.water_temp_c)),
+                                                note.total_time_sec.map(format_duration_mmss),
+                                            ]
+                                            .into_iter()
+                                            .flatten()
+                                            .collect::<Vec<_>>()
+                                            .join(" · ");
+
+                                            view! {
+                                                <article class="card note-layout">
+                                                    <div class="stack" style="gap: 0.65rem;">
+                                                        <div class="row-between">
+                                                            <div>
+                                                                <h2 class="card-title">{note.bean_name}</h2>
+                                                                <p class="card-meta" style="margin: 0.15rem 0 0;">{meta_parts}</p>
+                                                            </div>
+                                                        </div>
+
+                                                        <div class="metric-strip">
+                                                            {note.roast_date.map(|d| view! {
+                                                                <span class="metric-chip">{format!("로스팅 {d}")}</span>
+                                                            })}
+                                                            <span class="metric-chip positive">{format!("섭취 {eff_consumed}")}</span>
+                                                            {(eff_consumed != created_date).then(|| view! {
+                                                                <span class="metric-chip">{format!("등록 {created_date}")}</span>
+                                                            })}
+                                                        </div>
+
+                                                        {note.roastery.map(|r| view! {
+                                                            <p class="card-meta" style="margin: 0;">{format!("로스터리: {r}")}</p>
+                                                        })}
+
+                                                        {metrics.map(|m| view! {
+                                                            <div class="metric-strip">
+                                                                <span class="metric-chip positive">{format!("비율 {ratio_str}")}</span>
+                                                                {yield_val.map(|y| view! {
+                                                                    <span class="metric-chip positive">
+                                                                        {match yield_ratio_str {
+                                                                            Some(yr) => format!("추출량 {y:.1}g ({yr})"),
+                                                                            None => format!("추출량 {y:.1}g"),
+                                                                        }}
+                                                                    </span>
+                                                                })}
+                                                                <span class="metric-chip warn">{format!("커피 오차 {}", format_signed_diff_g(m.coffee_diff_g))}</span>
+                                                                <span class="metric-chip warn">{format!("물량 오차 {}", format_signed_diff_g(m.water_diff_g))}</span>
+                                                                {m.yield_diff_g.map(|yd| view! {
+                                                                    <span class="metric-chip warn">{format!("추출량 오차 {}", format_signed_diff_g(yd))}</span>
+                                                                })}
+                                                            </div>
+                                                        })}
+
+                                                        {note.tasting_notes.map(|t| view! {
+                                                            <p style="margin: 0;"><strong>"향미: "</strong>{t}</p>
+                                                        })}
+                                                        {note.cupping_memo.map(|m| view! {
+                                                            <p class="card-meta" style="margin: 0;">{format!("커피 메모: {m}")}</p>
+                                                        })}
+
+                                                        <div class="row">
+                                                            <button
+                                                                type="button"
+                                                                class="btn btn-sm"
+                                                                on:click=move |_| open_edit(note_for_edit.clone())
+                                                            >
+                                                                "수정"
+                                                            </button>
+                                                            <button
+                                                                type="button"
+                                                                class="btn btn-sm btn-danger"
+                                                                on:click=move |_| {
+                                                                    delete_target.set(Some(note_id));
+                                                                    set_confirm_title.set("커피 노트 삭제".to_string());
+                                                                    set_confirm_message.set(format!(
+                                                                        "'{bean_for_del}' 커피 노트를 삭제하시겠습니까?"
+                                                                    ));
+                                                                    set_confirm_open.set(true);
+                                                                }
+                                                            >
+                                                                "삭제"
+                                                            </button>
+                                                        </div>
+                                                    </div>
+                                                    <RadarChart scores=note.scores />
+                                                </article>
+                                            }
+                                        })
+                                        .collect_view()}
+                                </div>
+                            }
+                            .into_any()
+                        }
+                    }}
+                }
+            >
+                <div class="editor-header">
+                    <div>
+                        <h1>{move || if editing_id.get().is_some() { "커피 노트 수정" } else { "새 커피 노트 작성" }}</h1>
+                        <p>"보유 중인 원두와 레시피를 선택해 실제 추출 변수와 향·맛 평가를 기록합니다."</p>
+                    </div>
+                    <button type="button" class="btn" on:click=close_editor>
+                        "← 목록으로"
+                    </button>
+                </div>
+
+                <form class="card stack" autocomplete="off" on:submit=handle_submit>
+
+                    // Group 1: Recipe & Bean (no D+N days suffix)
                     <div class="form-grid-2">
                         <div class="field">
                             <label for="note-recipe">"기준 레시피 *"</label>
@@ -758,19 +1161,14 @@ pub fn CuppingNotesView(
                                 })}
                                 {move || {
                                     let current = bean_id.get();
-                                    let today = today_local_date();
                                     active_beans
                                         .get()
                                         .into_iter()
                                         .map(|b| {
                                             let selected = b.id.to_string() == current;
-                                            let suffix = match b.days_since_roast(today) {
-                                                Some(d) if d >= 0 => format!(" · D+{d}일"),
-                                                _ => String::new(),
-                                            };
                                             let label = match b.roastery.as_deref() {
-                                                Some(ro) => format!("{} ({ro}){suffix}", b.name),
-                                                None => format!("{}{suffix}", b.name),
+                                                Some(ro) => format!("{} ({ro})", b.name),
+                                                None => b.name.clone(),
                                             };
                                             view! {
                                                 <option value=b.id.to_string() selected=selected>
@@ -782,7 +1180,7 @@ pub fn CuppingNotesView(
                                 }}
                             </select>
                             <Show when=move || active_beans.get().is_empty() && legacy_bean.get().is_none()>
-                                <span class="hint-warn">"보유 중인 원두가 없습니다. '기물/원두' 탭에서 원두를 먼저 등록해 주세요."</span>
+                                <span class="hint-warn">"보유 중인 원두가 없습니다. '원두 관리' 탭에서 원두를 먼저 등록해 주세요."</span>
                             </Show>
                         </div>
                     </div>
@@ -805,6 +1203,30 @@ pub fn CuppingNotesView(
                         })
                     })}
 
+                    // Consumed date (defaults to registration date unless user overrides)
+                    <div class="row" style="gap: 1rem;">
+                        <label class="checkbox-inline" for="note-custom-consumed">
+                            <input
+                                id="note-custom-consumed"
+                                type="checkbox"
+                                class="checkbox-custom"
+                                prop:checked=move || custom_consumed_date.get()
+                                on:change=move |ev| custom_consumed_date.set(event_target_checked(&ev))
+                            />
+                            <span>"커피 섭취 일자 직접 지정 (기본: 등록 일자와 동일)"</span>
+                        </label>
+                        <Show when=move || custom_consumed_date.get()>
+                            <div style="min-width: 240px;">
+                                <DateInput
+                                    id="note-consumed-date"
+                                    value=consumed_date_str
+                                    required=true
+                                    aria_label="커피 섭취 일자"
+                                />
+                            </div>
+                        </Show>
+                    </div>
+
                     // Group 2: Grinder & Grind setting (kept tightly together)
                     <div class="sub-panel stack" style="gap: 0.75rem;">
                         <strong>"그라인더 & 분쇄도"</strong>
@@ -816,6 +1238,7 @@ pub fn CuppingNotesView(
                                     value=grinder
                                     options=grinder_options
                                     placeholder="선택 또는 변경 입력"
+                                    auto_save=true
                                 />
                             </div>
                             <div class="field">
@@ -823,6 +1246,7 @@ pub fn CuppingNotesView(
                                 <input
                                     id="note-grinder-setting"
                                     type="text"
+                                    autocomplete="off"
                                     required
                                     placeholder="예: 24 클릭 / 7.5"
                                     prop:value=move || grinder_setting.get()
@@ -834,6 +1258,7 @@ pub fn CuppingNotesView(
                                 <input
                                     id="note-micron"
                                     type="number"
+                                    autocomplete="off"
                                     step="1"
                                     min="1"
                                     placeholder="예: 680"
@@ -853,6 +1278,7 @@ pub fn CuppingNotesView(
                                 value=filter
                                 options=filter_options
                                 placeholder="선택 또는 변경 입력"
+                                auto_save=true
                             />
                         </div>
                         <div class="field">
@@ -860,6 +1286,7 @@ pub fn CuppingNotesView(
                             <input
                                 id="note-temp"
                                 type="number"
+                                autocomplete="off"
                                 step="0.5"
                                 min="0"
                                 max="100"
@@ -874,6 +1301,7 @@ pub fn CuppingNotesView(
                                 <input
                                     id="note-time-min"
                                     type="number"
+                                    autocomplete="off"
                                     step="1"
                                     min="0"
                                     placeholder="분"
@@ -885,6 +1313,7 @@ pub fn CuppingNotesView(
                                 <input
                                     id="note-time-sec"
                                     type="number"
+                                    autocomplete="off"
                                     step="1"
                                     min="0"
                                     max="59"
@@ -904,6 +1333,7 @@ pub fn CuppingNotesView(
                             <input
                                 id="note-coffee"
                                 type="number"
+                                autocomplete="off"
                                 step="0.1"
                                 min="0.1"
                                 required
@@ -916,6 +1346,7 @@ pub fn CuppingNotesView(
                             <input
                                 id="note-water"
                                 type="number"
+                                autocomplete="off"
                                 step="0.1"
                                 min="0.1"
                                 required
@@ -928,6 +1359,7 @@ pub fn CuppingNotesView(
                             <input
                                 id="note-yield"
                                 type="number"
+                                autocomplete="off"
                                 step="0.1"
                                 min="0.1"
                                 placeholder="예: 210"
@@ -948,12 +1380,12 @@ pub fn CuppingNotesView(
                                 <span class="metric-chip warn">{format!("추출량 오차 {}", format_signed_diff_g(yd))}</span>
                             })}
                             {ref_yield.filter(|_| y_diff.is_none()).map(|ry| view! {
-                                <span class="metric-chip">{format!("레시피 추출량 {ry:.1}g")}</span>
+                                <span class="metric-chip">{format!("레시피 추출량 {ry}")}</span>
                             })}
                         </div>
                     })}
 
-                    // Group 5: Numeric Scores + Live Radar Chart
+                    // Group 5: Numeric Scores (Overall + 4 axes: 향, 산미, 단맛, 쓴맛) + Live 4-Axis Radar Chart
                     <div class="note-layout">
                         <div class="stack">
                             <div class="field">
@@ -961,6 +1393,7 @@ pub fn CuppingNotesView(
                                 <input
                                     id="note-overall-score"
                                     type="number"
+                                    autocomplete="off"
                                     min="0"
                                     max="100"
                                     step="0.1"
@@ -970,12 +1403,27 @@ pub fn CuppingNotesView(
                                     on:input=move |ev| overall_score_str.set(event_target_value(&ev))
                                 />
                             </div>
-                            <div class="form-grid-3">
+                            <div class="form-grid-2">
+                                <div class="field">
+                                    <label for="note-score-aroma">"향 (1 ~ 5)"</label>
+                                    <input
+                                        id="note-score-aroma"
+                                        type="number"
+                                        autocomplete="off"
+                                        min="1"
+                                        max="5"
+                                        step="0.5"
+                                        required
+                                        prop:value=move || aroma_str.get()
+                                        on:input=move |ev| aroma_str.set(event_target_value(&ev))
+                                    />
+                                </div>
                                 <div class="field">
                                     <label for="note-score-acidity">"산미 (1 ~ 5)"</label>
                                     <input
                                         id="note-score-acidity"
                                         type="number"
+                                        autocomplete="off"
                                         min="1"
                                         max="5"
                                         step="0.5"
@@ -989,6 +1437,7 @@ pub fn CuppingNotesView(
                                     <input
                                         id="note-score-sweetness"
                                         type="number"
+                                        autocomplete="off"
                                         min="1"
                                         max="5"
                                         step="0.5"
@@ -1002,6 +1451,7 @@ pub fn CuppingNotesView(
                                     <input
                                         id="note-score-bitterness"
                                         type="number"
+                                        autocomplete="off"
                                         min="1"
                                         max="5"
                                         step="0.5"
@@ -1027,7 +1477,7 @@ pub fn CuppingNotesView(
                             ></textarea>
                         </div>
                         <div class="field">
-                            <label for="note-cupping-memo">"커핑 메모"</label>
+                            <label for="note-cupping-memo">"커피 메모"</label>
                             <textarea
                                 id="note-cupping-memo"
                                 placeholder="느낀 점, 여운, 다음 브루잉 아이디어 등..."
@@ -1038,7 +1488,7 @@ pub fn CuppingNotesView(
                     </div>
 
                     <div class="row" style="justify-content: flex-end;">
-                        <button type="button" class="btn" on:click=move |_| show_form.set(false)>
+                        <button type="button" class="btn" on:click=close_editor>
                             "취소"
                         </button>
                         <button type="submit" class="btn btn-primary" disabled=move || saving.get()>
@@ -1048,141 +1498,6 @@ pub fn CuppingNotesView(
                 </form>
             </Show>
 
-            {move || {
-                let list = notes.get();
-                let recipe_map = recipes.get();
-                if list.is_empty() {
-                    view! {
-                        <div class="empty-state">
-                            <p>"기록된 커핑 노트가 없습니다. 추출 후 첫 노트를 남겨 보세요."</p>
-                        </div>
-                    }
-                    .into_any()
-                } else {
-                    view! {
-                        <div class="stack">
-                            {list
-                                .into_iter()
-                                .map(|note| {
-                                    let recipe = recipe_map.iter().find(|r| r.id == note.recipe_id);
-                                    let note_for_edit = note.clone();
-                                    let note_id = note.id;
-                                    let bean_for_del = note.bean_name.clone();
-                                    let recipe_name = recipe
-                                        .map(|r| r.name.clone())
-                                        .unwrap_or_else(|| "삭제된 레시피".to_string());
-                                    let grind_label = match note.actual_micron {
-                                        Some(m) => format!("{} ({m}µm)", note.grinder_setting),
-                                        None => note.grinder_setting.clone(),
-                                    };
-                                    let equip_meta = [note.actual_grinder.clone(), note.actual_filter.clone()]
-                                        .into_iter()
-                                        .flatten()
-                                        .collect::<Vec<_>>()
-                                        .join(" · ");
-                                    let metrics_view = recipe.map(|r| {
-                                        let m = note.metrics(r);
-                                        view! {
-                                            <div class="metric-strip">
-                                                <span class="metric-chip positive">
-                                                    {format!("비율 {}", note.actual_ratio_formatted())}
-                                                </span>
-                                                {note.actual_yield_g.map(|y| view! {
-                                                    <span class="metric-chip positive">
-                                                        {match note.yield_ratio_formatted() {
-                                                            Some(yr) => format!("추출량 {y:.1}g ({yr})"),
-                                                            None => format!("추출량 {y:.1}g"),
-                                                        }}
-                                                    </span>
-                                                })}
-                                                <span class="metric-chip warn">
-                                                    {format!("커피 오차 {}", format_signed_diff_g(m.coffee_diff_g))}
-                                                </span>
-                                                <span class="metric-chip warn">
-                                                    {format!("물량 오차 {}", format_signed_diff_g(m.water_diff_g))}
-                                                </span>
-                                                {m.yield_diff_g.map(|yd| view! {
-                                                    <span class="metric-chip warn">
-                                                        {format!("추출량 오차 {}", format_signed_diff_g(yd))}
-                                                    </span>
-                                                })}
-                                            </div>
-                                        }
-                                    });
-                                    view! {
-                                        <article class="card note-layout">
-                                            <div class="stack">
-                                                <div class="row-between">
-                                                    <div>
-                                                        <h2 class="card-title">{note.bean_name}</h2>
-                                                        <p class="card-meta" style="margin: 0.15rem 0 0;">
-                                                            {format!(
-                                                                "{} · {} · {} · {}°C{}",
-                                                                recipe_name,
-                                                                note.roast_level.label_ko(),
-                                                                grind_label,
-                                                                note.water_temp_c,
-                                                                note.total_time_sec.map(|t| format!(" · {}", format_duration_mmss(t))).unwrap_or_default()
-                                                            )}
-                                                        </p>
-                                                        {(!equip_meta.is_empty()).then(|| view! {
-                                                            <p class="card-meta" style="margin: 0.1rem 0 0;">{equip_meta}</p>
-                                                        })}
-                                                    </div>
-                                                    <div class="row">
-                                                        {note.roast_date.map(|d| view! { <span class="metric-chip">{format!("로스팅 {d}")}</span> })}
-                                                        <span class="metric-chip">{note.brewed_at.format("%Y-%m-%d").to_string()}</span>
-                                                    </div>
-                                                </div>
-
-                                                {note.roastery.map(|ro| view! {
-                                                    <p class="card-meta" style="margin: 0;">{format!("로스터리: {ro}")}</p>
-                                                })}
-
-                                                {metrics_view}
-
-                                                {note.tasting_notes.map(|tn| view! {
-                                                    <p style="margin: 0;"><strong>"향미: "</strong>{tn}</p>
-                                                })}
-
-                                                {note.cupping_memo.map(|cm| view! {
-                                                    <p class="card-meta" style="margin: 0;"><strong>"커핑 메모: "</strong>{cm}</p>
-                                                })}
-
-                                                <div class="row">
-                                                    <button
-                                                        type="button"
-                                                        class="btn btn-sm"
-                                                        on:click=move |_| open_edit(note_for_edit.clone())
-                                                    >
-                                                        "수정"
-                                                    </button>
-                                                    <button
-                                                        type="button"
-                                                        class="btn btn-sm btn-danger"
-                                                        on:click=move |_| {
-                                                            delete_target.set(Some(note_id));
-                                                            set_confirm_title.set("커핑 노트 삭제".to_string());
-                                                            set_confirm_message.set(format!(
-                                                                "'{bean_for_del}' 커핑 노트를 삭제하시겠습니까?"
-                                                            ));
-                                                            set_confirm_open.set(true);
-                                                        }
-                                                    >
-                                                        "삭제"
-                                                    </button>
-                                                </div>
-                                            </div>
-                                            <RadarChart scores=note.scores />
-                                        </article>
-                                    }
-                                })
-                                .collect_view()}
-                        </div>
-                    }
-                    .into_any()
-                }
-            }}
 
             <ConfirmDialog
                 open=confirm_open

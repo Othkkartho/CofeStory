@@ -34,6 +34,12 @@ pub enum StorageError {
     #[error("Bean not found: {0}")]
     BeanNotFound(Uuid),
 
+    #[error("Roastery not found: {0}")]
+    RoasteryNotFound(Uuid),
+
+    #[error("Roastery already exists: {0}")]
+    DuplicateRoastery(String),
+
     #[error("Corrupted stored data for field '{field}': {message}")]
     DataCorruption {
         field: &'static str,

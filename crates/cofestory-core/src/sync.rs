@@ -8,6 +8,7 @@ use crate::bean::Bean;
 use crate::cupping_note::CuppingNote;
 use crate::equipment::EquipmentItem;
 use crate::recipe::Recipe;
+use crate::roastery::Roastery;
 
 /// Serializable full snapshot of all synced entities (including tombstones).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -20,10 +21,12 @@ pub struct SyncSnapshot {
     pub equipment: Vec<EquipmentItem>,
     #[serde(default)]
     pub beans: Vec<Bean>,
+    #[serde(default)]
+    pub roasteries: Vec<Roastery>,
 }
 
 impl SyncSnapshot {
-    pub const CURRENT_SCHEMA_VERSION: u32 = 2;
+    pub const CURRENT_SCHEMA_VERSION: u32 = 3;
 
     /// Creates an empty snapshot stamped at `now`.
     pub fn empty(now: DateTime<Utc>) -> Self {
@@ -34,6 +37,7 @@ impl SyncSnapshot {
             cupping_notes: Vec::new(),
             equipment: Vec::new(),
             beans: Vec::new(),
+            roasteries: Vec::new(),
         }
     }
 }
@@ -59,6 +63,12 @@ pub struct SyncMergeReport {
     pub beans_updated_from_remote: usize,
     #[serde(default)]
     pub beans_updated_from_local: usize,
+    #[serde(default)]
+    pub roasteries_total: usize,
+    #[serde(default)]
+    pub roasteries_updated_from_remote: usize,
+    #[serde(default)]
+    pub roasteries_updated_from_local: usize,
 }
 
 /// Supported cloud/remote synchronization backends backed by Apache OpenDAL.
@@ -156,6 +166,17 @@ pub fn merge_lww(local: &SyncSnapshot, remote: &SyncSnapshot) -> (SyncSnapshot, 
     report.beans_updated_from_remote = b_remote;
     report.beans_updated_from_local = b_local;
 
+    let (roasteries, rs_remote, rs_local) = merge_records(
+        &local.roasteries,
+        &remote.roasteries,
+        |r| r.id,
+        |r| r.updated_at,
+        |r| r.is_deleted,
+    );
+    report.roasteries_total = roasteries.len();
+    report.roasteries_updated_from_remote = rs_remote;
+    report.roasteries_updated_from_local = rs_local;
+
     let exported_at = local.exported_at.max(remote.exported_at);
     let merged = SyncSnapshot {
         schema_version: SyncSnapshot::CURRENT_SCHEMA_VERSION,
@@ -164,6 +185,7 @@ pub fn merge_lww(local: &SyncSnapshot, remote: &SyncSnapshot) -> (SyncSnapshot, 
         cupping_notes,
         equipment,
         beans,
+        roasteries,
     };
 
     (merged, report)
