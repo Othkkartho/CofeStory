@@ -510,6 +510,7 @@ pub fn FlavorWheelExplorer(
                     <input
                         id="flavor-search"
                         type="search"
+                        autocomplete="off"
                         placeholder="예: 자스민, 복숭아, jasmine, bergamot, molasses, rubber..."
                         prop:value=move || search_q.get()
                         on:input=move |ev| search_q.set(event_target_value(&ev))

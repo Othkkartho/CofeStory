@@ -1,8 +1,8 @@
 use cofestory_core::{
     Bean, CloudBackendConfig, CreateBeanRequest, CreateCuppingNoteRequest, CreateEquipmentRequest,
     CreateRecipeRequest, CuppingNote, EquipmentItem, EquipmentKind, HealthStatus, NoteFilter,
-    Recipe, SyncResultDto, UpdateBeanRequest, UpdateCuppingNoteRequest, UpdateEquipmentRequest,
-    UpdateRecipeRequest,
+    Recipe, Roastery, SyncResultDto, UpdateBeanRequest, UpdateCuppingNoteRequest,
+    UpdateEquipmentRequest, UpdateRecipeRequest, UpdateRoasteryRequest,
 };
 use serde::Serialize;
 use uuid::Uuid;
@@ -360,6 +360,55 @@ impl ApiClient {
                     id: Uuid,
                 }
                 tauri_invoke("delete_bean", &Args { id }).await
+            }
+        }
+    }
+
+    pub async fn list_roasteries(&self) -> Result<Vec<Roastery>, String> {
+        match &self.mode {
+            #[cfg(not(feature = "tauri"))]
+            ApiMode::WebRelative => http_get("/api/roasteries").await,
+            ApiMode::RemoteHttp(base) => http_get(&join_url(base, "/api/roasteries")).await,
+            #[cfg(feature = "tauri")]
+            ApiMode::TauriLocal => tauri_invoke("list_roasteries", &EmptyArgs {}).await,
+        }
+    }
+
+    pub async fn update_roastery(
+        &self,
+        id: Uuid,
+        req: &UpdateRoasteryRequest,
+    ) -> Result<Roastery, String> {
+        let path = format!("/api/roasteries/{id}");
+        match &self.mode {
+            #[cfg(not(feature = "tauri"))]
+            ApiMode::WebRelative => http_put(&path, req).await,
+            ApiMode::RemoteHttp(base) => http_put(&join_url(base, &path), req).await,
+            #[cfg(feature = "tauri")]
+            ApiMode::TauriLocal => {
+                #[derive(Serialize)]
+                struct Args<'a> {
+                    id: Uuid,
+                    req: &'a UpdateRoasteryRequest,
+                }
+                tauri_invoke("update_roastery", &Args { id, req }).await
+            }
+        }
+    }
+
+    pub async fn delete_roastery(&self, id: Uuid) -> Result<(), String> {
+        let path = format!("/api/roasteries/{id}");
+        match &self.mode {
+            #[cfg(not(feature = "tauri"))]
+            ApiMode::WebRelative => http_delete(&path).await,
+            ApiMode::RemoteHttp(base) => http_delete(&join_url(base, &path)).await,
+            #[cfg(feature = "tauri")]
+            ApiMode::TauriLocal => {
+                #[derive(Serialize)]
+                struct Args {
+                    id: Uuid,
+                }
+                tauri_invoke("delete_roastery", &Args { id }).await
             }
         }
     }

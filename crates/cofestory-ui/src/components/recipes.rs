@@ -28,10 +28,12 @@ pub fn RecipesView(
     equipment: RwSignal<Vec<EquipmentItem>>,
     on_reload: Callback<()>,
     on_notify: Callback<(String, bool)>,
+    on_clear_notify: Callback<()>,
     on_start_brew: Callback<Uuid>,
 ) -> impl IntoView {
     let search_q = RwSignal::new(String::new());
     let editing_id = RwSignal::new(Option::<Uuid>::None);
+    let template_id = RwSignal::new(String::new());
     let show_form = RwSignal::new(false);
     let saving = RwSignal::new(false);
 
@@ -156,29 +158,7 @@ pub fn RecipesView(
         }
     });
 
-    let open_create = move |_| {
-        editing_id.set(None);
-        name.set(String::new());
-        grinder.set(String::new());
-        dripper.set(String::new());
-        filter.set(String::new());
-        is_switch_dripper.set(false);
-        grind_min_setting.set(String::new());
-        grind_max_setting.set(String::new());
-        grind_min_micron.set(String::new());
-        grind_max_micron.set(String::new());
-        temp_min_c.set(String::new());
-        temp_max_c.set(String::new());
-        ref_coffee_g.set("16".to_string());
-        ref_yield_g.set(String::new());
-        memo.set(String::new());
-        pours.set(default_pour_drafts());
-        next_row_key.set(5);
-        show_form.set(true);
-    };
-
-    let open_edit = move |recipe: Recipe| {
-        editing_id.set(Some(recipe.id));
+    let fill_from_recipe = move |recipe: Recipe| {
         name.set(recipe.name);
         grinder.set(recipe.grinder.unwrap_or_default());
         dripper.set(recipe.dripper);
@@ -235,7 +215,54 @@ pub fn RecipesView(
             .collect();
         next_row_key.set(rows.len() as u64 + 1);
         pours.set(rows);
+    };
+
+    let open_create = move |_| {
+        on_clear_notify.run(());
+        editing_id.set(None);
+        template_id.set(String::new());
+        name.set(String::new());
+        grinder.set(String::new());
+        dripper.set(String::new());
+        filter.set(String::new());
+        is_switch_dripper.set(false);
+        grind_min_setting.set(String::new());
+        grind_max_setting.set(String::new());
+        grind_min_micron.set(String::new());
+        grind_max_micron.set(String::new());
+        temp_min_c.set(String::new());
+        temp_max_c.set(String::new());
+        ref_coffee_g.set("16".to_string());
+        ref_yield_g.set(String::new());
+        memo.set(String::new());
+        pours.set(default_pour_drafts());
+        next_row_key.set(5);
         show_form.set(true);
+    };
+
+    let open_edit = move |recipe: Recipe| {
+        on_clear_notify.run(());
+        editing_id.set(Some(recipe.id));
+        template_id.set(String::new());
+        fill_from_recipe(recipe);
+        show_form.set(true);
+    };
+
+    let open_duplicate = move |recipe: Recipe| {
+        on_clear_notify.run(());
+        editing_id.set(None);
+        template_id.set(recipe.id.to_string());
+        fill_from_recipe(recipe);
+        show_form.set(true);
+        on_notify.run((
+            "레시피 내용을 불러왔습니다. 수정할 부분만 변경해 등록하세요.".to_string(),
+            false,
+        ));
+    };
+
+    let close_editor = move |_| {
+        on_clear_notify.run(());
+        show_form.set(false);
     };
 
     let add_pour = move |_| {
@@ -530,42 +557,207 @@ pub fn RecipesView(
 
     view! {
         <section>
-            <div class="page-header">
-                <div>
-                    <h1>"고정 레시피"</h1>
-                    <p>"기물 호환 선택/자동 등록, 분쇄도·온도 범위, 기준 추출량, 교반·스위치·구간 온도를 관리합니다."</p>
-                </div>
-                <button type="button" class="btn btn-primary" on:click=open_create>
-                    "+ 새 레시피"
-                </button>
-            </div>
-
-            <search>
-                <form class="filter-bar" on:submit=move |ev| ev.prevent_default()>
-                    <div class="field grow">
-                        <label for="recipe-search">"레시피 검색"</label>
-                        <input
-                            id="recipe-search"
-                            name="q"
-                            type="search"
-                            placeholder="레시피명, 드리퍼, 그라인더, 필터로 검색..."
-                            prop:value=move || search_q.get()
-                            on:input=move |ev| search_q.set(event_target_value(&ev))
-                        />
-                    </div>
-                </form>
-            </search>
-
-            <Show when=move || show_form.get()>
-                <form class="card stack" style="margin-block-end: 1.5rem;" on:submit=handle_submit>
-                    <div class="row-between">
-                        <h2 class="card-title">
-                            {move || if editing_id.get().is_some() { "레시피 수정" } else { "새 레시피 등록" }}
-                        </h2>
-                        <button type="button" class="btn btn-sm" on:click=move |_| show_form.set(false)>
-                            "닫기"
+            <Show
+                when=move || show_form.get()
+                fallback=move || view! {
+                    <div class="page-header">
+                        <div>
+                            <h1>"고정 레시피"</h1>
+                            <p>"기물 호환 선택/자동 등록, 분쇄도·온도 범위, 기준 추출량, 교반·스위치·구간 온도를 관리합니다."</p>
+                        </div>
+                        <button type="button" class="btn btn-primary" on:click=open_create>
+                            "+ 새 레시피"
                         </button>
                     </div>
+
+                    <search>
+                        <form class="filter-bar" autocomplete="off" on:submit=move |ev| ev.prevent_default()>
+                            <div class="field grow">
+                                <label for="recipe-search">"레시피 검색"</label>
+                                <input
+                                    id="recipe-search"
+                                    name="q"
+                                    type="search"
+                                    autocomplete="off"
+                                    placeholder="레시피명, 드리퍼, 그라인더, 필터로 검색..."
+                                    prop:value=move || search_q.get()
+                                    on:input=move |ev| search_q.set(event_target_value(&ev))
+                                />
+                            </div>
+                        </form>
+                    </search>
+
+                    {move || {
+                        let items = filtered_recipes.get();
+                        if items.is_empty() {
+                            view! {
+                                <div class="empty-state">
+                                    <p>"등록된 레시피가 없습니다. 새 레시피를 추가해 브루잉 기록을 시작해 보세요."</p>
+                                </div>
+                            }
+                            .into_any()
+                        } else {
+                            view! {
+                                <div class="card-grid">
+                                    {items
+                                        .into_iter()
+                                        .map(|recipe| {
+                                            let recipe_for_edit = recipe.clone();
+                                            let recipe_for_dup = recipe.clone();
+                                            let recipe_id = recipe.id;
+                                            let recipe_name_for_del = recipe.name.clone();
+                                            let total_water = recipe.ref_total_water_g();
+                                            let ratio = recipe.ref_ratio_formatted();
+                                            let ref_yield = recipe.ref_yield_g;
+                                            let ref_yield_ratio = recipe.ref_yield_ratio_formatted();
+                                            let summary = recipe.pour_summary();
+                                            let grind_summary = recipe.grind.summary();
+                                            let temp_summary = recipe.temp_range_formatted();
+                                            let has_agitation = recipe.pours.iter().any(|p| p.agitate);
+                                            let has_step_temp = recipe.pours.iter().any(|p| p.water_temp_c.is_some());
+                                            let meta_parts = [
+                                                Some(recipe.dripper.clone()),
+                                                recipe.grinder.clone(),
+                                                recipe.filter.clone(),
+                                            ]
+                                            .into_iter()
+                                            .flatten()
+                                            .collect::<Vec<_>>()
+                                            .join(" · ");
+                                            view! {
+                                                <article class="card stack">
+                                                    <div>
+                                                        <div class="row-between">
+                                                            <h2 class="card-title">{recipe.name}</h2>
+                                                            {recipe.is_switch_dripper.then(|| view! {
+                                                                <span class="metric-chip positive">"스위치"</span>
+                                                            })}
+                                                        </div>
+                                                        <p class="card-meta" style="margin: 0.2rem 0 0;">{meta_parts}</p>
+                                                    </div>
+
+                                                    <div class="metric-strip">
+                                                        <span class="metric-chip">{format!("원두 {:.1}g", recipe.ref_coffee_g)}</span>
+                                                        <span class="metric-chip">{format!("물 {total_water:.1}g")}</span>
+                                                        <span class="metric-chip positive">{ratio}</span>
+                                                        {ref_yield.map(|y| view! {
+                                                            <span class="metric-chip positive">
+                                                                {match ref_yield_ratio {
+                                                                    Some(yr) => format!("추출량 {y:.1}g ({yr})"),
+                                                                    None => format!("추출량 {y:.1}g"),
+                                                                }}
+                                                            </span>
+                                                        })}
+                                                        {temp_summary.map(|t| view! { <span class="metric-chip">{format!("온도 {t}")}</span> })}
+                                                        {grind_summary.map(|g| view! { <span class="metric-chip">{format!("분쇄 {g}")}</span> })}
+                                                        {has_agitation.then(|| view! { <span class="metric-chip warn">"교반 포함"</span> })}
+                                                        {has_step_temp.then(|| view! { <span class="metric-chip warn">"구간 온도 변경"</span> })}
+                                                    </div>
+
+                                                    <p class="pour-summary">{summary}</p>
+
+                                                    {recipe.memo.map(|m| view! {
+                                                        <p class="card-meta" style="margin: 0;">{m}</p>
+                                                    })}
+
+                                                    <div class="row" style="margin-block-start: auto;">
+                                                        <button
+                                                            type="button"
+                                                            class="btn btn-primary btn-sm"
+                                                            on:click=move |_| on_start_brew.run(recipe_id)
+                                                        >
+                                                            "브루잉 시작"
+                                                        </button>
+                                                        <button
+                                                            type="button"
+                                                            class="btn btn-sm"
+                                                            on:click=move |_| open_duplicate(recipe_for_dup.clone())
+                                                        >
+                                                            "복제"
+                                                        </button>
+                                                        <button
+                                                            type="button"
+                                                            class="btn btn-sm"
+                                                            on:click=move |_| open_edit(recipe_for_edit.clone())
+                                                        >
+                                                            "수정"
+                                                        </button>
+                                                        <button
+                                                            type="button"
+                                                            class="btn btn-sm btn-danger"
+                                                            on:click=move |_| {
+                                                                delete_target.set(Some(recipe_id));
+                                                                set_confirm_title.set("레시피 삭제".to_string());
+                                                                set_confirm_message.set(format!(
+                                                                    "'{recipe_name_for_del}' 레시피를 삭제하시겠습니까?"
+                                                                ));
+                                                                set_confirm_open.set(true);
+                                                            }
+                                                        >
+                                                            "삭제"
+                                                        </button>
+                                                    </div>
+                                                </article>
+                                            }
+                                        })
+                                        .collect_view()}
+                                </div>
+                            }
+                            .into_any()
+                        }
+                    }}
+                }
+            >
+                <div class="editor-header">
+                    <div>
+                        <h1>{move || if editing_id.get().is_some() { "레시피 수정" } else { "새 레시피 등록" }}</h1>
+                        <p>"고정 기물과 분쇄도·물 온도·차수별 추출 조건을 입력합니다."</p>
+                    </div>
+                    <button type="button" class="btn" on:click=close_editor>
+                        "← 목록으로"
+                    </button>
+                </div>
+
+                <form class="card stack" autocomplete="off" on:submit=handle_submit>
+                    <Show when=move || editing_id.get().is_none() && !recipes.get().is_empty()>
+                        <div class="template-bar">
+                            <div class="field grow">
+                                <label for="recipe-template-select">"기존 레시피 불러오기 (템플릿)"</label>
+                                <select
+                                    id="recipe-template-select"
+                                    prop:value=move || template_id.get()
+                                    on:change=move |ev| template_id.set(event_target_value(&ev))
+                                >
+                                    <option value="">"불러올 레시피 선택..."</option>
+                                    {move || recipes.get().into_iter().map(|r| {
+                                        let id_s = r.id.to_string();
+                                        let label = format!("{} ({})", r.name, r.dripper);
+                                        view! {
+                                            <option value=id_s>{label}</option>
+                                        }
+                                    }).collect_view()}
+                                </select>
+                            </div>
+                            <button
+                                type="button"
+                                class="btn btn-sm"
+                                on:click=move |_| {
+                                    let raw = template_id.get_untracked();
+                                    let Ok(tid) = Uuid::parse_str(raw.trim()) else {
+                                        on_notify.run(("불러올 레시피를 먼저 선택해 주세요.".to_string(), true));
+                                        return;
+                                    };
+                                    if let Some(found) = recipes.get_untracked().into_iter().find(|r| r.id == tid) {
+                                        editing_id.set(None);
+                                        fill_from_recipe(found);
+                                        on_notify.run(("레시피 내용을 불러왔습니다. 수정할 부분만 변경해 등록하세요.".to_string(), false));
+                                    }
+                                }
+                            >
+                                "불러오기"
+                            </button>
+                        </div>
+                    </Show>
 
                     <div class="form-grid-2">
                         <div class="field">
@@ -573,6 +765,7 @@ pub fn RecipesView(
                             <input
                                 id="recipe-name"
                                 type="text"
+                                autocomplete="off"
                                 required
                                 placeholder="예: V60 4:6 16g"
                                 prop:value=move || name.get()
@@ -614,6 +807,7 @@ pub fn RecipesView(
                             <input
                                 id="recipe-coffee"
                                 type="number"
+                                autocomplete="off"
                                 step="0.1"
                                 min="0.1"
                                 required
@@ -626,6 +820,7 @@ pub fn RecipesView(
                             <input
                                 id="recipe-yield"
                                 type="number"
+                                autocomplete="off"
                                 step="0.1"
                                 min="0.1"
                                 placeholder="예: 210 (레시피에 안내된 경우)"
@@ -657,6 +852,7 @@ pub fn RecipesView(
                                 <input
                                     id="grind-min"
                                     type="text"
+                                    autocomplete="off"
                                     placeholder="예: C40 22 / EK43 7"
                                     prop:value=move || grind_min_setting.get()
                                     on:input=move |ev| grind_min_setting.set(event_target_value(&ev))
@@ -667,6 +863,7 @@ pub fn RecipesView(
                                 <input
                                     id="grind-max"
                                     type="text"
+                                    autocomplete="off"
                                     placeholder="예: C40 26 / EK43 8.5"
                                     prop:value=move || grind_max_setting.get()
                                     on:input=move |ev| grind_max_setting.set(event_target_value(&ev))
@@ -677,6 +874,7 @@ pub fn RecipesView(
                                 <input
                                     id="micron-min"
                                     type="number"
+                                    autocomplete="off"
                                     min="1"
                                     step="1"
                                     placeholder="예: 600"
@@ -689,6 +887,7 @@ pub fn RecipesView(
                                 <input
                                     id="micron-max"
                                     type="number"
+                                    autocomplete="off"
                                     min="1"
                                     step="1"
                                     placeholder="예: 750"
@@ -701,6 +900,7 @@ pub fn RecipesView(
                                 <input
                                     id="temp-min"
                                     type="number"
+                                    autocomplete="off"
                                     step="0.5"
                                     min="0"
                                     max="100"
@@ -714,6 +914,7 @@ pub fn RecipesView(
                                 <input
                                     id="temp-max"
                                     type="number"
+                                    autocomplete="off"
                                     step="0.5"
                                     min="0"
                                     max="100"
@@ -751,6 +952,7 @@ pub fn RecipesView(
                                                 <input
                                                     id=format!("pour-w-{row_key}")
                                                     type="number"
+                                                    autocomplete="off"
                                                     step="0.5"
                                                     min="0.5"
                                                     required
@@ -772,6 +974,7 @@ pub fn RecipesView(
                                                 <input
                                                     id=format!("pour-i-{row_key}")
                                                     type="number"
+                                                    autocomplete="off"
                                                     step="1"
                                                     min="0"
                                                     disabled=is_first
@@ -797,6 +1000,7 @@ pub fn RecipesView(
                                                 <input
                                                     id=format!("pour-t-{row_key}")
                                                     type="number"
+                                                    autocomplete="off"
                                                     step="0.5"
                                                     min="0"
                                                     max="100"
@@ -855,6 +1059,7 @@ pub fn RecipesView(
                                                 <input
                                                     type="text"
                                                     class="inline-input"
+                                                    autocomplete="off"
                                                     placeholder="교반 방법 (예: 스월링 2회)"
                                                     prop:value=move || {
                                                         pours.get().iter().find(|r| r.key == row_key).map(|r| r.agitation_note.clone()).unwrap_or_default()
@@ -912,6 +1117,7 @@ pub fn RecipesView(
                                                     <input
                                                         id=format!("pour-swo-{row_key}")
                                                         type="number"
+                                                        autocomplete="off"
                                                         min="0"
                                                         step="1"
                                                         class="inline-input-sm"
@@ -962,7 +1168,7 @@ pub fn RecipesView(
                     </div>
 
                     <div class="row" style="justify-content: flex-end;">
-                        <button type="button" class="btn" on:click=move |_| show_form.set(false)>
+                        <button type="button" class="btn" on:click=close_editor>
                             "취소"
                         </button>
                         <button type="submit" class="btn btn-primary" disabled=move || saving.get()>
@@ -971,118 +1177,6 @@ pub fn RecipesView(
                     </div>
                 </form>
             </Show>
-
-            {move || {
-                let items = filtered_recipes.get();
-                if items.is_empty() {
-                    view! {
-                        <div class="empty-state">
-                            <p>"등록된 레시피가 없습니다. 새 레시피를 추가해 브루잉 기록을 시작해 보세요."</p>
-                        </div>
-                    }
-                    .into_any()
-                } else {
-                    view! {
-                        <div class="card-grid">
-                            {items
-                                .into_iter()
-                                .map(|recipe| {
-                                    let recipe_for_edit = recipe.clone();
-                                    let recipe_id = recipe.id;
-                                    let recipe_name_for_del = recipe.name.clone();
-                                    let total_water = recipe.ref_total_water_g();
-                                    let ratio = recipe.ref_ratio_formatted();
-                                    let ref_yield = recipe.ref_yield_g;
-                                    let ref_yield_ratio = recipe.ref_yield_ratio_formatted();
-                                    let summary = recipe.pour_summary();
-                                    let grind_summary = recipe.grind.summary();
-                                    let temp_summary = recipe.temp_range_formatted();
-                                    let has_agitation = recipe.pours.iter().any(|p| p.agitate);
-                                    let has_step_temp = recipe.pours.iter().any(|p| p.water_temp_c.is_some());
-                                    let meta_parts = [
-                                        Some(recipe.dripper.clone()),
-                                        recipe.grinder.clone(),
-                                        recipe.filter.clone(),
-                                    ]
-                                    .into_iter()
-                                    .flatten()
-                                    .collect::<Vec<_>>()
-                                    .join(" · ");
-                                    view! {
-                                        <article class="card stack">
-                                            <div>
-                                                <div class="row-between">
-                                                    <h2 class="card-title">{recipe.name}</h2>
-                                                    {recipe.is_switch_dripper.then(|| view! {
-                                                        <span class="metric-chip positive">"스위치"</span>
-                                                    })}
-                                                </div>
-                                                <p class="card-meta" style="margin: 0.2rem 0 0;">{meta_parts}</p>
-                                            </div>
-
-                                            <div class="metric-strip">
-                                                <span class="metric-chip">{format!("원두 {:.1}g", recipe.ref_coffee_g)}</span>
-                                                <span class="metric-chip">{format!("물 {total_water:.1}g")}</span>
-                                                <span class="metric-chip positive">{ratio}</span>
-                                                {ref_yield.map(|y| view! {
-                                                    <span class="metric-chip positive">
-                                                        {match ref_yield_ratio {
-                                                            Some(yr) => format!("추출량 {y:.1}g ({yr})"),
-                                                            None => format!("추출량 {y:.1}g"),
-                                                        }}
-                                                    </span>
-                                                })}
-                                                {temp_summary.map(|t| view! { <span class="metric-chip">{format!("온도 {t}")}</span> })}
-                                                {grind_summary.map(|g| view! { <span class="metric-chip">{format!("분쇄 {g}")}</span> })}
-                                                {has_agitation.then(|| view! { <span class="metric-chip warn">"교반 포함"</span> })}
-                                                {has_step_temp.then(|| view! { <span class="metric-chip warn">"구간 온도 변경"</span> })}
-                                            </div>
-
-                                            <p class="pour-summary">{summary}</p>
-
-                                            {recipe.memo.map(|m| view! {
-                                                <p class="card-meta" style="margin: 0;">{m}</p>
-                                            })}
-
-                                            <div class="row" style="margin-block-start: auto;">
-                                                <button
-                                                    type="button"
-                                                    class="btn btn-primary btn-sm"
-                                                    on:click=move |_| on_start_brew.run(recipe_id)
-                                                >
-                                                    "브루잉 시작"
-                                                </button>
-                                                <button
-                                                    type="button"
-                                                    class="btn btn-sm"
-                                                    on:click=move |_| open_edit(recipe_for_edit.clone())
-                                                >
-                                                    "수정"
-                                                </button>
-                                                <button
-                                                    type="button"
-                                                    class="btn btn-sm btn-danger"
-                                                    on:click=move |_| {
-                                                        delete_target.set(Some(recipe_id));
-                                                        set_confirm_title.set("레시피 삭제".to_string());
-                                                        set_confirm_message.set(format!(
-                                                            "'{recipe_name_for_del}' 레시피를 삭제하시겠습니까?"
-                                                        ));
-                                                        set_confirm_open.set(true);
-                                                    }
-                                                >
-                                                    "삭제"
-                                                </button>
-                                            </div>
-                                        </article>
-                                    }
-                                })
-                                .collect_view()}
-                        </div>
-                    }
-                    .into_any()
-                }
-            }}
 
             <ConfirmDialog
                 open=confirm_open

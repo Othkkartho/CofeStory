@@ -1,7 +1,7 @@
 use chrono::NaiveDate;
 use cofestory_core::{
     Bean, BeanType, BlendComponent, CreateBeanRequest, CreateEquipmentRequest, DripperShape,
-    EquipmentItem, EquipmentKind, FilterShape, RoastLevel, UpdateBeanRequest,
+    EquipmentItem, EquipmentKind, FilterShape, RoastLevel, Roastery, UpdateBeanRequest,
     UpdateEquipmentRequest,
 };
 use leptos::prelude::*;
@@ -9,12 +9,8 @@ use uuid::Uuid;
 
 use crate::api::ApiClient;
 use crate::components::confirm_dialog::ConfirmDialog;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum InventorySubTab {
-    Equipment,
-    Beans,
-}
+use crate::components::date_input::DateInput;
+use crate::components::roastery_combobox::RoasteryComboBox;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BeanListFilter {
@@ -103,68 +99,15 @@ fn format_half_score(value: f64) -> String {
 }
 
 #[component]
-pub fn InventoryView(
-    api: RwSignal<ApiClient>,
-    equipment: RwSignal<Vec<EquipmentItem>>,
-    beans: RwSignal<Vec<Bean>>,
-    on_reload: Callback<()>,
-    on_notify: Callback<(String, bool)>,
-) -> impl IntoView {
-    let sub_tab = RwSignal::new(InventorySubTab::Equipment);
-
-    view! {
-        <section class="stack">
-            <div class="page-header">
-                <div>
-                    <h1>"기물 / 원두 관리"</h1>
-                    <p>"드리퍼·필터 형태 호환 정보와 싱글·블렌드 원두, 디게싱·소진·상세 산지 정보를 관리합니다."</p>
-                </div>
-            </div>
-
-            <div class="subtab-bar" role="tablist" aria-label="관리 항목">
-                <button
-                    type="button"
-                    role="tab"
-                    class=move || if sub_tab.get() == InventorySubTab::Equipment { "subtab-btn active" } else { "subtab-btn" }
-                    aria-selected=move || if sub_tab.get() == InventorySubTab::Equipment { "true" } else { "false" }
-                    on:click=move |_| sub_tab.set(InventorySubTab::Equipment)
-                >
-                    {move || format!("기물 관리 ({})", equipment.get().len())}
-                </button>
-                <button
-                    type="button"
-                    role="tab"
-                    class=move || if sub_tab.get() == InventorySubTab::Beans { "subtab-btn active" } else { "subtab-btn" }
-                    aria-selected=move || if sub_tab.get() == InventorySubTab::Beans { "true" } else { "false" }
-                    on:click=move |_| sub_tab.set(InventorySubTab::Beans)
-                >
-                    {move || {
-                        let active = beans.get().iter().filter(|b| !b.is_archived).count();
-                        format!("원두 관리 ({active})")
-                    }}
-                </button>
-            </div>
-
-            {move || match sub_tab.get() {
-                InventorySubTab::Equipment => view! {
-                    <EquipmentPanel api=api equipment=equipment on_reload=on_reload on_notify=on_notify />
-                }.into_any(),
-                InventorySubTab::Beans => view! {
-                    <BeansPanel api=api beans=beans on_reload=on_reload on_notify=on_notify />
-                }.into_any(),
-            }}
-        </section>
-    }
-}
-
-#[component]
-fn EquipmentPanel(
+pub fn EquipmentView(
     api: RwSignal<ApiClient>,
     equipment: RwSignal<Vec<EquipmentItem>>,
     on_reload: Callback<()>,
     on_notify: Callback<(String, bool)>,
+    on_clear_notify: Callback<()>,
 ) -> impl IntoView {
     let form_ref = NodeRef::<leptos::html::Form>::new();
+    let show_form = RwSignal::new(false);
     let filter_kind = RwSignal::new(Option::<EquipmentKind>::None);
     let search_q = RwSignal::new(String::new());
     let filter_dripper_shape = RwSignal::new(String::new());
@@ -265,6 +208,7 @@ fn EquipmentPanel(
             match res {
                 Ok(msg) => {
                     reset_form();
+                    show_form.set(false);
                     on_notify.run((msg.to_string(), false));
                     on_reload.run(());
                 }
@@ -362,334 +306,368 @@ fn EquipmentPanel(
             .collect::<Vec<_>>()
     });
 
+    let open_create_eq = move |_| {
+        on_clear_notify.run(());
+        reset_form();
+        show_form.set(true);
+    };
+
+    let close_editor_eq = move |_| {
+        on_clear_notify.run(());
+        reset_form();
+        show_form.set(false);
+    };
+
     view! {
-        <div class="stack">
-            <form node_ref=form_ref class="card stack" on:submit=handle_submit>
-                <div class="row-between">
-                    <h2 class="card-title">
-                        {move || if editing_id.get().is_some() { "기물 수정" } else { "기물 등록" }}
-                    </h2>
-                    <Show when=move || editing_id.get().is_some()>
-                        <button type="button" class="btn btn-sm" on:click=move |_| reset_form()>
-                            "수정 취소"
+        <section class="stack">
+            <Show
+                when=move || show_form.get()
+                fallback=move || view! {
+                    <div class="page-header">
+                        <div>
+                            <h1>"기물 관리"</h1>
+                            <p>"보유 중인 그라인더, 드리퍼(형태·스위치), 필터를 검색하고 관리합니다."</p>
+                        </div>
+                        <button type="button" class="btn btn-primary" on:click=open_create_eq>
+                            "+ 기물 추가"
                         </button>
-                    </Show>
-                </div>
+                    </div>
 
-                <div class="form-grid-2">
-                    <div class="field">
-                        <label for="eq-kind">"종류 *"</label>
-                        <select
-                            id="eq-kind"
-                            prop:value=move || kind.get().as_str()
-                            on:change=move |ev| {
-                                if let Ok(k) = event_target_value(&ev).parse::<EquipmentKind>() {
-                                    kind.set(k);
-                                }
-                            }
-                        >
-                            {EquipmentKind::all()
-                                .into_iter()
-                                .map(|k| {
-                                    view! {
-                                        <option value=k.as_str() prop:selected=move || kind.get() == k>
-                                            {k.label_ko()}
-                                        </option>
-                                    }
-                                })
-                                .collect_view()}
-                        </select>
-                    </div>
-                    <div class="field">
-                        <label for="eq-name">"이름 *"</label>
-                        <input
-                            id="eq-name"
-                            type="text"
-                            required
-                            placeholder="예: Hario Switch 02 / Comandante C40 / Cafec Abaca"
-                            prop:value=move || name.get()
-                            on:input=move |ev| name.set(event_target_value(&ev))
-                        />
-                    </div>
-                    <Show when=move || kind.get() == EquipmentKind::Dripper>
-                        <div class="field">
-                            <label for="eq-dripper-shape">"드리퍼 타입 (선택)"</label>
-                            <select
-                                id="eq-dripper-shape"
-                                prop:value=move || dripper_shape.get()
-                                on:change=move |ev| dripper_shape.set(event_target_value(&ev))
-                            >
-                                <option value="" prop:selected=move || dripper_shape.get().is_empty()>"선택 안 함"</option>
-                                {DripperShape::all()
-                                    .into_iter()
-                                    .map(|s| {
-                                        view! {
-                                            <option value=s.as_str() prop:selected=move || dripper_shape.get() == s.as_str()>
-                                                {s.label_ko()}
-                                            </option>
-                                        }
-                                    })
-                                    .collect_view()}
-                            </select>
-                        </div>
-                    </Show>
-                    <Show when=move || kind.get() == EquipmentKind::Filter>
-                        <div class="field">
-                            <label for="eq-filter-shape">"필터 타입 (선택)"</label>
-                            <select
-                                id="eq-filter-shape"
-                                prop:value=move || filter_shape.get()
-                                on:change=move |ev| filter_shape.set(event_target_value(&ev))
-                            >
-                                <option value="" prop:selected=move || filter_shape.get().is_empty()>"선택 안 함"</option>
-                                {FilterShape::all()
-                                    .into_iter()
-                                    .map(|s| {
-                                        view! {
-                                            <option value=s.as_str() prop:selected=move || filter_shape.get() == s.as_str()>
-                                                {s.label_ko()}
-                                            </option>
-                                        }
-                                    })
-                                    .collect_view()}
-                            </select>
-                        </div>
-                    </Show>
-                    <div class=move || if kind.get() == EquipmentKind::Grinder { "field field-full" } else { "field" }>
-                        <label for="eq-memo">"메모"</label>
-                        <input
-                            id="eq-memo"
-                            type="text"
-                            placeholder="버 교체, 재질, 특징 등..."
-                            prop:value=move || memo.get()
-                            on:input=move |ev| memo.set(event_target_value(&ev))
-                        />
-                    </div>
-                </div>
-
-                <Show when=move || kind.get() == EquipmentKind::Dripper>
-                    <label class="checkbox-inline" for="eq-is-switch">
-                        <input
-                            id="eq-is-switch"
-                            type="checkbox"
-                            class="checkbox-custom"
-                            prop:checked=move || is_switch.get()
-                            on:change=move |ev| is_switch.set(event_target_checked(&ev))
-                        />
-                        <span>"스위치 / 침출식 밸브 드리퍼 (예: Hario Switch, Clever)"</span>
-                    </label>
-                </Show>
-
-                <div class="row" style="justify-content: flex-end;">
-                    <button type="submit" class="btn btn-primary" disabled=move || saving.get()>
-                        {move || if saving.get() { "저장 중..." } else if editing_id.get().is_some() { "기물 수정 저장" } else { "+ 기물 추가" }}
-                    </button>
-                </div>
-            </form>
-
-            // Equipment Search & Shape Filters
-            <search>
-                <div class="card filter-panel stack" style="gap: 0.75rem;">
-                    <div class="search-row">
-                        <div class="field grow">
-                            <label for="eq-search">"기물 검색 (이름 · 타입 · 메모)"</label>
-                            <input
-                                id="eq-search"
-                                type="search"
-                                placeholder="예: V60, 콘, 플랫바텀, C40..."
-                                prop:value=move || search_q.get()
-                                on:input=move |ev| search_q.set(event_target_value(&ev))
-                            />
-                        </div>
-                        <Show when=move || has_eq_filters.get()>
-                            <button
-                                type="button"
-                                class="btn btn-sm"
-                                on:click=move |_| {
-                                    filter_kind.set(None);
-                                    search_q.set(String::new());
-                                    filter_dripper_shape.set(String::new());
-                                    filter_filter_shape.set(String::new());
-                                }
-                            >
-                                "필터 초기화"
-                            </button>
-                        </Show>
-                    </div>
-                    <div class="form-grid-2">
-                        <div class="field">
-                            <label for="eq-filter-dripper-shape">"드리퍼 타입 필터"</label>
-                            <select
-                                id="eq-filter-dripper-shape"
-                                prop:value=move || filter_dripper_shape.get()
-                                on:change=move |ev| {
-                                    let val = event_target_value(&ev);
-                                    filter_dripper_shape.set(val.clone());
-                                    if val.is_empty() {
-                                        if filter_kind.get_untracked() == Some(EquipmentKind::Dripper) {
-                                            filter_kind.set(None);
-                                        }
-                                    } else {
-                                        filter_kind.set(Some(EquipmentKind::Dripper));
-                                        filter_filter_shape.set(String::new());
-                                    }
-                                }
-                            >
-                                <option value="" prop:selected=move || filter_dripper_shape.get().is_empty()>"전체"</option>
-                                {DripperShape::all()
-                                    .into_iter()
-                                    .map(|s| view! {
-                                        <option value=s.as_str() prop:selected=move || filter_dripper_shape.get() == s.as_str()>
-                                            {s.label_ko()}
-                                        </option>
-                                    })
-                                    .collect_view()}
-                                <option value="none" prop:selected=move || filter_dripper_shape.get() == "none">"미지정"</option>
-                            </select>
-                        </div>
-                        <div class="field">
-                            <label for="eq-filter-filter-shape">"필터 타입 필터"</label>
-                            <select
-                                id="eq-filter-filter-shape"
-                                prop:value=move || filter_filter_shape.get()
-                                on:change=move |ev| {
-                                    let val = event_target_value(&ev);
-                                    filter_filter_shape.set(val.clone());
-                                    if val.is_empty() {
-                                        if filter_kind.get_untracked() == Some(EquipmentKind::Filter) {
-                                            filter_kind.set(None);
-                                        }
-                                    } else {
-                                        filter_kind.set(Some(EquipmentKind::Filter));
-                                        filter_dripper_shape.set(String::new());
-                                    }
-                                }
-                            >
-                                <option value="" prop:selected=move || filter_filter_shape.get().is_empty()>"전체"</option>
-                                {FilterShape::all()
-                                    .into_iter()
-                                    .map(|s| view! {
-                                        <option value=s.as_str() prop:selected=move || filter_filter_shape.get() == s.as_str()>
-                                            {s.label_ko()}
-                                        </option>
-                                    })
-                                    .collect_view()}
-                                <option value="none" prop:selected=move || filter_filter_shape.get() == "none">"미지정"</option>
-                            </select>
-                        </div>
-                    </div>
-                    <div class="row">
-                        <button
-                            type="button"
-                            class=move || if filter_kind.get().is_none() { "chip-btn active" } else { "chip-btn" }
-                            on:click=move |_| {
-                                filter_kind.set(None);
-                                filter_dripper_shape.set(String::new());
-                                filter_filter_shape.set(String::new());
-                            }
-                        >
-                            "전체"
-                        </button>
-                        {EquipmentKind::all()
-                            .into_iter()
-                            .map(|k| {
-                                view! {
+                    // Equipment Search & Shape Filters
+                    <search>
+                        <div class="card filter-panel stack" style="gap: 0.75rem;">
+                            <div class="search-row">
+                                <div class="field grow">
+                                    <label for="eq-search">"기물 검색 (이름 · 타입 · 메모)"</label>
+                                    <input
+                                        id="eq-search"
+                                        type="search"
+                                        autocomplete="off"
+                                        placeholder="예: V60, 콘, 플랫바텀, C40..."
+                                        prop:value=move || search_q.get()
+                                        on:input=move |ev| search_q.set(event_target_value(&ev))
+                                    />
+                                </div>
+                                <Show when=move || has_eq_filters.get()>
                                     <button
                                         type="button"
-                                        class=move || if filter_kind.get() == Some(k) { "chip-btn active" } else { "chip-btn" }
+                                        class="btn btn-sm"
                                         on:click=move |_| {
-                                            filter_kind.set(Some(k));
-                                            if k != EquipmentKind::Dripper {
-                                                filter_dripper_shape.set(String::new());
-                                            }
-                                            if k != EquipmentKind::Filter {
+                                            filter_kind.set(None);
+                                            search_q.set(String::new());
+                                            filter_dripper_shape.set(String::new());
+                                            filter_filter_shape.set(String::new());
+                                        }
+                                    >
+                                        "필터 초기화"
+                                    </button>
+                                </Show>
+                            </div>
+                            <div class="form-grid-2">
+                                <div class="field">
+                                    <label for="eq-filter-dripper-shape">"드리퍼 타입 필터"</label>
+                                    <select
+                                        id="eq-filter-dripper-shape"
+                                        prop:value=move || filter_dripper_shape.get()
+                                        on:change=move |ev| {
+                                            let val = event_target_value(&ev);
+                                            filter_dripper_shape.set(val.clone());
+                                            if val.is_empty() {
+                                                if filter_kind.get_untracked() == Some(EquipmentKind::Dripper) {
+                                                    filter_kind.set(None);
+                                                }
+                                            } else {
+                                                filter_kind.set(Some(EquipmentKind::Dripper));
                                                 filter_filter_shape.set(String::new());
                                             }
                                         }
                                     >
-                                        {k.label_ko()}
-                                    </button>
-                                }
-                            })
-                            .collect_view()}
-                    </div>
-                </div>
-            </search>
-
-            {move || {
-                let items = filtered.get();
-                if items.is_empty() {
-                    view! {
-                        <div class="empty-state">
-                            <p>{if equipment.get().is_empty() {
-                                "등록된 기물이 없습니다. 여기서 추가하거나 새 레시피 입력 시 자동으로 저장됩니다."
-                            } else {
-                                "검색/필터 조건에 일치하는 기물이 없습니다."
-                            }}</p>
-                        </div>
-                    }.into_any()
-                } else {
-                    view! {
-                        <div class="card-grid">
-                            {items
-                                .into_iter()
-                                .map(|item| {
-                                    let edit_item = item.clone();
-                                    let del_id = item.id;
-                                    let del_name = item.name.clone();
-                                    view! {
-                                        <article class="card stack" style="gap: 0.65rem;">
-                                            <div class="metric-strip">
-                                                <span class="metric-chip">{item.kind.label_ko()}</span>
-                                                {item.dripper_shape.map(|s| view! {
-                                                    <span class="metric-chip positive">{s.short_label_ko()}</span>
-                                                })}
-                                                {item.filter_shape.map(|s| view! {
-                                                    <span class="metric-chip positive">{s.label_ko()}</span>
-                                                })}
-                                                {item.is_switch.then(|| view! {
-                                                    <span class="metric-chip warn">"스위치"</span>
-                                                })}
-                                            </div>
-                                            <h3 class="card-title">{item.name}</h3>
-                                            {item.memo.map(|m| view! { <p class="card-meta" style="margin: 0;">{m}</p> })}
-                                            <div class="row" style="margin-block-start: auto;">
-                                                <button
-                                                    type="button"
-                                                    class="btn btn-sm"
-                                                    on:click=move |_| {
-                                                        editing_id.set(Some(edit_item.id));
-                                                        kind.set(edit_item.kind);
-                                                        name.set(edit_item.name.clone());
-                                                        is_switch.set(edit_item.is_switch);
-                                                        dripper_shape.set(edit_item.dripper_shape.map(|s| s.as_str().to_string()).unwrap_or_default());
-                                                        filter_shape.set(edit_item.filter_shape.map(|s| s.as_str().to_string()).unwrap_or_default());
-                                                        memo.set(edit_item.memo.clone().unwrap_or_default());
-                                                    }
-                                                >
-                                                    "수정"
-                                                </button>
-                                                <button
-                                                    type="button"
-                                                    class="btn btn-sm btn-danger"
-                                                    on:click=move |_| {
-                                                        delete_target.set(Some(del_id));
-                                                        set_confirm_title.set("기물 삭제".to_string());
-                                                        set_confirm_message.set(format!("'{del_name}' 기물을 삭제하시겠습니까?"));
-                                                        set_confirm_open.set(true);
-                                                    }
-                                                >
-                                                    "삭제"
-                                                </button>
-                                            </div>
-                                        </article>
+                                        <option value="" prop:selected=move || filter_dripper_shape.get().is_empty()>"전체"</option>
+                                        {DripperShape::all()
+                                            .into_iter()
+                                            .map(|s| view! {
+                                                <option value=s.as_str() prop:selected=move || filter_dripper_shape.get() == s.as_str()>
+                                                    {s.label_ko()}
+                                                </option>
+                                            })
+                                            .collect_view()}
+                                        <option value="none" prop:selected=move || filter_dripper_shape.get() == "none">"미지정"</option>
+                                    </select>
+                                </div>
+                                <div class="field">
+                                    <label for="eq-filter-filter-shape">"필터 타입 필터"</label>
+                                    <select
+                                        id="eq-filter-filter-shape"
+                                        prop:value=move || filter_filter_shape.get()
+                                        on:change=move |ev| {
+                                            let val = event_target_value(&ev);
+                                            filter_filter_shape.set(val.clone());
+                                            if val.is_empty() {
+                                                if filter_kind.get_untracked() == Some(EquipmentKind::Filter) {
+                                                    filter_kind.set(None);
+                                                }
+                                            } else {
+                                                filter_kind.set(Some(EquipmentKind::Filter));
+                                                filter_dripper_shape.set(String::new());
+                                            }
+                                        }
+                                    >
+                                        <option value="" prop:selected=move || filter_filter_shape.get().is_empty()>"전체"</option>
+                                        {FilterShape::all()
+                                            .into_iter()
+                                            .map(|s| view! {
+                                                <option value=s.as_str() prop:selected=move || filter_filter_shape.get() == s.as_str()>
+                                                    {s.label_ko()}
+                                                </option>
+                                            })
+                                            .collect_view()}
+                                        <option value="none" prop:selected=move || filter_filter_shape.get() == "none">"미지정"</option>
+                                    </select>
+                                </div>
+                            </div>
+                            <div class="row">
+                                <button
+                                    type="button"
+                                    class=move || if filter_kind.get().is_none() { "chip-btn active" } else { "chip-btn" }
+                                    on:click=move |_| {
+                                        filter_kind.set(None);
+                                        filter_dripper_shape.set(String::new());
+                                        filter_filter_shape.set(String::new());
                                     }
-                                })
-                                .collect_view()}
+                                >
+                                    "전체"
+                                </button>
+                                {EquipmentKind::all()
+                                    .into_iter()
+                                    .map(|k| {
+                                        view! {
+                                            <button
+                                                type="button"
+                                                class=move || if filter_kind.get() == Some(k) { "chip-btn active" } else { "chip-btn" }
+                                                on:click=move |_| {
+                                                    filter_kind.set(Some(k));
+                                                    if k != EquipmentKind::Dripper {
+                                                        filter_dripper_shape.set(String::new());
+                                                    }
+                                                    if k != EquipmentKind::Filter {
+                                                        filter_filter_shape.set(String::new());
+                                                    }
+                                                }
+                                            >
+                                                {k.label_ko()}
+                                            </button>
+                                        }
+                                    })
+                                    .collect_view()}
+                            </div>
                         </div>
-                    }.into_any()
+                    </search>
+
+                    {move || {
+                        let items = filtered.get();
+                        if items.is_empty() {
+                            view! {
+                                <div class="empty-state">
+                                    <p>{if equipment.get().is_empty() {
+                                        "등록된 기물이 없습니다. '+ 기물 추가'를 눌러 추가하거나 레시피 입력 시 자동으로 저장됩니다."
+                                    } else {
+                                        "검색/필터 조건에 일치하는 기물이 없습니다."
+                                    }}</p>
+                                </div>
+                            }.into_any()
+                        } else {
+                            view! {
+                                <div class="card-grid">
+                                    {items
+                                        .into_iter()
+                                        .map(|item| {
+                                            let edit_item = item.clone();
+                                            let del_id = item.id;
+                                            let del_name = item.name.clone();
+                                            view! {
+                                                <article class="card stack" style="gap: 0.65rem;">
+                                                    <div class="metric-strip">
+                                                        <span class="metric-chip">{item.kind.label_ko()}</span>
+                                                        {item.dripper_shape.map(|s| view! {
+                                                            <span class="metric-chip positive">{s.short_label_ko()}</span>
+                                                        })}
+                                                        {item.filter_shape.map(|s| view! {
+                                                            <span class="metric-chip positive">{s.label_ko()}</span>
+                                                        })}
+                                                        {item.is_switch.then(|| view! {
+                                                            <span class="metric-chip warn">"스위치"</span>
+                                                        })}
+                                                    </div>
+                                                    <h3 class="card-title">{item.name}</h3>
+                                                    {item.memo.map(|m| view! { <p class="card-meta" style="margin: 0;">{m}</p> })}
+                                                    <div class="row" style="margin-block-start: auto;">
+                                                        <button
+                                                            type="button"
+                                                            class="btn btn-sm"
+                                                            on:click=move |_| {
+                                                                on_clear_notify.run(());
+                                                                editing_id.set(Some(edit_item.id));
+                                                                kind.set(edit_item.kind);
+                                                                name.set(edit_item.name.clone());
+                                                                is_switch.set(edit_item.is_switch);
+                                                                dripper_shape.set(edit_item.dripper_shape.map(|s| s.as_str().to_string()).unwrap_or_default());
+                                                                filter_shape.set(edit_item.filter_shape.map(|s| s.as_str().to_string()).unwrap_or_default());
+                                                                memo.set(edit_item.memo.clone().unwrap_or_default());
+                                                                show_form.set(true);
+                                                            }
+                                                        >
+                                                            "수정"
+                                                        </button>
+                                                        <button
+                                                            type="button"
+                                                            class="btn btn-sm btn-danger"
+                                                            on:click=move |_| {
+                                                                delete_target.set(Some(del_id));
+                                                                set_confirm_title.set("기물 삭제".to_string());
+                                                                set_confirm_message.set(format!("'{del_name}' 기물을 삭제하시겠습니까?"));
+                                                                set_confirm_open.set(true);
+                                                            }
+                                                        >
+                                                            "삭제"
+                                                        </button>
+                                                    </div>
+                                                </article>
+                                            }
+                                        })
+                                        .collect_view()}
+                                </div>
+                            }.into_any()
+                        }
+                    }}
                 }
-            }}
+            >
+                <div class="editor-header">
+                    <div>
+                        <h1>{move || if editing_id.get().is_some() { "기물 수정" } else { "새 기물 추가" }}</h1>
+                        <p>"기물 종류, 형태 호환 정보, 메모를 입력합니다."</p>
+                    </div>
+                    <button type="button" class="btn" on:click=close_editor_eq>
+                        "← 목록으로"
+                    </button>
+                </div>
+
+                <form node_ref=form_ref class="card stack" autocomplete="off" on:submit=handle_submit>
+                    <div class="form-grid-2">
+                        <div class="field">
+                            <label for="eq-kind">"종류 *"</label>
+                            <select
+                                id="eq-kind"
+                                prop:value=move || kind.get().as_str()
+                                on:change=move |ev| {
+                                    if let Ok(k) = event_target_value(&ev).parse::<EquipmentKind>() {
+                                        kind.set(k);
+                                    }
+                                }
+                            >
+                                {EquipmentKind::all()
+                                    .into_iter()
+                                    .map(|k| {
+                                        view! {
+                                            <option value=k.as_str() prop:selected=move || kind.get() == k>
+                                                {k.label_ko()}
+                                            </option>
+                                        }
+                                    })
+                                    .collect_view()}
+                            </select>
+                        </div>
+                        <div class="field">
+                            <label for="eq-name">"이름 *"</label>
+                            <input
+                                id="eq-name"
+                                type="text"
+                                autocomplete="off"
+                                required
+                                placeholder="예: Hario Switch 02 / Comandante C40 / Cafec Abaca"
+                                prop:value=move || name.get()
+                                on:input=move |ev| name.set(event_target_value(&ev))
+                            />
+                        </div>
+                        <Show when=move || kind.get() == EquipmentKind::Dripper>
+                            <div class="field">
+                                <label for="eq-dripper-shape">"드리퍼 타입 (선택)"</label>
+                                <select
+                                    id="eq-dripper-shape"
+                                    prop:value=move || dripper_shape.get()
+                                    on:change=move |ev| dripper_shape.set(event_target_value(&ev))
+                                >
+                                    <option value="" prop:selected=move || dripper_shape.get().is_empty()>"선택 안 함"</option>
+                                    {DripperShape::all()
+                                        .into_iter()
+                                        .map(|s| {
+                                            view! {
+                                                <option value=s.as_str() prop:selected=move || dripper_shape.get() == s.as_str()>
+                                                    {s.label_ko()}
+                                                </option>
+                                            }
+                                        })
+                                        .collect_view()}
+                                </select>
+                            </div>
+                        </Show>
+                        <Show when=move || kind.get() == EquipmentKind::Filter>
+                            <div class="field">
+                                <label for="eq-filter-shape">"필터 타입 (선택)"</label>
+                                <select
+                                    id="eq-filter-shape"
+                                    prop:value=move || filter_shape.get()
+                                    on:change=move |ev| filter_shape.set(event_target_value(&ev))
+                                >
+                                    <option value="" prop:selected=move || filter_shape.get().is_empty()>"선택 안 함"</option>
+                                    {FilterShape::all()
+                                        .into_iter()
+                                        .map(|s| {
+                                            view! {
+                                                <option value=s.as_str() prop:selected=move || filter_shape.get() == s.as_str()>
+                                                    {s.label_ko()}
+                                                </option>
+                                            }
+                                        })
+                                        .collect_view()}
+                                </select>
+                            </div>
+                        </Show>
+                        <div class=move || if kind.get() == EquipmentKind::Grinder { "field field-full" } else { "field" }>
+                            <label for="eq-memo">"메모"</label>
+                            <input
+                                id="eq-memo"
+                                type="text"
+                                autocomplete="off"
+                                placeholder="버 교체, 재질, 특징 등..."
+                                prop:value=move || memo.get()
+                                on:input=move |ev| memo.set(event_target_value(&ev))
+                            />
+                        </div>
+                    </div>
+
+                    <Show when=move || kind.get() == EquipmentKind::Dripper>
+                        <label class="checkbox-inline" for="eq-is-switch">
+                            <input
+                                id="eq-is-switch"
+                                type="checkbox"
+                                class="checkbox-custom"
+                                prop:checked=move || is_switch.get()
+                                on:change=move |ev| is_switch.set(event_target_checked(&ev))
+                            />
+                            <span>"스위치 / 침출식 밸브 드리퍼 (예: Hario Switch, Clever)"</span>
+                        </label>
+                    </Show>
+
+                    <div class="row" style="justify-content: flex-end;">
+                        <button type="button" class="btn" on:click=close_editor_eq>
+                            "취소"
+                        </button>
+                        <button type="submit" class="btn btn-primary" disabled=move || saving.get()>
+                            {move || if saving.get() { "저장 중..." } else if editing_id.get().is_some() { "기물 수정 저장" } else { "기물 저장" }}
+                        </button>
+                    </div>
+                </form>
+            </Show>
 
             <ConfirmDialog
                 open=confirm_open
@@ -699,18 +677,23 @@ fn EquipmentPanel(
                 on_confirm=on_confirm_delete
                 on_cancel=on_cancel_delete
             />
-        </div>
+        </section>
     }
 }
 
 #[component]
-fn BeansPanel(
+pub fn BeansView(
     api: RwSignal<ApiClient>,
     beans: RwSignal<Vec<Bean>>,
+    roasteries: RwSignal<Vec<Roastery>>,
     on_reload: Callback<()>,
     on_notify: Callback<(String, bool)>,
+    on_clear_notify: Callback<()>,
 ) -> impl IntoView {
     let bean_form_ref = NodeRef::<leptos::html::Form>::new();
+    let show_form = RwSignal::new(false);
+    let details_open = RwSignal::new(false);
+    let template_id = RwSignal::new(String::new());
     let list_filter = RwSignal::new(BeanListFilter::Active);
 
     // Search & filter state
@@ -759,6 +742,8 @@ fn BeansPanel(
 
     let reset_form = move || {
         editing_id.set(None);
+        template_id.set(String::new());
+        details_open.set(false);
         name.set(String::new());
         bean_type.set(BeanType::Single);
         blend_rows.set(Vec::new());
@@ -1008,6 +993,7 @@ fn BeansPanel(
             match res {
                 Ok(msg) => {
                     reset_form();
+                    show_form.set(false);
                     on_notify.run((msg.to_string(), false));
                     on_reload.run(());
                 }
@@ -1176,32 +1162,410 @@ fn BeansPanel(
         (active, archived, all.len())
     });
 
+    let fill_from_bean = move |src: Bean, keep_archived: bool| {
+        let has_details = src.has_detail_info();
+        name.set(src.name);
+        bean_type.set(src.bean_type);
+        let rows: Vec<BlendRowDraft> = src
+            .blend_components
+            .iter()
+            .enumerate()
+            .map(|(i, c)| BlendRowDraft {
+                key: i as u64 + 1,
+                origin_name: c.origin_name.clone(),
+                percentage: format_half_score(c.percentage),
+            })
+            .collect();
+        next_blend_key.set(rows.len() as u64 + 1);
+        blend_rows.set(rows);
+        roastery.set(src.roastery.unwrap_or_default());
+        roast_date.set(src.roast_date.unwrap_or_default());
+        recommended_degassing_date.set(src.recommended_degassing_date.unwrap_or_default());
+        roast_level.set(
+            src.roast_level
+                .map(|r| r.as_str().to_string())
+                .unwrap_or_default(),
+        );
+        flavor_notes.set(src.flavor_notes.unwrap_or_default());
+        memo.set(src.memo.unwrap_or_default());
+        acidity.set(src.acidity);
+        body.set(src.body);
+        fermentation.set(src.fermentation);
+        is_archived.set(keep_archived && src.is_archived);
+        image_data_url.set(src.image_data_url);
+        purchase_url.set(src.purchase_url.unwrap_or_default());
+        region.set(src.region.unwrap_or_default());
+        farm.set(src.farm.unwrap_or_default());
+        washing_station.set(src.washing_station.unwrap_or_default());
+        producer.set(src.producer.unwrap_or_default());
+        altitude.set(src.altitude.unwrap_or_default());
+        details_open.set(has_details);
+    };
+
+    let open_create_bean = move |_| {
+        on_clear_notify.run(());
+        reset_form();
+        show_form.set(true);
+    };
+
+    let close_editor_bean = move |_| {
+        on_clear_notify.run(());
+        reset_form();
+        show_form.set(false);
+    };
+
     view! {
-        <div class="stack">
-            <form node_ref=bean_form_ref class="card stack" on:submit=handle_submit>
-                <div class="row-between">
-                    <h2 class="card-title">
-                        {move || if editing_id.get().is_some() { "원두 수정" } else { "원두 등록" }}
-                    </h2>
-                    <Show when=move || editing_id.get().is_some()>
-                        <button type="button" class="btn btn-sm" on:click=move |_| reset_form()>
-                            "수정 취소"
+        <section class="stack">
+            <Show
+                when=move || show_form.get()
+                fallback=move || view! {
+                    <div class="page-header">
+                        <div>
+                            <h1>"원두 관리"</h1>
+                            <p>"싱글·블렌드 원두, 디게싱·소진 상태, 상세 산지 정보와 로스터 지표를 관리합니다."</p>
+                        </div>
+                        <button type="button" class="btn btn-primary" on:click=open_create_bean>
+                            "+ 원두 추가"
                         </button>
-                    </Show>
+                    </div>
+
+                    // Clean 2-tier Bean Search & Filter panel
+                    <search>
+                        <div class="card filter-panel stack" style="gap: 0.85rem;">
+                            <div class="search-row">
+                                <div class="field search-field-select">
+                                    <label for="bean-search-field">"검색 항목"</label>
+                                    <select
+                                        id="bean-search-field"
+                                        prop:value=move || match search_field.get() {
+                                            BeanSearchField::All => "all",
+                                            BeanSearchField::Name => "name",
+                                            BeanSearchField::Roastery => "roastery",
+                                            BeanSearchField::Flavor => "flavor",
+                                        }
+                                        on:change=move |ev| search_field.set(BeanSearchField::from_str_opt(&event_target_value(&ev)))
+                                    >
+                                        <option value="all" prop:selected=move || search_field.get() == BeanSearchField::All>"통합 검색"</option>
+                                        <option value="name" prop:selected=move || search_field.get() == BeanSearchField::Name>"제품 이름"</option>
+                                        <option value="roastery" prop:selected=move || search_field.get() == BeanSearchField::Roastery>"로스팅 업체"</option>
+                                        <option value="flavor" prop:selected=move || search_field.get() == BeanSearchField::Flavor>"향미"</option>
+                                    </select>
+                                </div>
+                                <div class="field grow">
+                                    <label for="bean-search-q">"검색어"</label>
+                                    <input
+                                        id="bean-search-q"
+                                        type="search"
+                                        autocomplete="off"
+                                        placeholder="제품 이름, 로스팅 업체, 향미로 검색..."
+                                        prop:value=move || search_q.get()
+                                        on:input=move |ev| search_q.set(event_target_value(&ev))
+                                    />
+                                </div>
+                                <Show when=move || has_bean_filters.get()>
+                                    <button
+                                        type="button"
+                                        class="btn btn-sm"
+                                        on:click=move |_| {
+                                            search_field.set(BeanSearchField::All);
+                                            search_q.set(String::new());
+                                            filter_roast.set(String::new());
+                                            filter_type.set(String::new());
+                                            filter_roast_from.set(String::new());
+                                            filter_roast_to.set(String::new());
+                                        }
+                                    >
+                                        "필터 초기화"
+                                    </button>
+                                </Show>
+                            </div>
+
+                            <div class="form-grid-2">
+                                <div class="field">
+                                    <label for="bean-filter-roast">"배전도"</label>
+                                    <select
+                                        id="bean-filter-roast"
+                                        prop:value=move || filter_roast.get()
+                                        on:change=move |ev| filter_roast.set(event_target_value(&ev))
+                                    >
+                                        <option value="" prop:selected=move || filter_roast.get().is_empty()>"전체 배전도"</option>
+                                        {RoastLevel::all()
+                                            .into_iter()
+                                            .map(|rl| view! {
+                                                <option value=rl.as_str() prop:selected=move || filter_roast.get() == rl.as_str()>
+                                                    {rl.label_ko()}
+                                                </option>
+                                            })
+                                            .collect_view()}
+                                    </select>
+                                </div>
+                                <div class="field">
+                                    <label for="bean-filter-type">"원두 구분"</label>
+                                    <select
+                                        id="bean-filter-type"
+                                        prop:value=move || filter_type.get()
+                                        on:change=move |ev| filter_type.set(event_target_value(&ev))
+                                    >
+                                        <option value="" prop:selected=move || filter_type.get().is_empty()>"전체"</option>
+                                        {BeanType::all()
+                                            .into_iter()
+                                            .map(|bt| view! {
+                                                <option value=bt.as_str() prop:selected=move || filter_type.get() == bt.as_str()>
+                                                    {bt.label_ko()}
+                                                </option>
+                                            })
+                                            .collect_view()}
+                                    </select>
+                                </div>
+                                <div class="field field-full">
+                                    <label for="bean-filter-roast-from">"로스팅 날짜 (기간)"</label>
+                                    <div class="date-range-pair">
+                                        <DateInput id="bean-filter-roast-from" value=filter_roast_from aria_label="로스팅 시작일" />
+                                        <span class="time-sep" aria-hidden="true">"~"</span>
+                                        <DateInput id="bean-filter-roast-to" value=filter_roast_to aria_label="로스팅 종료일" />
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    </search>
+
+                    <div class="row">
+                        <button
+                            type="button"
+                            class=move || if list_filter.get() == BeanListFilter::Active { "chip-btn active" } else { "chip-btn" }
+                            on:click=move |_| list_filter.set(BeanListFilter::Active)
+                        >
+                            {move || format!("보유 중 ({})", counts.get().0)}
+                        </button>
+                        <button
+                            type="button"
+                            class=move || if list_filter.get() == BeanListFilter::Archived { "chip-btn active" } else { "chip-btn" }
+                            on:click=move |_| list_filter.set(BeanListFilter::Archived)
+                        >
+                            {move || format!("원두 소진 ({})", counts.get().1)}
+                        </button>
+                        <button
+                            type="button"
+                            class=move || if list_filter.get() == BeanListFilter::All { "chip-btn active" } else { "chip-btn" }
+                            on:click=move |_| list_filter.set(BeanListFilter::All)
+                        >
+                            {move || format!("전체 ({})", counts.get().2)}
+                        </button>
+                    </div>
+
+                    {move || {
+                        let items = filtered_beans.get();
+                        let today = today_local_date();
+                        if items.is_empty() {
+                            view! {
+                                <div class="empty-state">
+                                    <p>{if has_bean_filters.get() {
+                                        "검색/필터 조건에 일치하는 원두가 없습니다."
+                                    } else {
+                                        match list_filter.get() {
+                                            BeanListFilter::Active => "보유 중인 원두가 없습니다. '+ 원두 추가'를 눌러 등록해 보세요.",
+                                            BeanListFilter::Archived => "소진된 원두가 없습니다.",
+                                            BeanListFilter::All => "등록된 원두가 없습니다.",
+                                        }
+                                    }}</p>
+                                </div>
+                            }.into_any()
+                        } else {
+                            view! {
+                                <div class="card-grid">
+                                    {items
+                                        .into_iter()
+                                        .map(|bean| {
+                                            let detail_target = bean.clone();
+                                            let dup_bean = bean.clone();
+                                            let edit_bean = bean.clone();
+                                            let toggle_bean = bean.clone();
+                                            let del_id = bean.id;
+                                            let del_name = bean.name.clone();
+                                            let archive_chk_id = format!("bean-done-{}", bean.id);
+                                            let elapsed_label = bean.days_since_roast(today).map(format_roast_elapsed);
+                                            let degas_label = bean.days_until_degassing(today).map(format_degassing_status);
+                                            view! {
+                                                <article class=if bean.is_archived { "card stack bean-card-archived" } else { "card stack" } style="gap: 0.65rem;">
+                                                    <div class="row-between">
+                                                        <h3 class="card-title">{bean.name}</h3>
+                                                        <div class="row" style="gap: 0.35rem;">
+                                                            {(bean.bean_type == BeanType::Blend).then(|| view! {
+                                                                <span class="metric-chip positive">"블렌드"</span>
+                                                            })}
+                                                            {bean.is_archived.then(|| view! {
+                                                                <span class="metric-chip warn">"원두 소진"</span>
+                                                            })}
+                                                        </div>
+                                                    </div>
+                                                    <div class="metric-strip">
+                                                        {bean.roastery.map(|r| view! { <span class="metric-chip">{r}</span> })}
+                                                        {bean.roast_date.map(|d| view! { <span class="metric-chip">{format!("로스팅 {d}")}</span> })}
+                                                        {elapsed_label.map(|el| view! { <span class="metric-chip positive">{el}</span> })}
+                                                        {bean.roast_level.map(|rl| view! { <span class="metric-chip">{rl.label_ko()}</span> })}
+                                                        {bean.recommended_degassing_date.zip(degas_label).map(|(dd, dl)| view! {
+                                                            <span class="metric-chip warn">{format!("{dl} ({dd})")}</span>
+                                                        })}
+                                                    </div>
+                                                    {bean.flavor_notes.map(|fl| view! {
+                                                        <p class="card-meta" style="margin: 0;"><strong>"향미: "</strong>{fl}</p>
+                                                    })}
+
+                                                    <label class="checkbox-inline" for=archive_chk_id.clone() style="margin-block-start: auto;">
+                                                        <input
+                                                            id=archive_chk_id.clone()
+                                                            type="checkbox"
+                                                            class="checkbox-custom"
+                                                            prop:checked=bean.is_archived
+                                                            on:change=move |ev| {
+                                                                let checked = event_target_checked(&ev);
+                                                                let client = api.get_untracked();
+                                                                let id = toggle_bean.id;
+                                                                let req = toggle_bean.to_update_request(checked);
+                                                                leptos::task::spawn_local(async move {
+                                                                    match client.update_bean(id, &req).await {
+                                                                        Ok(_) => {
+                                                                            let msg = if checked {
+                                                                                "원두 소진 처리(아카이빙)했습니다."
+                                                                            } else {
+                                                                                "원두를 보유 중으로 복원했습니다."
+                                                                            };
+                                                                            on_notify.run((msg.to_string(), false));
+                                                                            on_reload.run(());
+                                                                        }
+                                                                        Err(err) => on_notify.run((err, true)),
+                                                                    }
+                                                                });
+                                                            }
+                                                        />
+                                                        <span>"원두 소진 (아카이빙)"</span>
+                                                    </label>
+
+                                                    <div class="row">
+                                                        <button
+                                                            type="button"
+                                                            class="btn btn-primary btn-sm"
+                                                            on:click=move |_| open_detail(detail_target.clone())
+                                                        >
+                                                            "자세히 보기"
+                                                        </button>
+                                                        <button
+                                                            type="button"
+                                                            class="btn btn-sm"
+                                                            on:click=move |_| {
+                                                                on_clear_notify.run(());
+                                                                editing_id.set(None);
+                                                                template_id.set(dup_bean.id.to_string());
+                                                                fill_from_bean(dup_bean.clone(), false);
+                                                                show_form.set(true);
+                                                                on_notify.run(("원두 내용을 불러왔습니다. 수정할 부분만 변경해 등록하세요.".to_string(), false));
+                                                            }
+                                                        >
+                                                            "복제"
+                                                        </button>
+                                                        <button
+                                                            type="button"
+                                                            class="btn btn-sm"
+                                                            on:click=move |_| {
+                                                                on_clear_notify.run(());
+                                                                editing_id.set(Some(edit_bean.id));
+                                                                template_id.set(String::new());
+                                                                fill_from_bean(edit_bean.clone(), true);
+                                                                show_form.set(true);
+                                                            }
+                                                        >
+                                                            "수정"
+                                                        </button>
+                                                        <button
+                                                            type="button"
+                                                            class="btn btn-sm btn-danger"
+                                                            on:click=move |_| {
+                                                                delete_target.set(Some(del_id));
+                                                                set_confirm_title.set("원두 삭제".to_string());
+                                                                set_confirm_message.set(format!("'{del_name}' 원두를 삭제하시겠습니까?"));
+                                                                set_confirm_open.set(true);
+                                                            }
+                                                        >
+                                                            "삭제"
+                                                        </button>
+                                                    </div>
+                                                </article>
+                                            }
+                                        })
+                                        .collect_view()}
+                                </div>
+                            }.into_any()
+                        }
+                    }}
+                }
+            >
+                <div class="editor-header">
+                    <div>
+                        <h1>{move || if editing_id.get().is_some() { "원두 수정" } else { "새 원두 추가" }}</h1>
+                        <p>"제품 정보, 블렌드 비율, 로스팅 날짜, 상세 산지 및 로스터 지표를 입력합니다."</p>
+                    </div>
+                    <button type="button" class="btn" on:click=close_editor_bean>
+                        "← 목록으로"
+                    </button>
                 </div>
 
-                <div class="form-grid-2">
-                    <div class="field">
-                        <label for="bean-name">"제품 이름 *"</label>
-                        <input
-                            id="bean-name"
-                            type="text"
-                            required
-                            placeholder="예: 에티오피아 예가체프 워카 / 하우스 블렌드"
-                            prop:value=move || name.get()
-                            on:input=move |ev| name.set(event_target_value(&ev))
-                        />
-                    </div>
+                <form node_ref=bean_form_ref class="card stack" autocomplete="off" on:submit=handle_submit>
+                    <Show when=move || editing_id.get().is_none() && !beans.get().is_empty()>
+                        <div class="template-bar">
+                            <div class="field grow">
+                                <label for="bean-template-select">"기존 원두 불러오기 (템플릿)"</label>
+                                <select
+                                    id="bean-template-select"
+                                    prop:value=move || template_id.get()
+                                    on:change=move |ev| template_id.set(event_target_value(&ev))
+                                >
+                                    <option value="">"불러올 원두 선택..."</option>
+                                    {move || beans.get().into_iter().map(|b| {
+                                        let id_s = b.id.to_string();
+                                        let label = match b.roastery.as_deref() {
+                                            Some(r) => format!("{} ({r})", b.name),
+                                            None => b.name.clone(),
+                                        };
+                                        view! {
+                                            <option value=id_s>{label}</option>
+                                        }
+                                    }).collect_view()}
+                                </select>
+                            </div>
+                            <button
+                                type="button"
+                                class="btn btn-sm"
+                                on:click=move |_| {
+                                    let raw = template_id.get_untracked();
+                                    let Ok(tid) = Uuid::parse_str(raw.trim()) else {
+                                        on_notify.run(("불러올 원두를 먼저 선택해 주세요.".to_string(), true));
+                                        return;
+                                    };
+                                    if let Some(found) = beans.get_untracked().into_iter().find(|b| b.id == tid) {
+                                        editing_id.set(None);
+                                        fill_from_bean(found, false);
+                                        on_notify.run(("원두 내용을 불러왔습니다. 수정할 부분만 변경해 등록하세요.".to_string(), false));
+                                    }
+                                }
+                            >
+                                "불러오기"
+                            </button>
+                        </div>
+                    </Show>
+
+                    <div class="form-grid-2">
+                        <div class="field">
+                            <label for="bean-name">"제품 이름 *"</label>
+                            <input
+                                id="bean-name"
+                                type="text"
+                                autocomplete="off"
+                                required
+                                placeholder="예: 에티오피아 예가체프 워카 / 하우스 블렌드"
+                                prop:value=move || name.get()
+                                on:input=move |ev| name.set(event_target_value(&ev))
+                            />
+                        </div>
                     <div class="field">
                         <label for="bean-type">"원두 구분"</label>
                         <select
@@ -1233,12 +1597,14 @@ fn BeansPanel(
                     </div>
                     <div class="field">
                         <label for="bean-roastery">"로스팅 업체"</label>
-                        <input
+                        <RoasteryComboBox
                             id="bean-roastery"
-                            type="text"
-                            placeholder="예: 로스터리명"
-                            prop:value=move || roastery.get()
-                            on:input=move |ev| roastery.set(event_target_value(&ev))
+                            value=roastery
+                            roasteries=roasteries
+                            api=api
+                            on_reload=on_reload
+                            on_notify=on_notify
+                            placeholder="로스팅 업체 검색·선택 또는 새 업체 입력"
                         />
                     </div>
                     <div class="field">
@@ -1266,20 +1632,18 @@ fn BeansPanel(
                     </div>
                     <div class="field">
                         <label for="bean-roast-date">"로스팅 날짜"</label>
-                        <input
+                        <DateInput
                             id="bean-roast-date"
-                            type="date"
-                            prop:value=move || roast_date.get()
-                            on:input=move |ev| roast_date.set(event_target_value(&ev))
+                            value=roast_date
+                            aria_label="로스팅 날짜"
                         />
                     </div>
                     <div class="field">
                         <label for="bean-degassing-date">"권장 디게싱 날짜 (선택)"</label>
-                        <input
+                        <DateInput
                             id="bean-degassing-date"
-                            type="date"
-                            prop:value=move || recommended_degassing_date.get()
-                            on:input=move |ev| recommended_degassing_date.set(event_target_value(&ev))
+                            value=recommended_degassing_date
+                            aria_label="권장 디게싱 날짜"
                         />
                     </div>
                     <div class="field field-full">
@@ -1287,6 +1651,7 @@ fn BeansPanel(
                         <input
                             id="bean-flavor"
                             type="text"
+                            autocomplete="off"
                             placeholder="예: 자스민, 복숭아, 베르가못"
                             prop:value=move || flavor_notes.get()
                             on:input=move |ev| flavor_notes.set(event_target_value(&ev))
@@ -1319,6 +1684,7 @@ fn BeansPanel(
                                     <div class="blend-row">
                                         <input
                                             type="text"
+                                            autocomplete="off"
                                             placeholder="원두명 (예: 에티오피아 예가체프)"
                                             aria-label="블렌드 원두명"
                                             prop:value=move || {
@@ -1336,6 +1702,7 @@ fn BeansPanel(
                                         <div class="blend-pct-wrap">
                                             <input
                                                 type="number"
+                                                autocomplete="off"
                                                 step="0.5"
                                                 min="0.5"
                                                 max="100"
@@ -1371,7 +1738,7 @@ fn BeansPanel(
                     </div>
                 </Show>
 
-                <details class="detail-disclosure">
+                <details class="detail-disclosure" prop:open=move || details_open.get()>
                     <summary>"상세 정보 추가 (메모 · 로스터 지표 · 산지 · 링크 · 이미지 — 선택)"</summary>
                     <div class="detail-disclosure-body stack">
                         <div class="field">
@@ -1379,6 +1746,7 @@ fn BeansPanel(
                             <input
                                 id="bean-memo"
                                 type="text"
+                                autocomplete="off"
                                 placeholder="가공 방식, 추출 팁, 보관 상태 등..."
                                 prop:value=move || memo.get()
                                 on:input=move |ev| memo.set(event_target_value(&ev))
@@ -1397,6 +1765,7 @@ fn BeansPanel(
                                 <input
                                     id="bean-region"
                                     type="text"
+                                    autocomplete="off"
                                     placeholder="예: Gedeb, Yirgacheffe"
                                     prop:value=move || region.get()
                                     on:input=move |ev| region.set(event_target_value(&ev))
@@ -1407,6 +1776,7 @@ fn BeansPanel(
                                 <input
                                     id="bean-farm"
                                     type="text"
+                                    autocomplete="off"
                                     placeholder="예: Finca La Palma"
                                     prop:value=move || farm.get()
                                     on:input=move |ev| farm.set(event_target_value(&ev))
@@ -1417,6 +1787,7 @@ fn BeansPanel(
                                 <input
                                     id="bean-station"
                                     type="text"
+                                    autocomplete="off"
                                     placeholder="예: Worka Sakaro"
                                     prop:value=move || washing_station.get()
                                     on:input=move |ev| washing_station.set(event_target_value(&ev))
@@ -1427,6 +1798,7 @@ fn BeansPanel(
                                 <input
                                     id="bean-producer"
                                     type="text"
+                                    autocomplete="off"
                                     placeholder="예: 생산자 이름"
                                     prop:value=move || producer.get()
                                     on:input=move |ev| producer.set(event_target_value(&ev))
@@ -1437,6 +1809,7 @@ fn BeansPanel(
                                 <input
                                     id="bean-altitude"
                                     type="text"
+                                    autocomplete="off"
                                     placeholder="예: 1,950 - 2,100m"
                                     prop:value=move || altitude.get()
                                     on:input=move |ev| altitude.set(event_target_value(&ev))
@@ -1447,6 +1820,7 @@ fn BeansPanel(
                                 <input
                                     id="bean-url"
                                     type="url"
+                                    autocomplete="off"
                                     placeholder="https://..."
                                     prop:value=move || purchase_url.get()
                                     on:input=move |ev| purchase_url.set(event_target_value(&ev))
@@ -1552,303 +1926,18 @@ fn BeansPanel(
                         />
                         <span>"원두 소진 (아카이빙 · 커피 노트 원두 선택 목록에서 숨김)"</span>
                     </label>
-                    <button type="submit" class="btn btn-primary" disabled=move || saving.get()>
-                        {move || if saving.get() { "저장 중..." } else if editing_id.get().is_some() { "원두 수정 저장" } else { "+ 원두 추가" }}
-                    </button>
+                    <div class="row">
+                        <button type="button" class="btn" on:click=close_editor_bean>
+                            "취소"
+                        </button>
+                        <button type="submit" class="btn btn-primary" disabled=move || saving.get()>
+                            {move || if saving.get() { "저장 중..." } else if editing_id.get().is_some() { "원두 수정 저장" } else { "원두 저장" }}
+                        </button>
+                    </div>
                 </div>
             </form>
+            </Show>
 
-            // Clean 2-tier Bean Search & Filter panel
-            <search>
-                <div class="card filter-panel stack" style="gap: 0.85rem;">
-                    <div class="search-row">
-                        <div class="field search-field-select">
-                            <label for="bean-search-field">"검색 항목"</label>
-                            <select
-                                id="bean-search-field"
-                                prop:value=move || match search_field.get() {
-                                    BeanSearchField::All => "all",
-                                    BeanSearchField::Name => "name",
-                                    BeanSearchField::Roastery => "roastery",
-                                    BeanSearchField::Flavor => "flavor",
-                                }
-                                on:change=move |ev| search_field.set(BeanSearchField::from_str_opt(&event_target_value(&ev)))
-                            >
-                                <option value="all" prop:selected=move || search_field.get() == BeanSearchField::All>"통합 검색"</option>
-                                <option value="name" prop:selected=move || search_field.get() == BeanSearchField::Name>"제품 이름"</option>
-                                <option value="roastery" prop:selected=move || search_field.get() == BeanSearchField::Roastery>"로스팅 업체"</option>
-                                <option value="flavor" prop:selected=move || search_field.get() == BeanSearchField::Flavor>"향미"</option>
-                            </select>
-                        </div>
-                        <div class="field grow">
-                            <label for="bean-search-q">"검색어"</label>
-                            <input
-                                id="bean-search-q"
-                                type="search"
-                                placeholder="제품 이름, 로스팅 업체, 향미로 검색..."
-                                prop:value=move || search_q.get()
-                                on:input=move |ev| search_q.set(event_target_value(&ev))
-                            />
-                        </div>
-                        <Show when=move || has_bean_filters.get()>
-                            <button
-                                type="button"
-                                class="btn btn-sm"
-                                on:click=move |_| {
-                                    search_field.set(BeanSearchField::All);
-                                    search_q.set(String::new());
-                                    filter_roast.set(String::new());
-                                    filter_type.set(String::new());
-                                    filter_roast_from.set(String::new());
-                                    filter_roast_to.set(String::new());
-                                }
-                            >
-                                "필터 초기화"
-                            </button>
-                        </Show>
-                    </div>
-
-                    <div class="form-grid-3">
-                        <div class="field">
-                            <label for="bean-filter-roast">"배전도"</label>
-                            <select
-                                id="bean-filter-roast"
-                                prop:value=move || filter_roast.get()
-                                on:change=move |ev| filter_roast.set(event_target_value(&ev))
-                            >
-                                <option value="" prop:selected=move || filter_roast.get().is_empty()>"전체 배전도"</option>
-                                {RoastLevel::all()
-                                    .into_iter()
-                                    .map(|rl| view! {
-                                        <option value=rl.as_str() prop:selected=move || filter_roast.get() == rl.as_str()>
-                                            {rl.label_ko()}
-                                        </option>
-                                    })
-                                    .collect_view()}
-                            </select>
-                        </div>
-                        <div class="field">
-                            <label for="bean-filter-type">"원두 구분"</label>
-                            <select
-                                id="bean-filter-type"
-                                prop:value=move || filter_type.get()
-                                on:change=move |ev| filter_type.set(event_target_value(&ev))
-                            >
-                                <option value="" prop:selected=move || filter_type.get().is_empty()>"전체"</option>
-                                {BeanType::all()
-                                    .into_iter()
-                                    .map(|bt| view! {
-                                        <option value=bt.as_str() prop:selected=move || filter_type.get() == bt.as_str()>
-                                            {bt.label_ko()}
-                                        </option>
-                                    })
-                                    .collect_view()}
-                            </select>
-                        </div>
-                        <div class="field">
-                            <label for="bean-filter-roast-from">"로스팅 날짜 (기간)"</label>
-                            <div class="date-range-pair">
-                                <input
-                                    id="bean-filter-roast-from"
-                                    type="date"
-                                    aria-label="로스팅 시작일"
-                                    prop:value=move || filter_roast_from.get()
-                                    on:input=move |ev| filter_roast_from.set(event_target_value(&ev))
-                                />
-                                <span class="time-sep" aria-hidden="true">"~"</span>
-                                <input
-                                    id="bean-filter-roast-to"
-                                    type="date"
-                                    aria-label="로스팅 종료일"
-                                    prop:value=move || filter_roast_to.get()
-                                    on:input=move |ev| filter_roast_to.set(event_target_value(&ev))
-                                />
-                            </div>
-                        </div>
-                    </div>
-                </div>
-            </search>
-
-            <div class="row">
-                <button
-                    type="button"
-                    class=move || if list_filter.get() == BeanListFilter::Active { "chip-btn active" } else { "chip-btn" }
-                    on:click=move |_| list_filter.set(BeanListFilter::Active)
-                >
-                    {move || format!("보유 중 ({})", counts.get().0)}
-                </button>
-                <button
-                    type="button"
-                    class=move || if list_filter.get() == BeanListFilter::Archived { "chip-btn active" } else { "chip-btn" }
-                    on:click=move |_| list_filter.set(BeanListFilter::Archived)
-                >
-                    {move || format!("원두 소진 ({})", counts.get().1)}
-                </button>
-                <button
-                    type="button"
-                    class=move || if list_filter.get() == BeanListFilter::All { "chip-btn active" } else { "chip-btn" }
-                    on:click=move |_| list_filter.set(BeanListFilter::All)
-                >
-                    {move || format!("전체 ({})", counts.get().2)}
-                </button>
-            </div>
-
-            {move || {
-                let items = filtered_beans.get();
-                let today = today_local_date();
-                if items.is_empty() {
-                    view! {
-                        <div class="empty-state">
-                            <p>{if has_bean_filters.get() {
-                                "검색/필터 조건에 일치하는 원두가 없습니다."
-                            } else {
-                                match list_filter.get() {
-                                    BeanListFilter::Active => "보유 중인 원두가 없습니다. 새 원두를 추가하면 커피 노트에서 선택할 수 있습니다.",
-                                    BeanListFilter::Archived => "소진된 원두가 없습니다.",
-                                    BeanListFilter::All => "등록된 원두가 없습니다.",
-                                }
-                            }}</p>
-                        </div>
-                    }.into_any()
-                } else {
-                    view! {
-                        <div class="card-grid">
-                            {items
-                                .into_iter()
-                                .map(|bean| {
-                                    let detail_target = bean.clone();
-                                    let edit_bean = bean.clone();
-                                    let toggle_bean = bean.clone();
-                                    let del_id = bean.id;
-                                    let del_name = bean.name.clone();
-                                    let archive_chk_id = format!("bean-done-{}", bean.id);
-                                    let elapsed_label = bean.days_since_roast(today).map(format_roast_elapsed);
-                                    let degas_label = bean.days_until_degassing(today).map(format_degassing_status);
-                                    view! {
-                                        <article class=if bean.is_archived { "card stack bean-card-archived" } else { "card stack" } style="gap: 0.65rem;">
-                                            <div class="row-between">
-                                                <h3 class="card-title">{bean.name}</h3>
-                                                <div class="row" style="gap: 0.35rem;">
-                                                    {(bean.bean_type == BeanType::Blend).then(|| view! {
-                                                        <span class="metric-chip positive">"블렌드"</span>
-                                                    })}
-                                                    {bean.is_archived.then(|| view! {
-                                                        <span class="metric-chip warn">"원두 소진"</span>
-                                                    })}
-                                                </div>
-                                            </div>
-                                            <div class="metric-strip">
-                                                {bean.roastery.map(|r| view! { <span class="metric-chip">{r}</span> })}
-                                                {bean.roast_date.map(|d| view! { <span class="metric-chip">{format!("로스팅 {d}")}</span> })}
-                                                {elapsed_label.map(|el| view! { <span class="metric-chip positive">{el}</span> })}
-                                                {bean.roast_level.map(|rl| view! { <span class="metric-chip">{rl.label_ko()}</span> })}
-                                                {bean.recommended_degassing_date.zip(degas_label).map(|(dd, dl)| view! {
-                                                    <span class="metric-chip warn">{format!("{dl} ({dd})")}</span>
-                                                })}
-                                            </div>
-                                            {bean.flavor_notes.map(|fl| view! {
-                                                <p class="card-meta" style="margin: 0;"><strong>"향미: "</strong>{fl}</p>
-                                            })}
-
-                                            <label class="checkbox-inline" for=archive_chk_id.clone() style="margin-block-start: auto;">
-                                                <input
-                                                    id=archive_chk_id.clone()
-                                                    type="checkbox"
-                                                    class="checkbox-custom"
-                                                    prop:checked=bean.is_archived
-                                                    on:change=move |ev| {
-                                                        let checked = event_target_checked(&ev);
-                                                        let client = api.get_untracked();
-                                                        let id = toggle_bean.id;
-                                                        let req = toggle_bean.to_update_request(checked);
-                                                        leptos::task::spawn_local(async move {
-                                                            match client.update_bean(id, &req).await {
-                                                                Ok(_) => {
-                                                                    let msg = if checked {
-                                                                        "원두 소진 처리(아카이빙)했습니다."
-                                                                    } else {
-                                                                        "원두를 보유 중으로 복원했습니다."
-                                                                    };
-                                                                    on_notify.run((msg.to_string(), false));
-                                                                    on_reload.run(());
-                                                                }
-                                                                Err(err) => on_notify.run((err, true)),
-                                                            }
-                                                        });
-                                                    }
-                                                />
-                                                <span>"원두 소진 (아카이빙)"</span>
-                                            </label>
-
-                                            <div class="row">
-                                                <button
-                                                    type="button"
-                                                    class="btn btn-primary btn-sm"
-                                                    on:click=move |_| open_detail(detail_target.clone())
-                                                >
-                                                    "자세히 보기"
-                                                </button>
-                                                <button
-                                                    type="button"
-                                                    class="btn btn-sm"
-                                                    on:click=move |_| {
-                                                        editing_id.set(Some(edit_bean.id));
-                                                        name.set(edit_bean.name.clone());
-                                                        bean_type.set(edit_bean.bean_type);
-                                                        let rows: Vec<BlendRowDraft> = edit_bean
-                                                            .blend_components
-                                                            .iter()
-                                                            .enumerate()
-                                                            .map(|(i, c)| BlendRowDraft {
-                                                                key: i as u64 + 1,
-                                                                origin_name: c.origin_name.clone(),
-                                                                percentage: format_half_score(c.percentage),
-                                                            })
-                                                            .collect();
-                                                        next_blend_key.set(rows.len() as u64 + 1);
-                                                        blend_rows.set(rows);
-                                                        roastery.set(edit_bean.roastery.clone().unwrap_or_default());
-                                                        roast_date.set(edit_bean.roast_date.clone().unwrap_or_default());
-                                                        recommended_degassing_date.set(edit_bean.recommended_degassing_date.clone().unwrap_or_default());
-                                                        roast_level.set(edit_bean.roast_level.map(|r| r.as_str().to_string()).unwrap_or_default());
-                                                        flavor_notes.set(edit_bean.flavor_notes.clone().unwrap_or_default());
-                                                        memo.set(edit_bean.memo.clone().unwrap_or_default());
-                                                        acidity.set(edit_bean.acidity);
-                                                        body.set(edit_bean.body);
-                                                        fermentation.set(edit_bean.fermentation);
-                                                        is_archived.set(edit_bean.is_archived);
-                                                        image_data_url.set(edit_bean.image_data_url.clone());
-                                                        purchase_url.set(edit_bean.purchase_url.clone().unwrap_or_default());
-                                                        region.set(edit_bean.region.clone().unwrap_or_default());
-                                                        farm.set(edit_bean.farm.clone().unwrap_or_default());
-                                                        washing_station.set(edit_bean.washing_station.clone().unwrap_or_default());
-                                                        producer.set(edit_bean.producer.clone().unwrap_or_default());
-                                                        altitude.set(edit_bean.altitude.clone().unwrap_or_default());
-                                                    }
-                                                >
-                                                    "수정"
-                                                </button>
-                                                <button
-                                                    type="button"
-                                                    class="btn btn-sm btn-danger"
-                                                    on:click=move |_| {
-                                                        delete_target.set(Some(del_id));
-                                                        set_confirm_title.set("원두 삭제".to_string());
-                                                        set_confirm_message.set(format!("'{del_name}' 원두를 삭제하시겠습니까?"));
-                                                        set_confirm_open.set(true);
-                                                    }
-                                                >
-                                                    "삭제"
-                                                </button>
-                                            </div>
-                                        </article>
-                                    }
-                                })
-                                .collect_view()}
-                        </div>
-                    }.into_any()
-                }
-            }}
 
             <dialog
                 node_ref=detail_dialog_ref
@@ -2026,7 +2115,7 @@ fn BeansPanel(
                 on_confirm=on_confirm_delete
                 on_cancel=on_cancel_delete
             />
-        </div>
+        </section>
     }
 }
 

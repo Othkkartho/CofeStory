@@ -127,7 +127,7 @@ pub fn SettingsView(
                 </fieldset>
             </div>
 
-            <form class="card stack" on:submit=save_remote_url>
+            <form class="card stack" autocomplete="off" on:submit=save_remote_url>
                 <div class="row-between">
                     <h2 class="card-title">"실행 모드 / 원격 NAS 서버"</h2>
                     <span class="mode-pill">{move || api.get().mode().label()}</span>
@@ -143,6 +143,7 @@ pub fn SettingsView(
                     <input
                         id="remote-nas-url"
                         type="url"
+                        autocomplete="off"
                         placeholder="예: http://192.168.0.10:3000"
                         prop:value=move || remote_url.get()
                         on:input=move |ev| remote_url.set(event_target_value(&ev))
@@ -166,7 +167,7 @@ pub fn SettingsView(
                 </div>
             </form>
 
-            <form class="card stack" on:submit=run_sync>
+            <form class="card stack" autocomplete="off" on:submit=run_sync>
                 <h2 class="card-title">"클라우드 동기화 (Apache OpenDAL LWW)"</h2>
                 <p class="card-meta" style="margin: 0;">
                     "지정한 저장소의 /CofeStoryData/snapshot.json과 로컬 SQLite를 양방향 LWW(Last-Write-Wins) 방식으로 병합합니다."
@@ -191,6 +192,7 @@ pub fn SettingsView(
                         <input
                             id="sync-root"
                             type="text"
+                            autocomplete="off"
                             required
                             placeholder="예: /data/sync 또는 /"
                             prop:value=move || root.get()
@@ -206,6 +208,7 @@ pub fn SettingsView(
                             <input
                                 id="sync-endpoint"
                                 type="url"
+                                autocomplete="off"
                                 placeholder="https://dav.example.com/"
                                 prop:value=move || endpoint.get()
                                 on:input=move |ev| endpoint.set(event_target_value(&ev))
@@ -216,6 +219,7 @@ pub fn SettingsView(
                             <input
                                 id="sync-user"
                                 type="text"
+                                autocomplete="off"
                                 prop:value=move || username.get()
                                 on:input=move |ev| username.set(event_target_value(&ev))
                             />
