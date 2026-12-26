@@ -5,10 +5,10 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use cofestory_core::{
     Bean, BeanType, BlendComponent, CreateBeanRequest, CreateCuppingNoteRequest,
-    CreateEquipmentRequest, CreateRecipeRequest, CuppingNote, CuppingScores, DripperShape,
-    EquipmentItem, EquipmentKind, FilterShape, GrindSpec, NoteFilter, NoteSortBy, PourStep, Recipe,
-    RoastLevel, SyncSnapshot, UpdateBeanRequest, UpdateCuppingNoteRequest, UpdateEquipmentRequest,
-    UpdateRecipeRequest,
+    CreateEquipmentRequest, CreateRecipeRequest, CreateRoasteryRequest, CuppingNote, CuppingScores,
+    DripperShape, EquipmentItem, EquipmentKind, FilterShape, GrindSpec, NoteFilter, NoteSortBy,
+    PourStep, Recipe, RoastLevel, Roastery, SyncSnapshot, UpdateBeanRequest,
+    UpdateCuppingNoteRequest, UpdateEquipmentRequest, UpdateRecipeRequest, UpdateRoasteryRequest,
 };
 use sqlx::Row;
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePool, SqlitePoolOptions, SqliteRow};
@@ -79,7 +79,41 @@ impl SqliteRepository {
             .execute(&pool)
             .await?;
         sqlx::migrate!("./migrations").run(&pool).await?;
-        Ok(Self { pool })
+        let repo = Self { pool };
+        repo.backfill_roasteries_from_beans().await?;
+        Ok(repo)
+    }
+
+    async fn backfill_roasteries_from_beans(&self) -> Result<(), StorageError> {
+        let rows = sqlx::query(
+            "SELECT DISTINCT TRIM(roastery) AS rname \
+             FROM beans \
+             WHERE is_deleted = 0 AND roastery IS NOT NULL AND TRIM(roastery) != ''",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+
+        for row in rows {
+            let name: String = row.try_get("rname")?;
+            if !name.trim().is_empty() {
+                let _ = self.ensure_roastery(&name).await?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn get_roastery_including_deleted(
+        &self,
+        id: Uuid,
+    ) -> Result<Option<Roastery>, StorageError> {
+        let row = sqlx::query(
+            "SELECT id, name, created_at, updated_at, is_deleted FROM roasteries WHERE id = ?1",
+        )
+        .bind(id.to_string())
+        .fetch_optional(&self.pool)
+        .await?;
+
+        row.map(row_to_roastery).transpose()
     }
 
     async fn get_recipe_including_deleted(&self, id: Uuid) -> Result<Option<Recipe>, StorageError> {
@@ -765,6 +799,9 @@ impl StorageRepository for SqliteRepository {
         .execute(&self.pool)
         .await?;
 
+        if let Some(ref r) = bean.roastery {
+            let _ = self.ensure_roastery(r).await?;
+        }
         Ok(bean)
     }
 
@@ -808,6 +845,9 @@ impl StorageRepository for SqliteRepository {
         .execute(&self.pool)
         .await?;
 
+        if let Some(ref r) = bean.roastery {
+            let _ = self.ensure_roastery(r).await?;
+        }
         Ok(bean)
     }
 
@@ -822,6 +862,125 @@ impl StorageRepository for SqliteRepository {
             .await?;
 
         Ok(())
+    }
+
+    async fn list_roasteries(&self) -> Result<Vec<Roastery>, StorageError> {
+        let rows = sqlx::query(
+            "SELECT id, name, created_at, updated_at, is_deleted \
+             FROM roasteries WHERE is_deleted = 0 \
+             ORDER BY name COLLATE NOCASE ASC",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+
+        rows.into_iter().map(row_to_roastery).collect()
+    }
+
+    async fn get_roastery(&self, id: Uuid) -> Result<Roastery, StorageError> {
+        match self.get_roastery_including_deleted(id).await? {
+            Some(item) if !item.is_deleted => Ok(item),
+            _ => Err(StorageError::RoasteryNotFound(id)),
+        }
+    }
+
+    async fn create_roastery(&self, req: CreateRoasteryRequest) -> Result<Roastery, StorageError> {
+        let trimmed = req.name.trim();
+        let candidate = Roastery::from_create_request(req.clone(), Utc::now())?;
+        if let Some(existing) = sqlx::query(
+            "SELECT id, name, created_at, updated_at, is_deleted \
+             FROM roasteries \
+             WHERE is_deleted = 0 AND LOWER(TRIM(name)) = LOWER(TRIM(?1)) \
+             LIMIT 1",
+        )
+        .bind(trimmed)
+        .fetch_optional(&self.pool)
+        .await?
+        {
+            return row_to_roastery(existing);
+        }
+
+        sqlx::query(
+            "INSERT INTO roasteries (id, name, created_at, updated_at, is_deleted) \
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+        )
+        .bind(candidate.id.to_string())
+        .bind(&candidate.name)
+        .bind(candidate.created_at.to_rfc3339())
+        .bind(candidate.updated_at.to_rfc3339())
+        .bind(i64::from(candidate.is_deleted))
+        .execute(&self.pool)
+        .await?;
+
+        Ok(candidate)
+    }
+
+    async fn update_roastery(
+        &self,
+        id: Uuid,
+        req: UpdateRoasteryRequest,
+    ) -> Result<Roastery, StorageError> {
+        let mut item = self.get_roastery(id).await?;
+        let old_name = item.name.clone();
+        item.apply_update(req, Utc::now())?;
+
+        if let Some(conflict_row) = sqlx::query(
+            "SELECT id FROM roasteries \
+             WHERE is_deleted = 0 AND id != ?1 AND LOWER(TRIM(name)) = LOWER(TRIM(?2)) \
+             LIMIT 1",
+        )
+        .bind(id.to_string())
+        .bind(&item.name)
+        .fetch_optional(&self.pool)
+        .await?
+        {
+            let _ = conflict_row;
+            return Err(StorageError::DuplicateRoastery(item.name));
+        }
+
+        let mut tx = self.pool.begin().await?;
+        let now_str = item.updated_at.to_rfc3339();
+        sqlx::query(
+            "UPDATE roasteries SET name = ?1, updated_at = ?2 WHERE id = ?3 AND is_deleted = 0",
+        )
+        .bind(&item.name)
+        .bind(&now_str)
+        .bind(id.to_string())
+        .execute(&mut *tx)
+        .await?;
+
+        sqlx::query(
+            "UPDATE beans SET roastery = ?1, updated_at = ?2 \
+             WHERE is_deleted = 0 AND roastery IS NOT NULL AND LOWER(TRIM(roastery)) = LOWER(TRIM(?3))",
+        )
+        .bind(&item.name)
+        .bind(&now_str)
+        .bind(&old_name)
+        .execute(&mut *tx)
+        .await?;
+
+        tx.commit().await?;
+        Ok(item)
+    }
+
+    async fn delete_roastery(&self, id: Uuid) -> Result<(), StorageError> {
+        let mut item = self.get_roastery(id).await?;
+        item.soft_delete(Utc::now());
+
+        sqlx::query("UPDATE roasteries SET is_deleted = 1, updated_at = ?1 WHERE id = ?2")
+            .bind(item.updated_at.to_rfc3339())
+            .bind(id.to_string())
+            .execute(&self.pool)
+            .await?;
+
+        Ok(())
+    }
+
+    async fn ensure_roastery(&self, name: &str) -> Result<Roastery, StorageError> {
+        let trimmed = name.trim();
+        self.create_roastery(CreateRoasteryRequest {
+            name: trimmed.to_string(),
+        })
+        .await
     }
 
     async fn export_snapshot(&self) -> Result<SyncSnapshot, StorageError> {
@@ -863,6 +1022,13 @@ impl StorageRepository for SqliteRepository {
         .fetch_all(&self.pool)
         .await?;
 
+        let roastery_rows = sqlx::query(
+            "SELECT id, name, created_at, updated_at, is_deleted \
+             FROM roasteries ORDER BY created_at ASC",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+
         Ok(SyncSnapshot {
             schema_version: SyncSnapshot::CURRENT_SCHEMA_VERSION,
             exported_at: Utc::now(),
@@ -882,11 +1048,34 @@ impl StorageRepository for SqliteRepository {
                 .into_iter()
                 .map(row_to_bean)
                 .collect::<Result<Vec<_>, _>>()?,
+            roasteries: roastery_rows
+                .into_iter()
+                .map(row_to_roastery)
+                .collect::<Result<Vec<_>, _>>()?,
         })
     }
 
     async fn apply_snapshot(&self, snapshot: &SyncSnapshot) -> Result<(), StorageError> {
         let mut tx = self.pool.begin().await?;
+
+        for roastery in &snapshot.roasteries {
+            sqlx::query(
+                "INSERT INTO roasteries (id, name, created_at, updated_at, is_deleted) \
+                 VALUES (?1, ?2, ?3, ?4, ?5) \
+                 ON CONFLICT(id) DO UPDATE SET \
+                   name = excluded.name, \
+                   created_at = excluded.created_at, \
+                   updated_at = excluded.updated_at, \
+                   is_deleted = excluded.is_deleted",
+            )
+            .bind(roastery.id.to_string())
+            .bind(&roastery.name)
+            .bind(roastery.created_at.to_rfc3339())
+            .bind(roastery.updated_at.to_rfc3339())
+            .bind(i64::from(roastery.is_deleted))
+            .execute(&mut *tx)
+            .await?;
+        }
 
         for item in &snapshot.equipment {
             sqlx::query(
@@ -1328,6 +1517,21 @@ fn row_to_bean(row: SqliteRow) -> Result<Bean, StorageError> {
         altitude: row.try_get("altitude")?,
         created_at: parse_datetime("beans.created_at", &created_str)?,
         updated_at: parse_datetime("beans.updated_at", &updated_str)?,
+        is_deleted: is_deleted_int != 0,
+    })
+}
+
+fn row_to_roastery(row: SqliteRow) -> Result<Roastery, StorageError> {
+    let id_str: String = row.try_get("id")?;
+    let created_str: String = row.try_get("created_at")?;
+    let updated_str: String = row.try_get("updated_at")?;
+    let is_deleted_int: i64 = row.try_get("is_deleted")?;
+
+    Ok(Roastery {
+        id: parse_uuid("roasteries.id", &id_str)?,
+        name: row.try_get("name")?,
+        created_at: parse_datetime("roasteries.created_at", &created_str)?,
+        updated_at: parse_datetime("roasteries.updated_at", &updated_str)?,
         is_deleted: is_deleted_int != 0,
     })
 }

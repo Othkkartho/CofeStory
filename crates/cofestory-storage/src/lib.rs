@@ -348,4 +348,75 @@ mod tests {
         assert_eq!(repo.list_recipes().await.unwrap(), vec![recipe]);
         assert!(db_path.exists());
     }
+
+    #[tokio::test]
+    async fn roastery_auto_save_rename_propagation_and_soft_delete() {
+        let repo = SqliteRepository::connect_in_memory().await.unwrap();
+
+        let bean = repo
+            .create_bean(CreateBeanRequest {
+                name: "Worka Sakaro".to_string(),
+                roastery: Some("Momos Coffee".to_string()),
+                ..CreateBeanRequest::default()
+            })
+            .await
+            .unwrap();
+
+        let roasteries = repo.list_roasteries().await.unwrap();
+        assert_eq!(roasteries.len(), 1);
+        assert_eq!(roasteries[0].name, "Momos Coffee");
+
+        // Second bean with different case deduplicates roastery
+        let _bean2 = repo
+            .create_bean(CreateBeanRequest {
+                name: "Gute Natural".to_string(),
+                roastery: Some("momos coffee".to_string()),
+                ..CreateBeanRequest::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(repo.list_roasteries().await.unwrap().len(), 1);
+
+        // Renaming updates both roastery row and matching beans
+        let renamed = repo
+            .update_roastery(
+                roasteries[0].id,
+                cofestory_core::UpdateRoasteryRequest {
+                    name: "Momos Busan".to_string(),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(renamed.name, "Momos Busan");
+        assert_eq!(
+            repo.get_bean(bean.id).await.unwrap().roastery.as_deref(),
+            Some("Momos Busan")
+        );
+
+        // Duplicate rename is rejected
+        let other = repo
+            .create_roastery(cofestory_core::CreateRoasteryRequest {
+                name: "Fritz Coffee".to_string(),
+            })
+            .await
+            .unwrap();
+        assert!(matches!(
+            repo.update_roastery(
+                other.id,
+                cofestory_core::UpdateRoasteryRequest {
+                    name: "momos busan".to_string(),
+                }
+            )
+            .await,
+            Err(StorageError::DuplicateRoastery(_))
+        ));
+
+        // Soft delete hides roastery from list while preserving historical bean text
+        repo.delete_roastery(renamed.id).await.unwrap();
+        assert_eq!(repo.list_roasteries().await.unwrap().len(), 1);
+        assert_eq!(
+            repo.get_bean(bean.id).await.unwrap().roastery.as_deref(),
+            Some("Momos Busan")
+        );
+    }
 }
