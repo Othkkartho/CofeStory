@@ -52,7 +52,8 @@ pub fn RecipesView(
     let temp_max_c = RwSignal::new(String::new());
 
     let ref_coffee_g = RwSignal::new("16".to_string());
-    let ref_yield_g = RwSignal::new(String::new());
+    let ref_yield_min_g = RwSignal::new(String::new());
+    let ref_yield_max_g = RwSignal::new(String::new());
     let memo = RwSignal::new(String::new());
     let next_row_key = RwSignal::new(5u64);
     let pours = RwSignal::new(default_pour_drafts());
@@ -193,7 +194,13 @@ pub fn RecipesView(
                 .unwrap_or_default(),
         );
         ref_coffee_g.set(format_input_num(recipe.ref_coffee_g));
-        ref_yield_g.set(recipe.ref_yield_g.map(format_input_num).unwrap_or_default());
+        ref_yield_min_g.set(recipe.ref_yield_g.map(format_input_int).unwrap_or_default());
+        ref_yield_max_g.set(
+            recipe
+                .ref_yield_max_g
+                .map(format_input_int)
+                .unwrap_or_default(),
+        );
         memo.set(recipe.memo.unwrap_or_default());
         let rows: Vec<PourRowDraft> = recipe
             .pours
@@ -233,7 +240,8 @@ pub fn RecipesView(
         temp_min_c.set(String::new());
         temp_max_c.set(String::new());
         ref_coffee_g.set("16".to_string());
-        ref_yield_g.set(String::new());
+        ref_yield_min_g.set(String::new());
+        ref_yield_max_g.set(String::new());
         memo.set(String::new());
         pours.set(default_pour_drafts());
         next_row_key.set(5);
@@ -284,12 +292,18 @@ pub fn RecipesView(
 
     let preview_summary = Memo::new(move |_| {
         let coffee = ref_coffee_g.get().trim().parse::<f64>().unwrap_or(0.0);
-        let yield_opt = ref_yield_g
+        let y_min = ref_yield_min_g
             .get()
             .trim()
-            .parse::<f64>()
+            .parse::<u32>()
             .ok()
-            .filter(|&y| y > 0.0 && y.is_finite());
+            .filter(|&y| y > 0);
+        let y_max = ref_yield_max_g
+            .get()
+            .trim()
+            .parse::<u32>()
+            .ok()
+            .filter(|&y| y > 0);
         let list = pours.get();
         let total_water: f64 = list
             .iter()
@@ -300,14 +314,29 @@ pub fn RecipesView(
         } else {
             "-".to_string()
         };
-        let yield_label = yield_opt.map(|y| {
-            if coffee > 0.0 {
-                format!("기준 추출량 {y:.1}g (1 : {:.1})", y / coffee)
-            } else {
-                format!("기준 추출량 {y:.1}g")
+        let yield_label = match (y_min, y_max) {
+            (Some(a), Some(b)) if a != b => {
+                if coffee > 0.0 {
+                    format!(
+                        "기준 추출량 {a}~{b}g (1 : {:.1}~{:.1})",
+                        f64::from(a) / coffee,
+                        f64::from(b) / coffee
+                    )
+                } else {
+                    format!("기준 추출량 {a}~{b}g")
+                }
             }
-        });
-        (total_water, ratio, list.len(), yield_label)
+            (Some(y), _) | (None, Some(y)) => {
+                if coffee > 0.0 {
+                    format!("기준 추출량 {y}g (1 : {:.1})", f64::from(y) / coffee)
+                } else {
+                    format!("기준 추출량 {y}g")
+                }
+            }
+            (None, None) => String::new(),
+        };
+        let yield_opt = (!yield_label.is_empty()).then_some(yield_label);
+        (total_water, ratio, list.len(), yield_opt)
     });
 
     let handle_submit = move |ev: leptos::ev::SubmitEvent| {
@@ -324,20 +353,35 @@ pub fn RecipesView(
             }
         };
 
-        let yield_opt = match parse_opt_f64(&ref_yield_g.get_untracked()) {
-            Ok(Some(v)) if v <= 0.0 => {
+        let yield_min_opt = match parse_opt_u32(&ref_yield_min_g.get_untracked()) {
+            Ok(Some(0)) | Err(_) => {
                 on_notify.run((
-                    "기준 최종 추출량은 0보다 큰 숫자여야 합니다.".to_string(),
+                    "기준 최종 추출량은 1 이상의 정수여야 합니다.".to_string(),
                     true,
                 ));
                 return;
             }
-            Ok(v) => v,
-            Err(_) => {
-                on_notify.run(("기준 최종 추출량은 숫자여야 합니다.".to_string(), true));
+            Ok(v) => v.map(f64::from),
+        };
+        let yield_max_opt = match parse_opt_u32(&ref_yield_max_g.get_untracked()) {
+            Ok(Some(0)) | Err(_) => {
+                on_notify.run((
+                    "기준 최종 추출량은 1 이상의 정수여야 합니다.".to_string(),
+                    true,
+                ));
                 return;
             }
+            Ok(v) => v.map(f64::from),
         };
+        if let (Some(lo), Some(hi)) = (yield_min_opt, yield_max_opt)
+            && lo > hi
+        {
+            on_notify.run((
+                "기준 최종 추출량의 최소값은 최대값보다 클 수 없습니다.".to_string(),
+                true,
+            ));
+            return;
+        }
 
         let min_micron = match parse_opt_u32(&grind_min_micron.get_untracked()) {
             Ok(v) => v,
@@ -470,7 +514,8 @@ pub fn RecipesView(
                         water_temp_min_c: t_min,
                         water_temp_max_c: t_max,
                         ref_coffee_g: coffee_val,
-                        ref_yield_g: yield_opt,
+                        ref_yield_g: yield_min_opt,
+                        ref_yield_max_g: yield_max_opt,
                         pours: steps,
                         memo: memo_opt,
                     })
@@ -489,7 +534,8 @@ pub fn RecipesView(
                             water_temp_min_c: t_min,
                             water_temp_max_c: t_max,
                             ref_coffee_g: coffee_val,
-                            ref_yield_g: yield_opt,
+                            ref_yield_g: yield_min_opt,
+                            ref_yield_max_g: yield_max_opt,
                             pours: steps,
                             memo: memo_opt,
                         },
@@ -608,7 +654,7 @@ pub fn RecipesView(
                                             let recipe_name_for_del = recipe.name.clone();
                                             let total_water = recipe.ref_total_water_g();
                                             let ratio = recipe.ref_ratio_formatted();
-                                            let ref_yield = recipe.ref_yield_g;
+                                            let ref_yield_range = recipe.ref_yield_range_formatted();
                                             let ref_yield_ratio = recipe.ref_yield_ratio_formatted();
                                             let summary = recipe.pour_summary();
                                             let grind_summary = recipe.grind.summary();
@@ -640,11 +686,11 @@ pub fn RecipesView(
                                                         <span class="metric-chip">{format!("원두 {:.1}g", recipe.ref_coffee_g)}</span>
                                                         <span class="metric-chip">{format!("물 {total_water:.1}g")}</span>
                                                         <span class="metric-chip positive">{ratio}</span>
-                                                        {ref_yield.map(|y| view! {
+                                                        {ref_yield_range.map(|yr_text| view! {
                                                             <span class="metric-chip positive">
                                                                 {match ref_yield_ratio {
-                                                                    Some(yr) => format!("추출량 {y:.1}g ({yr})"),
-                                                                    None => format!("추출량 {y:.1}g"),
+                                                                    Some(yr) => format!("추출량 {yr_text} ({yr})"),
+                                                                    None => format!("추출량 {yr_text}"),
                                                                 }}
                                                             </span>
                                                         })}
@@ -816,17 +862,32 @@ pub fn RecipesView(
                             />
                         </div>
                         <div class="field">
-                            <label for="recipe-yield">"기준 최종 추출량 (g, 선택)"</label>
-                            <input
-                                id="recipe-yield"
-                                type="number"
-                                autocomplete="off"
-                                step="0.1"
-                                min="0.1"
-                                placeholder="예: 210 (레시피에 안내된 경우)"
-                                prop:value=move || ref_yield_g.get()
-                                on:input=move |ev| ref_yield_g.set(event_target_value(&ev))
-                            />
+                            <label for="recipe-yield-min">"기준 최종 추출량 (g, 선택)"</label>
+                            <div class="range-pair">
+                                <input
+                                    id="recipe-yield-min"
+                                    type="number"
+                                    autocomplete="off"
+                                    step="1"
+                                    min="1"
+                                    placeholder="최소"
+                                    aria-label="기준 최종 추출량 최소 (g)"
+                                    prop:value=move || ref_yield_min_g.get()
+                                    on:input=move |ev| ref_yield_min_g.set(event_target_value(&ev))
+                                />
+                                <span class="time-sep" aria-hidden="true">"~"</span>
+                                <input
+                                    id="recipe-yield-max"
+                                    type="number"
+                                    autocomplete="off"
+                                    step="1"
+                                    min="1"
+                                    placeholder="최대"
+                                    aria-label="기준 최종 추출량 최대 (g)"
+                                    prop:value=move || ref_yield_max_g.get()
+                                    on:input=move |ev| ref_yield_max_g.set(event_target_value(&ev))
+                                />
+                            </div>
                         </div>
                     </div>
 
@@ -846,82 +907,88 @@ pub fn RecipesView(
                             <strong>"분쇄도 및 물 온도 범위 (선택)"</strong>
                             <span class="hint-accent">"분쇄도는 사용 그라인더와 상관없이 EK43 또는 코만단테 C40 기준으로 작성해 주세요."</span>
                         </div>
-                        <div class="form-grid-2">
+                        <div class="form-grid-3">
                             <div class="field">
-                                <label for="grind-min">"분쇄도 최소 (EK43 / C40)"</label>
-                                <input
-                                    id="grind-min"
-                                    type="text"
-                                    autocomplete="off"
-                                    placeholder="예: C40 22 / EK43 7"
-                                    prop:value=move || grind_min_setting.get()
-                                    on:input=move |ev| grind_min_setting.set(event_target_value(&ev))
-                                />
+                                <label for="grind-min">"분쇄도 (EK43 / C40)"</label>
+                                <div class="range-pair">
+                                    <input
+                                        id="grind-min"
+                                        type="text"
+                                        autocomplete="off"
+                                        placeholder="최소"
+                                        aria-label="분쇄도 최소"
+                                        prop:value=move || grind_min_setting.get()
+                                        on:input=move |ev| grind_min_setting.set(event_target_value(&ev))
+                                    />
+                                    <span class="time-sep" aria-hidden="true">"~"</span>
+                                    <input
+                                        id="grind-max"
+                                        type="text"
+                                        autocomplete="off"
+                                        placeholder="최대"
+                                        aria-label="분쇄도 최대"
+                                        prop:value=move || grind_max_setting.get()
+                                        on:input=move |ev| grind_max_setting.set(event_target_value(&ev))
+                                    />
+                                </div>
                             </div>
                             <div class="field">
-                                <label for="grind-max">"분쇄도 최대 (EK43 / C40)"</label>
-                                <input
-                                    id="grind-max"
-                                    type="text"
-                                    autocomplete="off"
-                                    placeholder="예: C40 26 / EK43 8.5"
-                                    prop:value=move || grind_max_setting.get()
-                                    on:input=move |ev| grind_max_setting.set(event_target_value(&ev))
-                                />
+                                <label for="micron-min">"마이크론 (µm)"</label>
+                                <div class="range-pair">
+                                    <input
+                                        id="micron-min"
+                                        type="number"
+                                        autocomplete="off"
+                                        min="1"
+                                        step="1"
+                                        placeholder="최소"
+                                        aria-label="마이크론 최소"
+                                        prop:value=move || grind_min_micron.get()
+                                        on:input=move |ev| grind_min_micron.set(event_target_value(&ev))
+                                    />
+                                    <span class="time-sep" aria-hidden="true">"~"</span>
+                                    <input
+                                        id="micron-max"
+                                        type="number"
+                                        autocomplete="off"
+                                        min="1"
+                                        step="1"
+                                        placeholder="최대"
+                                        aria-label="마이크론 최대"
+                                        prop:value=move || grind_max_micron.get()
+                                        on:input=move |ev| grind_max_micron.set(event_target_value(&ev))
+                                    />
+                                </div>
                             </div>
                             <div class="field">
-                                <label for="micron-min">"마이크론 최소 (µm)"</label>
-                                <input
-                                    id="micron-min"
-                                    type="number"
-                                    autocomplete="off"
-                                    min="1"
-                                    step="1"
-                                    placeholder="예: 600"
-                                    prop:value=move || grind_min_micron.get()
-                                    on:input=move |ev| grind_min_micron.set(event_target_value(&ev))
-                                />
-                            </div>
-                            <div class="field">
-                                <label for="micron-max">"마이크론 최대 (µm)"</label>
-                                <input
-                                    id="micron-max"
-                                    type="number"
-                                    autocomplete="off"
-                                    min="1"
-                                    step="1"
-                                    placeholder="예: 750"
-                                    prop:value=move || grind_max_micron.get()
-                                    on:input=move |ev| grind_max_micron.set(event_target_value(&ev))
-                                />
-                            </div>
-                            <div class="field">
-                                <label for="temp-min">"물 온도 최소 (°C)"</label>
-                                <input
-                                    id="temp-min"
-                                    type="number"
-                                    autocomplete="off"
-                                    step="0.5"
-                                    min="0"
-                                    max="100"
-                                    placeholder="예: 90"
-                                    prop:value=move || temp_min_c.get()
-                                    on:input=move |ev| temp_min_c.set(event_target_value(&ev))
-                                />
-                            </div>
-                            <div class="field">
-                                <label for="temp-max">"물 온도 최대 (°C)"</label>
-                                <input
-                                    id="temp-max"
-                                    type="number"
-                                    autocomplete="off"
-                                    step="0.5"
-                                    min="0"
-                                    max="100"
-                                    placeholder="예: 93"
-                                    prop:value=move || temp_max_c.get()
-                                    on:input=move |ev| temp_max_c.set(event_target_value(&ev))
-                                />
+                                <label for="temp-min">"물 온도 (°C)"</label>
+                                <div class="range-pair">
+                                    <input
+                                        id="temp-min"
+                                        type="number"
+                                        autocomplete="off"
+                                        step="0.5"
+                                        min="0"
+                                        max="100"
+                                        placeholder="최소"
+                                        aria-label="물 온도 최소"
+                                        prop:value=move || temp_min_c.get()
+                                        on:input=move |ev| temp_min_c.set(event_target_value(&ev))
+                                    />
+                                    <span class="time-sep" aria-hidden="true">"~"</span>
+                                    <input
+                                        id="temp-max"
+                                        type="number"
+                                        autocomplete="off"
+                                        step="0.5"
+                                        min="0"
+                                        max="100"
+                                        placeholder="최대"
+                                        aria-label="물 온도 최대"
+                                        prop:value=move || temp_max_c.get()
+                                        on:input=move |ev| temp_max_c.set(event_target_value(&ev))
+                                    />
+                                </div>
                             </div>
                         </div>
                     </div>
@@ -1215,6 +1282,10 @@ fn format_input_num(value: f64) -> String {
     } else {
         format!("{value:.1}")
     }
+}
+
+fn format_input_int(value: f64) -> String {
+    format!("{:.0}", value.round())
 }
 
 fn non_empty(raw: String) -> Option<String> {

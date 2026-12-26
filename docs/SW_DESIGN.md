@@ -77,7 +77,7 @@ CofeStoryProject/
 | `grind` | `GrindSpec` | 분쇄도 최소/최대 및 마이크론(µm) 최소/최대 | 선택 |
 | `water_temp_min_c` / `max_c` | `Option<f64>` | 물 온도 범위 (°C) | 선택, `0..=100` |
 | `ref_coffee_g` | `f64` | 기준 커피 양 (g) | 고정 변수, `> 0` |
-| `ref_yield_g` | `Option<f64>` | 기준 최종 추출량 (g) | 선택, `> 0` (오차/수율비 기준) |
+| `ref_yield_g` / `ref_yield_max_g` | `Option<f64>` | 기준 최종 추출량 범위 (g, UI 정수 입력 `최소 ~ 최대`) | 선택, `> 0`, `min <= max` (범위 내 오차 `0.0g`) |
 | `pours` | `Vec<PourStep>` | 차수별 물량·간격·교반·스위치·구간온도 리스트 | 1~N차 유연 지원, 최소 1개 |
 | `memo` | `Option<String>` | 레시피 메모 | 선택 |
 | `created_at` | `DateTime<Utc>` | 생성 일시 | 동기화 기준 |

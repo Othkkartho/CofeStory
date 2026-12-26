@@ -143,6 +143,7 @@ mod tests {
             water_temp_max_c: Some(93.0),
             ref_coffee_g: 16.0,
             ref_yield_g: Some(208.0),
+            ref_yield_max_g: None,
             pours: vec![simple_pour(1, 45.0, 0), simple_pour(2, 195.0, 45)],
             memo: None,
         };

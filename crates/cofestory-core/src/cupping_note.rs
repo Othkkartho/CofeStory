@@ -515,16 +515,16 @@ impl CuppingNote {
         self.yield_ratio().map(|r| format_ratio(Some(r)))
     }
 
-    /// Difference between actual and reference beverage yield (`actual_yield_g - ref_yield_g`, g).
+    /// Difference between actual and reference beverage yield (`0.0` when inside `[min, max]`).
     pub fn yield_diff_g(&self, recipe: &Recipe) -> Option<f64> {
-        Some(self.actual_yield_g? - recipe.ref_yield_g?)
+        recipe.ref_yield_diff_g(self.actual_yield_g?)
     }
 
     /// Computes all derived brew metrics relative to the given base recipe.
     pub fn metrics(&self, recipe: &Recipe) -> BrewMetrics {
         BrewMetrics {
             ref_total_water_g: recipe.ref_total_water_g(),
-            ref_yield_g: recipe.ref_yield_g,
+            ref_yield_g: recipe.ref_yield_g.or(recipe.ref_yield_max_g),
             ref_ratio: recipe.ref_ratio(),
             actual_ratio: self.actual_ratio(),
             yield_ratio: self.yield_ratio(),

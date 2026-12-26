@@ -1173,6 +1173,17 @@ textarea:user-invalid {
   gap: 0.35rem;
 }
 
+.range-pair {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.range-pair input {
+  min-width: 0;
+}
+
 .time-pair input {
   text-align: center;
   font-variant-numeric: tabular-nums;

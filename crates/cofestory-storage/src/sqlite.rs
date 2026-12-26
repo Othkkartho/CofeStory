@@ -119,7 +119,7 @@ impl SqliteRepository {
     async fn get_recipe_including_deleted(&self, id: Uuid) -> Result<Option<Recipe>, StorageError> {
         let row = sqlx::query(
             "SELECT id, name, grinder, dripper, filter, is_switch_dripper, grind_json, \
-                    water_temp_min_c, water_temp_max_c, ref_coffee_g, ref_yield_g, pours_json, memo, \
+                    water_temp_min_c, water_temp_max_c, ref_coffee_g, ref_yield_g, ref_yield_max_g, pours_json, memo, \
                     created_at, updated_at, is_deleted \
              FROM recipes WHERE id = ?1",
         )
@@ -221,7 +221,7 @@ impl StorageRepository for SqliteRepository {
     async fn list_recipes(&self) -> Result<Vec<Recipe>, StorageError> {
         let rows = sqlx::query(
             "SELECT id, name, grinder, dripper, filter, is_switch_dripper, grind_json, \
-                    water_temp_min_c, water_temp_max_c, ref_coffee_g, ref_yield_g, pours_json, memo, \
+                    water_temp_min_c, water_temp_max_c, ref_coffee_g, ref_yield_g, ref_yield_max_g, pours_json, memo, \
                     created_at, updated_at, is_deleted \
              FROM recipes \
              WHERE is_deleted = 0 \
@@ -248,9 +248,9 @@ impl StorageRepository for SqliteRepository {
         sqlx::query(
             "INSERT INTO recipes \
              (id, name, grinder, dripper, filter, is_switch_dripper, grind_json, \
-              water_temp_min_c, water_temp_max_c, ref_coffee_g, ref_yield_g, pours_json, memo, \
+              water_temp_min_c, water_temp_max_c, ref_coffee_g, ref_yield_g, ref_yield_max_g, pours_json, memo, \
               created_at, updated_at, is_deleted) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
         )
         .bind(recipe.id.to_string())
         .bind(&recipe.name)
@@ -263,6 +263,7 @@ impl StorageRepository for SqliteRepository {
         .bind(recipe.water_temp_max_c)
         .bind(recipe.ref_coffee_g)
         .bind(recipe.ref_yield_g)
+        .bind(recipe.ref_yield_max_g)
         .bind(pours_json)
         .bind(&recipe.memo)
         .bind(recipe.created_at.to_rfc3339())
@@ -289,8 +290,8 @@ impl StorageRepository for SqliteRepository {
             "UPDATE recipes \
              SET name = ?1, grinder = ?2, dripper = ?3, filter = ?4, is_switch_dripper = ?5, \
                  grind_json = ?6, water_temp_min_c = ?7, water_temp_max_c = ?8, \
-                 ref_coffee_g = ?9, ref_yield_g = ?10, pours_json = ?11, memo = ?12, updated_at = ?13 \
-             WHERE id = ?14 AND is_deleted = 0",
+                 ref_coffee_g = ?9, ref_yield_g = ?10, ref_yield_max_g = ?11, pours_json = ?12, memo = ?13, updated_at = ?14 \
+             WHERE id = ?15 AND is_deleted = 0",
         )
         .bind(&recipe.name)
         .bind(recipe.grinder.as_deref().unwrap_or(""))
@@ -302,6 +303,7 @@ impl StorageRepository for SqliteRepository {
         .bind(recipe.water_temp_max_c)
         .bind(recipe.ref_coffee_g)
         .bind(recipe.ref_yield_g)
+        .bind(recipe.ref_yield_max_g)
         .bind(pours_json)
         .bind(&recipe.memo)
         .bind(recipe.updated_at.to_rfc3339())
@@ -986,7 +988,7 @@ impl StorageRepository for SqliteRepository {
     async fn export_snapshot(&self) -> Result<SyncSnapshot, StorageError> {
         let recipe_rows = sqlx::query(
             "SELECT id, name, grinder, dripper, filter, is_switch_dripper, grind_json, \
-                    water_temp_min_c, water_temp_max_c, ref_coffee_g, ref_yield_g, pours_json, memo, \
+                    water_temp_min_c, water_temp_max_c, ref_coffee_g, ref_yield_g, ref_yield_max_g, pours_json, memo, \
                     created_at, updated_at, is_deleted \
              FROM recipes ORDER BY created_at ASC",
         )
@@ -1177,9 +1179,9 @@ impl StorageRepository for SqliteRepository {
             sqlx::query(
                 "INSERT INTO recipes \
                  (id, name, grinder, dripper, filter, is_switch_dripper, grind_json, \
-                  water_temp_min_c, water_temp_max_c, ref_coffee_g, ref_yield_g, pours_json, memo, \
+                  water_temp_min_c, water_temp_max_c, ref_coffee_g, ref_yield_g, ref_yield_max_g, pours_json, memo, \
                   created_at, updated_at, is_deleted) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17) \
                  ON CONFLICT(id) DO UPDATE SET \
                    name = excluded.name, \
                    grinder = excluded.grinder, \
@@ -1191,6 +1193,7 @@ impl StorageRepository for SqliteRepository {
                    water_temp_max_c = excluded.water_temp_max_c, \
                    ref_coffee_g = excluded.ref_coffee_g, \
                    ref_yield_g = excluded.ref_yield_g, \
+                   ref_yield_max_g = excluded.ref_yield_max_g, \
                    pours_json = excluded.pours_json, \
                    memo = excluded.memo, \
                    created_at = excluded.created_at, \
@@ -1208,6 +1211,7 @@ impl StorageRepository for SqliteRepository {
             .bind(recipe.water_temp_max_c)
             .bind(recipe.ref_coffee_g)
             .bind(recipe.ref_yield_g)
+            .bind(recipe.ref_yield_max_g)
             .bind(pours_json)
             .bind(&recipe.memo)
             .bind(recipe.created_at.to_rfc3339())
@@ -1337,6 +1341,7 @@ fn row_to_recipe(row: SqliteRow) -> Result<Recipe, StorageError> {
         water_temp_max_c: row.try_get("water_temp_max_c")?,
         ref_coffee_g: row.try_get("ref_coffee_g")?,
         ref_yield_g: row.try_get("ref_yield_g")?,
+        ref_yield_max_g: row.try_get("ref_yield_max_g")?,
         pours: serde_json::from_str::<Vec<PourStep>>(&pours_json)?,
         memo: row.try_get("memo")?,
         created_at: parse_datetime("recipes.created_at", &created_str)?,

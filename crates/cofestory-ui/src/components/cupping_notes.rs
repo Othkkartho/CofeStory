@@ -503,7 +503,7 @@ pub fn CuppingNotesView(
         let yield_ratio = ay_opt
             .filter(|_| ac > 0.0)
             .map(|y| format!("1 : {:.1}", y / ac));
-        let yield_diff = ay_opt.zip(base.ref_yield_g).map(|(ay, ry)| ay - ry);
+        let yield_diff = ay_opt.and_then(|ay| base.ref_yield_diff_g(ay));
         let coffee_diff = ac - base.ref_coffee_g;
         let water_diff = aw - base.ref_total_water_g();
         let ratio = if ac > 0.0 {
@@ -518,7 +518,7 @@ pub fn CuppingNotesView(
             coffee_diff,
             water_diff,
             yield_diff,
-            base.ref_yield_g,
+            base.ref_yield_range_formatted(),
         ))
     });
 
@@ -1378,7 +1378,7 @@ pub fn CuppingNotesView(
                                 <span class="metric-chip warn">{format!("추출량 오차 {}", format_signed_diff_g(yd))}</span>
                             })}
                             {ref_yield.filter(|_| y_diff.is_none()).map(|ry| view! {
-                                <span class="metric-chip">{format!("레시피 추출량 {ry:.1}g")}</span>
+                                <span class="metric-chip">{format!("레시피 추출량 {ry}")}</span>
                             })}
                         </div>
                     })}

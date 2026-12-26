@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Auto-dismissing toast notifications**: fixed top-right status notifications auto-dismiss (4s success / 6s error, pausing on hover/focus) and immediately clear when switching tabs or entering/leaving editor views.
 
 ### Changed
+- **Compact `min ~ max` range inputs in Recipes**: replaced stacked min/max fields for grind setting, micron, and water temperature with a single compact 3-column row (`최소 ~ 최대`), and added integer **`ref_yield_g` ~ `ref_yield_max_g`** range support (`0006_v0_2_3_recipe_yield_max.sql`) with range-aware yield ratio and difference calculation (`0.0g` when inside `[min, max]`).
 - **Nested sidebar navigation**: split `기물/원두` into collapsible sub-tabs **`기물 관리`** and **`원두 관리`** (with 7-item responsive mobile bottom nav).
 - **Clean list-first ↔ dedicated editor views**: Recipes, Coffee Notes, Equipment, and Beans show only search & list by default; clicking `+ ... 추가` or `수정`/`복제` opens a dedicated editor screen (`← 목록으로`).
 - **Disabled browser input history popups**: added `autocomplete="off"` across forms and non-password inputs (only persistent DB-backed `RoasteryComboBox` and equipment comboboxes provide reuse suggestions).

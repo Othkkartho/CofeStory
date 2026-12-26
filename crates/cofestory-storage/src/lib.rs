@@ -49,6 +49,7 @@ mod tests {
             water_temp_max_c: Some(93.0),
             ref_coffee_g: 16.0,
             ref_yield_g: Some(210.0),
+            ref_yield_max_g: None,
             pours: vec![
                 PourStep {
                     agitate: true,
@@ -154,6 +155,7 @@ mod tests {
                     water_temp_max_c: Some(92.0),
                     ref_coffee_g: 16.0,
                     ref_yield_g: Some(205.0),
+                    ref_yield_max_g: None,
                     pours: recipe.pours.clone(),
                     memo: Some("Updated".to_string()),
                 },

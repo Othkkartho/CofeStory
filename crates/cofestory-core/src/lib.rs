@@ -69,6 +69,7 @@ mod tests {
                 water_temp_max_c: Some(93.0),
                 ref_coffee_g: 16.0,
                 ref_yield_g: Some(210.0),
+                ref_yield_max_g: None,
                 pours: vec![
                     PourStep {
                         agitate: true,
@@ -135,6 +136,7 @@ mod tests {
                 water_temp_max_c: None,
                 ref_coffee_g: 15.0,
                 ref_yield_g: None,
+                ref_yield_max_g: None,
                 pours: vec![simple_pour(1, 225.5, 0)],
                 memo: None,
             },
@@ -165,6 +167,7 @@ mod tests {
                 water_temp_max_c: None,
                 ref_coffee_g: 15.0,
                 ref_yield_g: None,
+                ref_yield_max_g: None,
                 pours: vec![simple_pour(1, 240.0, 0)],
                 memo: None,
             },
@@ -189,6 +192,7 @@ mod tests {
                 water_temp_max_c: Some(90.0),
                 ref_coffee_g: 15.0,
                 ref_yield_g: None,
+                ref_yield_max_g: None,
                 pours: vec![simple_pour(1, 240.0, 0)],
                 memo: None,
             },
@@ -213,6 +217,7 @@ mod tests {
                 water_temp_max_c: None,
                 ref_coffee_g: 15.0,
                 ref_yield_g: None,
+                ref_yield_max_g: None,
                 pours: vec![simple_pour(1, 50.0, 30)],
                 memo: None,
             },
@@ -668,6 +673,7 @@ mod tests {
                 water_temp_max_c: None,
                 ref_coffee_g: 15.0,
                 ref_yield_g: Some(-10.0),
+                ref_yield_max_g: None,
                 pours: vec![simple_pour(1, 240.0, 0)],
                 memo: None,
             },
@@ -729,5 +735,66 @@ mod tests {
         assert_eq!(report.roasteries_total, 1);
         assert_eq!(report.roasteries_updated_from_remote, 1);
         assert!(merged.roasteries[0].is_deleted);
+    }
+
+    #[test]
+    fn recipe_yield_range_validation_formatting_and_diff() {
+        let now = sample_time();
+        let bad = Recipe::from_create_request(
+            CreateRecipeRequest {
+                name: "Bad Yield Range".to_string(),
+                grinder: None,
+                dripper: "V60".to_string(),
+                filter: None,
+                is_switch_dripper: false,
+                grind: GrindSpec::default(),
+                water_temp_min_c: None,
+                water_temp_max_c: None,
+                ref_coffee_g: 16.0,
+                ref_yield_g: Some(230.0),
+                ref_yield_max_g: Some(200.0),
+                pours: vec![simple_pour(1, 240.0, 0)],
+                memo: None,
+            },
+            now,
+        );
+        assert!(matches!(
+            bad,
+            Err(CoreError::InvalidRange {
+                field: "ref_yield_g"
+            })
+        ));
+
+        let recipe = Recipe::from_create_request(
+            CreateRecipeRequest {
+                name: "Range Recipe".to_string(),
+                grinder: None,
+                dripper: "V60".to_string(),
+                filter: None,
+                is_switch_dripper: false,
+                grind: GrindSpec::default(),
+                water_temp_min_c: Some(90.0),
+                water_temp_max_c: Some(93.0),
+                ref_coffee_g: 16.0,
+                ref_yield_g: Some(200.0),
+                ref_yield_max_g: Some(220.0),
+                pours: vec![simple_pour(1, 240.0, 0)],
+                memo: None,
+            },
+            now,
+        )
+        .unwrap();
+
+        assert_eq!(
+            recipe.ref_yield_range_formatted().as_deref(),
+            Some("200~220g")
+        );
+        assert_eq!(
+            recipe.ref_yield_ratio_formatted().as_deref(),
+            Some("1 : 12.5~13.8")
+        );
+        assert_eq!(recipe.ref_yield_diff_g(195.0), Some(-5.0));
+        assert_eq!(recipe.ref_yield_diff_g(210.0), Some(0.0));
+        assert_eq!(recipe.ref_yield_diff_g(228.0), Some(8.0));
     }
 }
