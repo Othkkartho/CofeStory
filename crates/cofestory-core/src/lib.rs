@@ -288,6 +288,7 @@ mod tests {
                     acidity: 4.5,
                     sweetness: 4.0,
                     bitterness: 2.0,
+                    body: 3.5,
                     overall_score: 88.5,
                 },
                 tasting_notes: Some("Jasmine, peach".to_string()),
@@ -309,6 +310,24 @@ mod tests {
         );
         assert!((metrics.overall_score - 88.5).abs() < 1e-6);
         assert!((metrics.taste_average - 3.5).abs() < 1e-6);
+        assert_eq!(
+            note.scores.as_taste_axes(),
+            [
+                ("아로마", 3.5),
+                ("산미", 4.5),
+                ("단맛", 4.0),
+                ("쓴맛", 2.0),
+                ("바디감", 3.5),
+            ]
+        );
+        let bad_body = CuppingScores {
+            body: 5.5,
+            ..CuppingScores::default()
+        };
+        assert!(matches!(
+            bad_body.validate(),
+            Err(CoreError::InvalidScore { field: "body", .. })
+        ));
         assert!((note.yield_ratio().unwrap() - 13.0).abs() < 1e-6);
         assert_eq!(note.yield_ratio_formatted().as_deref(), Some("1 : 13.0"));
         assert_eq!(format_signed_diff_g(metrics.coffee_diff_g), "+0.5g");
@@ -664,12 +683,13 @@ mod tests {
         .unwrap();
         assert!(single_clears.blend_components.is_empty());
 
-        // Legacy CuppingScores JSON without aroma defaults aroma to 3.0
+        // Legacy CuppingScores JSON without aroma/body defaults both to 3.0
         let legacy: CuppingScores = serde_json::from_str(
             r#"{"acidity":4.0,"sweetness":3.5,"bitterness":2.0,"overall_score":86.0}"#,
         )
         .unwrap();
         assert!((legacy.aroma - 3.0).abs() < 1e-6);
+        assert!((legacy.body - 3.0).abs() < 1e-6);
 
         // NoteSortBy round-trip
         for sort in NoteSortBy::all() {

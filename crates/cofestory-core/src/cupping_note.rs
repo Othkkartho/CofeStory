@@ -166,7 +166,7 @@ const fn default_overall_score() -> f64 {
     80.0
 }
 
-/// Coffee evaluation scores (4 sensory axes `1.0..=5.0` + 100-point overall score).
+/// Coffee evaluation scores (5 sensory axes `1.0..=5.0` + 100-point overall score).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct CuppingScores {
     #[serde(default = "default_taste_score")]
@@ -174,6 +174,8 @@ pub struct CuppingScores {
     pub acidity: f64,
     pub sweetness: f64,
     pub bitterness: f64,
+    #[serde(default = "default_taste_score")]
+    pub body: f64,
     #[serde(default = "default_overall_score")]
     pub overall_score: f64,
 }
@@ -185,6 +187,7 @@ impl Default for CuppingScores {
             acidity: default_taste_score(),
             sweetness: default_taste_score(),
             bitterness: default_taste_score(),
+            body: default_taste_score(),
             overall_score: default_overall_score(),
         }
     }
@@ -198,6 +201,7 @@ impl CuppingScores {
             ("acidity", self.acidity),
             ("sweetness", self.sweetness),
             ("bitterness", self.bitterness),
+            ("body", self.body),
         ] {
             if !value.is_finite() || !(1.0..=5.0).contains(&value) {
                 return Err(CoreError::InvalidScore { field, value });
@@ -211,18 +215,19 @@ impl CuppingScores {
         Ok(())
     }
 
-    /// Mean of the four sensory axes (`1.0..=5.0`).
+    /// Mean of the five sensory axes (`1.0..=5.0`).
     pub fn taste_average(&self) -> f64 {
-        (self.aroma + self.acidity + self.sweetness + self.bitterness) / 4.0
+        (self.aroma + self.acidity + self.sweetness + self.bitterness + self.body) / 5.0
     }
 
-    /// Ordered Korean labels and score values for the 4-axis taste radar chart.
-    pub fn as_taste_axes(&self) -> [(&'static str, f64); 4] {
+    /// Ordered Korean labels and score values for the 5-axis taste radar chart.
+    pub fn as_taste_axes(&self) -> [(&'static str, f64); 5] {
         [
-            ("향", self.aroma),
+            ("아로마", self.aroma),
             ("산미", self.acidity),
             ("단맛", self.sweetness),
             ("쓴맛", self.bitterness),
+            ("바디감", self.body),
         ]
     }
 }

@@ -101,6 +101,7 @@ pub fn CuppingNotesView(
     let acidity_str = RwSignal::new("3".to_string());
     let sweetness_str = RwSignal::new("3".to_string());
     let bitterness_str = RwSignal::new("3".to_string());
+    let body_str = RwSignal::new("3".to_string());
 
     let tasting_notes = RwSignal::new(String::new());
     let cupping_memo = RwSignal::new(String::new());
@@ -363,6 +364,12 @@ pub fn CuppingNotesView(
             .parse::<f64>()
             .unwrap_or(3.0)
             .clamp(1.0, 5.0),
+        body: body_str
+            .get()
+            .trim()
+            .parse::<f64>()
+            .unwrap_or(3.0)
+            .clamp(1.0, 5.0),
         overall_score: overall_score_str
             .get()
             .trim()
@@ -444,6 +451,7 @@ pub fn CuppingNotesView(
             acidity_str.set("3".to_string());
             sweetness_str.set("3".to_string());
             bitterness_str.set("3".to_string());
+            body_str.set("3".to_string());
             tasting_notes.set(String::new());
             cupping_memo.set(String::new());
             show_form.set(true);
@@ -478,6 +486,7 @@ pub fn CuppingNotesView(
         acidity_str.set("3".to_string());
         sweetness_str.set("3".to_string());
         bitterness_str.set("3".to_string());
+        body_str.set("3".to_string());
         tasting_notes.set(String::new());
         cupping_memo.set(String::new());
         show_form.set(true);
@@ -564,6 +573,7 @@ pub fn CuppingNotesView(
         acidity_str.set(format_num(note.scores.acidity));
         sweetness_str.set(format_num(note.scores.sweetness));
         bitterness_str.set(format_num(note.scores.bitterness));
+        body_str.set(format_num(note.scores.body));
         tasting_notes.set(note.tasting_notes.unwrap_or_default());
         cupping_memo.set(note.cupping_memo.unwrap_or_default());
         show_form.set(true);
@@ -766,7 +776,7 @@ pub fn CuppingNotesView(
         let Some(ov) = parse_score(&overall_score_str.get_untracked(), "종합", 0.0, 100.0) else {
             return;
         };
-        let Some(ar_sc) = parse_score(&aroma_str.get_untracked(), "향", 1.0, 5.0) else {
+        let Some(ar_sc) = parse_score(&aroma_str.get_untracked(), "아로마", 1.0, 5.0) else {
             return;
         };
         let Some(ac_sc) = parse_score(&acidity_str.get_untracked(), "산미", 1.0, 5.0) else {
@@ -778,11 +788,16 @@ pub fn CuppingNotesView(
         let Some(bi_sc) = parse_score(&bitterness_str.get_untracked(), "쓴맛", 1.0, 5.0) else {
             return;
         };
+        let Some(bo_sc) = parse_score(&body_str.get_untracked(), "바디감(무게감)", 1.0, 5.0)
+        else {
+            return;
+        };
         let sc = CuppingScores {
             aroma: ar_sc,
             acidity: ac_sc,
             sweetness: sw_sc,
             bitterness: bi_sc,
+            body: bo_sc,
             overall_score: ov,
         };
 
@@ -899,7 +914,7 @@ pub fn CuppingNotesView(
                     <div class="page-header">
                         <div>
                             <h1>"커피 노트"</h1>
-                            <p>"보유 중인 원두와 레시피를 선택해 추출 변수와 향·맛 평가를 간결하게 기록합니다."</p>
+                            <p>"보유 중인 원두와 레시피를 선택해 추출 변수와 아로마·맛·바디감 평가를 간결하게 기록합니다."</p>
                         </div>
                         <button type="button" class="btn btn-primary" on:click=open_create>
                             "+ 새 커피 노트"
@@ -1082,10 +1097,11 @@ pub fn CuppingNotesView(
 
                                                         <div class="metric-strip">
                                                             <span class="metric-chip positive">{format!("종합 {}", format_num(scores.overall_score))}</span>
-                                                            <span class="metric-chip">{format!("향 {}", format_num(scores.aroma))}</span>
+                                                            <span class="metric-chip">{format!("아로마 {}", format_num(scores.aroma))}</span>
                                                             <span class="metric-chip">{format!("산미 {}", format_num(scores.acidity))}</span>
                                                             <span class="metric-chip">{format!("단맛 {}", format_num(scores.sweetness))}</span>
                                                             <span class="metric-chip">{format!("쓴맛 {}", format_num(scores.bitterness))}</span>
+                                                            <span class="metric-chip">{format!("바디감(무게감) {}", format_num(scores.body))}</span>
                                                         </div>
 
                                                         {note.cupping_memo.map(|m| view! {
@@ -1138,7 +1154,7 @@ pub fn CuppingNotesView(
                 <div class="editor-header">
                     <div>
                         <h1>{move || if editing_id.get().is_some() { "커피 노트 수정" } else { "새 커피 노트 작성" }}</h1>
-                        <p>"보유 중인 원두와 레시피를 선택해 실제 추출 변수와 향·맛 평가를 기록합니다."</p>
+                        <p>"보유 중인 원두와 레시피를 선택해 실제 추출 변수와 아로마·맛·바디감 평가를 기록합니다."</p>
                     </div>
                     <button type="button" class="btn" on:click=close_editor>
                         "← 목록으로"
@@ -1380,9 +1396,9 @@ pub fn CuppingNotesView(
                         </div>
                     })}
 
-                    // Group 5: Numeric Scores (Overall + 4 axes: 향, 산미, 단맛, 쓴맛) + Live 4-Axis Radar Chart
+                    // Group 5: Numeric Scores (Overall + 5 axes: 아로마, 산미, 단맛, 쓴맛, 바디감(무게감)) + Live 5-Axis Radar Chart
                     <div class="note-layout">
-                        <div class="stack">
+                        <div class="form-grid-2">
                             <div class="field">
                                 <label for="note-overall-score">"종합 점수 (0 ~ 100)"</label>
                                 <input
@@ -1398,63 +1414,75 @@ pub fn CuppingNotesView(
                                     on:input=move |ev| overall_score_str.set(event_target_value(&ev))
                                 />
                             </div>
-                            <div class="form-grid-2">
-                                <div class="field">
-                                    <label for="note-score-aroma">"향 (1 ~ 5)"</label>
-                                    <input
-                                        id="note-score-aroma"
-                                        type="number"
-                                        autocomplete="off"
-                                        min="1"
-                                        max="5"
-                                        step="0.5"
-                                        required
-                                        prop:value=move || aroma_str.get()
-                                        on:input=move |ev| aroma_str.set(event_target_value(&ev))
-                                    />
-                                </div>
-                                <div class="field">
-                                    <label for="note-score-acidity">"산미 (1 ~ 5)"</label>
-                                    <input
-                                        id="note-score-acidity"
-                                        type="number"
-                                        autocomplete="off"
-                                        min="1"
-                                        max="5"
-                                        step="0.5"
-                                        required
-                                        prop:value=move || acidity_str.get()
-                                        on:input=move |ev| acidity_str.set(event_target_value(&ev))
-                                    />
-                                </div>
-                                <div class="field">
-                                    <label for="note-score-sweetness">"단맛 (1 ~ 5)"</label>
-                                    <input
-                                        id="note-score-sweetness"
-                                        type="number"
-                                        autocomplete="off"
-                                        min="1"
-                                        max="5"
-                                        step="0.5"
-                                        required
-                                        prop:value=move || sweetness_str.get()
-                                        on:input=move |ev| sweetness_str.set(event_target_value(&ev))
-                                    />
-                                </div>
-                                <div class="field">
-                                    <label for="note-score-bitterness">"쓴맛 (1 ~ 5)"</label>
-                                    <input
-                                        id="note-score-bitterness"
-                                        type="number"
-                                        autocomplete="off"
-                                        min="1"
-                                        max="5"
-                                        step="0.5"
-                                        required
-                                        prop:value=move || bitterness_str.get()
-                                        on:input=move |ev| bitterness_str.set(event_target_value(&ev))
-                                    />
-                                </div>
+                            <div class="field">
+                                <label for="note-score-aroma">"아로마 (1 ~ 5)"</label>
+                                <input
+                                    id="note-score-aroma"
+                                    type="number"
+                                    autocomplete="off"
+                                    min="1"
+                                    max="5"
+                                    step="0.5"
+                                    required
+                                    prop:value=move || aroma_str.get()
+                                    on:input=move |ev| aroma_str.set(event_target_value(&ev))
+                                />
+                            </div>
+                            <div class="field">
+                                <label for="note-score-acidity">"산미 (1 ~ 5)"</label>
+                                <input
+                                    id="note-score-acidity"
+                                    type="number"
+                                    autocomplete="off"
+                                    min="1"
+                                    max="5"
+                                    step="0.5"
+                                    required
+                                    prop:value=move || acidity_str.get()
+                                    on:input=move |ev| acidity_str.set(event_target_value(&ev))
+                                />
+                            </div>
+                            <div class="field">
+                                <label for="note-score-sweetness">"단맛 (1 ~ 5)"</label>
+                                <input
+                                    id="note-score-sweetness"
+                                    type="number"
+                                    autocomplete="off"
+                                    min="1"
+                                    max="5"
+                                    step="0.5"
+                                    required
+                                    prop:value=move || sweetness_str.get()
+                                    on:input=move |ev| sweetness_str.set(event_target_value(&ev))
+                                />
+                            </div>
+                            <div class="field">
+                                <label for="note-score-bitterness">"쓴맛 (1 ~ 5)"</label>
+                                <input
+                                    id="note-score-bitterness"
+                                    type="number"
+                                    autocomplete="off"
+                                    min="1"
+                                    max="5"
+                                    step="0.5"
+                                    required
+                                    prop:value=move || bitterness_str.get()
+                                    on:input=move |ev| bitterness_str.set(event_target_value(&ev))
+                                />
+                            </div>
+                            <div class="field">
+                                <label for="note-score-body">"바디감(무게감) (1 ~ 5)"</label>
+                                <input
+                                    id="note-score-body"
+                                    type="number"
+                                    autocomplete="off"
+                                    min="1"
+                                    max="5"
+                                    step="0.5"
+                                    required
+                                    prop:value=move || body_str.get()
+                                    on:input=move |ev| body_str.set(event_target_value(&ev))
+                                />
                             </div>
                         </div>
                         {move || view! { <RadarChart scores=parsed_scores.get() /> }}
@@ -1626,10 +1654,11 @@ pub fn CuppingNotesView(
                         <div class="note-layout">
                             <div class="metric-strip">
                                 <span class="metric-chip positive">{format!("종합 {}", format_num(scores.overall_score))}</span>
-                                <span class="metric-chip">{format!("향 {}", format_num(scores.aroma))}</span>
+                                <span class="metric-chip">{format!("아로마 {}", format_num(scores.aroma))}</span>
                                 <span class="metric-chip">{format!("산미 {}", format_num(scores.acidity))}</span>
                                 <span class="metric-chip">{format!("단맛 {}", format_num(scores.sweetness))}</span>
                                 <span class="metric-chip">{format!("쓴맛 {}", format_num(scores.bitterness))}</span>
+                                <span class="metric-chip">{format!("바디감(무게감) {}", format_num(scores.body))}</span>
                             </div>
                             <RadarChart scores=scores />
                         </div>

@@ -111,6 +111,7 @@ mod tests {
                 acidity: 4.5,
                 sweetness: 4.0,
                 bitterness: 2.0,
+                body: 3.5,
                 overall_score: 88.5,
             },
             tasting_notes: Some("Bergamot, white peach".to_string()),

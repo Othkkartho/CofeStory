@@ -3,12 +3,12 @@ use std::f64::consts::PI;
 use cofestory_core::CuppingScores;
 use leptos::prelude::*;
 
-/// Pure 4-axis SVG radar chart visualizing 향, 산미, 단맛, 쓴맛 (`1.0..=5.0`).
+/// Pure 5-axis SVG pentagon radar chart visualizing 아로마, 산미, 단맛, 쓴맛, 바디감(무게감) (`1.0..=5.0`).
 #[component]
 pub fn RadarChart(scores: CuppingScores) -> impl IntoView {
-    let cx = 130.0_f64;
-    let cy = 112.0_f64;
-    let radius = 64.0_f64;
+    let cx = 140.0_f64;
+    let cy = 118.0_f64;
+    let radius = 62.0_f64;
     let axes = scores.as_taste_axes();
     let count = axes.len();
 
@@ -43,8 +43,13 @@ pub fn RadarChart(scores: CuppingScores) -> impl IntoView {
         .join(" ");
 
     let aria_summary = format!(
-        "종합 {:.1}점, 향 {:.1}, 산미 {:.1}, 단맛 {:.1}, 쓴맛 {:.1}",
-        scores.overall_score, scores.aroma, scores.acidity, scores.sweetness, scores.bitterness
+        "종합 {:.1}점, 아로마 {:.1}, 산미 {:.1}, 단맛 {:.1}, 쓴맛 {:.1}, 바디감(무게감) {:.1}",
+        scores.overall_score,
+        scores.aroma,
+        scores.acidity,
+        scores.sweetness,
+        scores.bitterness,
+        scores.body
     );
 
     view! {
@@ -55,7 +60,7 @@ pub fn RadarChart(scores: CuppingScores) -> impl IntoView {
             </div>
             <svg
                 class="radar-svg"
-                viewBox="0 0 260 225"
+                viewBox="0 0 280 232"
                 role="img"
                 aria-label=format!("커피 평가 차트: {aria_summary}")
             >
@@ -71,8 +76,8 @@ pub fn RadarChart(scores: CuppingScores) -> impl IntoView {
                         let angle = -PI / 2.0 + (2.0 * PI * i as f64 / count as f64);
                         let x2 = cx + radius * angle.cos();
                         let y2 = cy + radius * angle.sin();
-                        let lx = cx + (radius + 32.0) * angle.cos();
-                        let ly = cy + (radius + 20.0) * angle.sin();
+                        let lx = cx + (radius + 34.0) * angle.cos();
+                        let ly = cy + (radius + 22.0) * angle.sin();
                         let (label, val) = axes[i];
                         view! {
                             <line

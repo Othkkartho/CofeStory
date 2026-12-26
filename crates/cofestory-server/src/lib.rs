@@ -260,6 +260,7 @@ mod tests {
                 acidity: 4.5,
                 sweetness: 4.0,
                 bitterness: 2.0,
+                body: 3.5,
                 overall_score: 89.0,
             },
             tasting_notes: Some("Floral".to_string()),

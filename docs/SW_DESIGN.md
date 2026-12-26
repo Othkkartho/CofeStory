@@ -131,7 +131,7 @@ CofeStoryProject/
 | `total_time_sec` | `Option<u32>` | 총 추출 시간 (초) | 브루잉 타이머 연동 가능 |
 | `actual_coffee_g` | `f64` | 사용된 커피 양 (g) | 오차 계산용, `> 0` |
 | `actual_water_g` | `f64` | 부은 총 물량 (g) | 오차 계산용, `> 0` |
-| `scores` | `CuppingScores` | 맛 평가 (`향`, `산미`, `단맛`, `쓴맛` `1.0..=5.0`) + **종합 점수 (`0.0..=100.0`)** | 4축 레이더 차트 |
+| `scores` | `CuppingScores` | 맛 평가 (`아로마`, `산미`, `단맛`, `쓴맛`, `바디감(무게감)` `1.0..=5.0`) + **종합 점수 (`0.0..=100.0`)** | 5축 레이더 차트 |
 | `tasting_notes` | `Option<String>` | 향미 노트 (직접 기록, 플레이버 휠은 별도 참고 탭) | 선택 |
 | `cupping_memo` | `Option<String>` | 커핑 메모 | 선택 |
 | `actual_grinder` / `actual_filter` | `Option<String>` | 사용 그라인더 / 필터 | 선택 (자동 저장) |
@@ -144,9 +144,9 @@ CofeStoryProject/
 
 **`CuppingScores` 구조체:**
 
-* `aroma` (향, 기본 `3.0`), `acidity` (산미), `sweetness` (단맛), `bitterness` (쓴맛): 각 `1.0..=5.0` (UI 0.5점 단위)
+* `aroma` (아로마, 기본 `3.0`), `acidity` (산미), `sweetness` (단맛), `bitterness` (쓴맛), `body` (바디감/무게감, 기본 `3.0`): 각 `1.0..=5.0` (UI 0.5점 단위)
 * `overall_score` (종합 점수): `0.0..=100.0` (100점 만점, 기본 `80.0`)
-* 파생 계산: `taste_average()` (4개 항목 평균), `as_taste_axes()` (4축 레이더 차트용 좌표)
+* 파생 계산: `taste_average()` (5개 항목 평균), `as_taste_axes()` (5축 오각형 레이더 차트용 좌표)
 
 **자동 계산 파생 필드 (Core 로직, DB 비저장):**
 

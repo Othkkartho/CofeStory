@@ -1679,6 +1679,7 @@ fn parse_scores(raw: &str) -> Result<CuppingScores, StorageError> {
         acidity: get("acidity"),
         sweetness: get("sweetness"),
         bitterness: get("bitterness"),
+        body: get("body"),
         overall_score: (legacy_overall * 20.0).clamp(0.0, 100.0),
     })
 }
