@@ -5,6 +5,7 @@ pub mod cupping_note;
 pub mod equipment;
 pub mod error;
 pub mod recipe;
+pub mod roastery;
 pub mod sync;
 
 pub use bean::{Bean, BeanType, BlendComponent, CreateBeanRequest, UpdateBeanRequest};
@@ -21,6 +22,7 @@ pub use recipe::{
     CreateRecipeRequest, GrindSpec, PourSchedulePoint, PourStep, Recipe, SwitchState,
     UpdateRecipeRequest,
 };
+pub use roastery::{CreateRoasteryRequest, Roastery, UpdateRoasteryRequest};
 pub use sync::{
     CloudBackendConfig, HealthStatus, SyncMergeReport, SyncResultDto, SyncSnapshot, merge_lww,
 };
@@ -398,6 +400,7 @@ mod tests {
             cupping_notes: Vec::new(),
             equipment: vec![eq.clone()],
             beans: vec![bean_local],
+            roasteries: Vec::new(),
         };
         let remote = SyncSnapshot {
             schema_version: SyncSnapshot::CURRENT_SCHEMA_VERSION,
@@ -406,6 +409,7 @@ mod tests {
             cupping_notes: Vec::new(),
             equipment: vec![grinder],
             beans: vec![bean_remote],
+            roasteries: Vec::new(),
         };
 
         let (merged, report) = merge_lww(&local, &remote);
@@ -440,6 +444,7 @@ mod tests {
             cupping_notes: Vec::new(),
             equipment: Vec::new(),
             beans: Vec::new(),
+            roasteries: Vec::new(),
         };
         let remote = SyncSnapshot {
             schema_version: 2,
@@ -448,6 +453,7 @@ mod tests {
             cupping_notes: Vec::new(),
             equipment: Vec::new(),
             beans: Vec::new(),
+            roasteries: Vec::new(),
         };
 
         let (merged, report) = merge_lww(&local, &remote);
@@ -674,5 +680,54 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn roastery_validation_update_soft_delete_and_lww_merge() {
+        let now = sample_time();
+        assert!(matches!(
+            Roastery::from_create_request(
+                CreateRoasteryRequest {
+                    name: "   ".to_string()
+                },
+                now
+            ),
+            Err(CoreError::EmptyField {
+                field: "roastery.name"
+            })
+        ));
+
+        let mut r = Roastery::from_create_request(
+            CreateRoasteryRequest {
+                name: "  Momos Coffee  ".to_string(),
+            },
+            now,
+        )
+        .unwrap();
+        assert_eq!(r.name, "Momos Coffee");
+
+        let t2 = now + Duration::seconds(10);
+        r.apply_update(
+            UpdateRoasteryRequest {
+                name: "Momos Busan".to_string(),
+            },
+            t2,
+        )
+        .unwrap();
+        assert_eq!(r.name, "Momos Busan");
+        assert_eq!(r.updated_at, t2);
+
+        let mut local = SyncSnapshot::empty(now);
+        local.roasteries.push(r.clone());
+
+        let mut remote = SyncSnapshot::empty(t2);
+        let mut deleted = r.clone();
+        deleted.soft_delete(t2);
+        remote.roasteries.push(deleted);
+
+        let (merged, report) = merge_lww(&local, &remote);
+        assert_eq!(report.roasteries_total, 1);
+        assert_eq!(report.roasteries_updated_from_remote, 1);
+        assert!(merged.roasteries[0].is_deleted);
     }
 }
