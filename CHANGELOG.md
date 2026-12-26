@@ -5,6 +5,34 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.4] - 2026-12-26
+
+### Added
+- **Sync trigger modes, 403/429 daily quota guard & secure Google Drive (`drive.appdata`) loopback OAuth**:
+  - Choose between `Manual`, `OnSave`, and `OnExit` cloud sync modes (`0009_v0_2_4_sync_settings.sql`).
+  - Automatic same-day pause on HTTP `403` quota / `429` rate-limit errors with an explicit cost-warning consent dialog (`QuotaOverrideRequest`) to re-enable sync for the day.
+  - Personal Google OAuth Desktop credentials (`drive.appdata` scope only) with ephemeral `127.0.0.1:0` loopback callback + PKCE (`S256`), silent background `refresh_token` renewal, and OS secret storage (`Windows Credential Manager` / `macOS Keychain` / `AES-256-GCM` local vault, never stored in SQLite or leaked in API responses).
+- **Hot / Iced recipe style (`BrewStyle`) & ice weight (`ice_g`)**: added `brew_style` (`hot` / `iced`, default `hot`) and optional `ice_g` (`> 0` when iced, cleared for hot) to `Recipe` (`0008_v0_2_4_recipe_brew_style.sql`). Iced recipes include ice weight in `ref_total_liquid_g()` and `ref_ratio()`, add a `준비 · 서버에 얼음 준비` step to the chronological `PourTimeline`, display `핫` / `아이스` filter & badges in Recipes and Detail modal, and surface an ice prep chip in Brew Timer.
+
+### Changed
+- **0.1g precision in Recipes**: updated coffee weight, pour water, ice weight, and target yield range inputs to `step="0.1"` / `min="0.1"` (replacing integer-only yield parsing).
+- **Searchable Recipe & Bean selectors (`SearchableSelect`)**: upgraded the Coffee Note editor's base recipe and bean selectors and the Coffee Note list's recipe filter to searchable dropdowns matching the existing `ComboBox` design.
+- **Stacked Coffee Note textareas**: placed `향미 노트` directly above `커피 메모` instead of side-by-side.
+- **Streamlined list cards + Coffee Note `자세히 보기` modal**:
+  - Recipe cards show only concise brew summary chips (`N차`, `원두 Ng`, `물 Ng`, `얼음 Ng` when iced, `1 : N`, `총 추출 시간`) and `분쇄도` (full chronological `PourTimeline` stays in `자세히 보기`).
+  - Removed the `복제` button from Recipe list cards and detail modal; upgraded the New Recipe editor's template selector to a searchable `SearchableSelect` that immediately loads the selected recipe.
+  - Coffee Note cards use `"{제품 이름} - {섭취 일자}"` titles and show only recipe, consumed date, roastery, coffee memo, and numeric scores (`종합`, `아로마`, `산미`, `단맛`, `쓴맛`, `바디감(무게감)`) alongside the 5-axis radar chart; all remaining brew variables, diffs, and flavor notes open in a native `<dialog>` **`자세히 보기`** modal.
+- **5-axis Coffee Note sensory evaluation**: renamed `향` to **`아로마`** (`aroma`) and added **`바디감(무게감)`** (`body`, `#[serde(default = 3.0)]` for seamless compatibility with existing notes), updating `CuppingScores`, `taste_average()`, validation, list/detail score chips, editor 2×3 score grid, and the pentagon `RadarChart`.
+- **Next-pour interval semantics & automatic total brew time reconciliation (`0010_v0_2_4_pour_interval_shift.sql`)**:
+  - Shifted `PourStep.interval_sec` down by 1 step so step `k` (`1..N-1`) stores the wait time until step `k+1` (**다음 차수 간격**) and the last step stores wait time until brew completion (**완료 대기**).
+  - Entering all intervals (including final wait) automatically fills total brew time; entering total brew time while leaving final wait blank automatically calculates the final step wait time on save (and previews it live).
+  - Existing recipes are migrated cleanly and idempotently (`pour_interval_v2`) without modifying `updated_at`.
+  - Updated `BrewTimerView` total guide calculation and step wait cues to match the new semantics.
+- **Run Test CI only on Pull Requests**: removed the `push` (`main`) trigger from `.github/workflows/ci.yml` so merging into `main` triggers only `.github/workflows/release.yml`, while opening or updating PRs to `main` runs the CI test matrix.
+
+### Fixed
+- **Cross-platform SQLite migration checksum reconciliation**: added `.gitattributes` (`*.sql text eol=lf`), normalized existing migration files to LF, and reconciled only genuine `CRLF`/`LF` line-ending checksum differences in `_sqlx_migrations` before running `sqlx::migrate!` so Windows/macOS/Linux upgrades never fail on line-ending drift while genuine SQL tampering is still rejected.
+
 ## [0.2.3] - 2026-12-26
 
 ### Added

@@ -1,22 +1,34 @@
-//! Storage repository trait, SQLite (`sqlx`) implementation, and OpenDAL cloud sync for CofeStory.
+//! Storage repository trait, SQLite (`sqlx`) implementation, secure secret vault,
+//! Google Drive `drive.appdata` OAuth client, and OpenDAL cloud sync for CofeStory.
 
 pub mod error;
+pub mod gdrive;
 pub mod repository;
+pub mod secrets;
 pub mod sqlite;
 pub mod sync;
 
 pub use error::StorageError;
+pub use gdrive::{
+    APPDATA_SNAPSHOT_NAME, DRIVE_APPDATA_SCOPE, GoogleOAuthEndpoints, build_google_auth_status,
+    connect_google_drive_loopback, delete_google_credentials, disconnect_google_tokens,
+    ensure_valid_access_token, load_google_credentials, save_google_credentials,
+    sync_google_drive_appdata,
+};
 pub use repository::StorageRepository;
+pub use secrets::{
+    EncryptedFileSecretStore, MemorySecretStore, PlatformSecretStore, SecretStore, mask_client_id,
+};
 pub use sqlite::SqliteRepository;
-pub use sync::{CloudSyncService, SNAPSHOT_PATH};
+pub use sync::{CloudSyncService, SNAPSHOT_PATH, SyncManager, today_local_date_str};
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use cofestory_core::{
-        CloudBackendConfig, CreateBeanRequest, CreateCuppingNoteRequest, CreateRecipeRequest,
-        CuppingScores, EquipmentKind, GrindSpec, NoteFilter, PourStep, RoastLevel, SwitchState,
-        UpdateRecipeRequest,
+        BrewStyle, CloudBackendConfig, CreateBeanRequest, CreateCuppingNoteRequest,
+        CreateRecipeRequest, CuppingScores, EquipmentKind, GrindSpec, NoteFilter, PourStep,
+        RoastLevel, SwitchState, UpdateRecipeRequest,
     };
 
     fn simple_pour(step_order: u8, water_g: f64, interval_sec: u32) -> PourStep {
@@ -38,6 +50,8 @@ mod tests {
             grinder: Some("Comandante C40".to_string()),
             dripper: "Hario Switch".to_string(),
             filter: Some("Cafec Abaca".to_string()),
+            brew_style: BrewStyle::Hot,
+            ice_g: None,
             is_switch_dripper: true,
             grind: GrindSpec {
                 min_setting: Some("22".to_string()),
@@ -59,11 +73,11 @@ mod tests {
                     switch_state: Some(SwitchState::Closed),
                     switch_open_after_sec: Some(40),
                     water_temp_c: Some(93.0),
-                    ..simple_pour(1, 45.0, 0)
+                    ..simple_pour(1, 45.0, 45)
                 },
                 simple_pour(2, 60.0, 45),
                 simple_pour(3, 60.0, 45),
-                simple_pour(4, 75.0, 45),
+                simple_pour(4, 75.0, 5),
             ],
             memo: Some("4:6 hybrid".to_string()),
         }
@@ -97,6 +111,7 @@ mod tests {
                 acidity: 4.5,
                 sweetness: 4.0,
                 bitterness: 2.0,
+                body: 3.5,
                 overall_score: 88.5,
             },
             tasting_notes: Some("Bergamot, white peach".to_string()),
@@ -127,6 +142,8 @@ mod tests {
                     grinder: None,
                     dripper: "Hario Switch".to_string(),
                     filter: None,
+                    brew_style: BrewStyle::Iced,
+                    ice_g: Some(100.0),
                     is_switch_dripper: true,
                     grind: recipe.grind.clone(),
                     water_temp_min_c: Some(90.0),
@@ -144,6 +161,8 @@ mod tests {
             .unwrap();
         assert_eq!(updated.name, "Switch Revised");
         assert!(updated.grinder.is_none());
+        assert_eq!(updated.brew_style, BrewStyle::Iced);
+        assert_eq!(updated.ice_g, Some(100.0));
         assert_eq!(updated.total_time_min_sec, Some(150));
         assert_eq!(updated.total_time_max_sec, None);
         // Updating a recipe must NOT auto-save equipment either.
@@ -268,7 +287,11 @@ mod tests {
         let device_b = SqliteRepository::connect_in_memory().await.unwrap();
 
         let recipe = device_a
-            .create_recipe(sample_recipe_req("Kalita Wave"))
+            .create_recipe(CreateRecipeRequest {
+                brew_style: BrewStyle::Iced,
+                ice_g: Some(100.0),
+                ..sample_recipe_req("Kalita Wave")
+            })
             .await
             .unwrap();
         let _dripper = device_a
@@ -318,6 +341,11 @@ mod tests {
             device_b.list_recipes().await.unwrap()[0].total_time_max_sec,
             Some(165)
         );
+        assert_eq!(
+            device_b.list_recipes().await.unwrap()[0].brew_style,
+            BrewStyle::Iced
+        );
+        assert_eq!(device_b.list_recipes().await.unwrap()[0].ice_g, Some(100.0));
         let synced_beans = device_b.list_beans().await.unwrap();
         assert_eq!(synced_beans.len(), 1);
         assert!(synced_beans[0].is_archived);
@@ -422,6 +450,507 @@ mod tests {
         assert_eq!(
             repo.get_bean(bean.id).await.unwrap().roastery.as_deref(),
             Some("Momos Busan")
+        );
+    }
+
+    #[tokio::test]
+    async fn sqlite_reconciles_crlf_migration_checksums_but_rejects_tampered_sql() {
+        use sqlx::migrate::Migration;
+        use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+        use std::borrow::Cow;
+
+        let temp_dir = tempfile::tempdir().unwrap();
+        let db_path = temp_dir.path().join("migration_eol.db");
+        let _repo = SqliteRepository::connect_path(&db_path).await.unwrap();
+        drop(_repo);
+
+        let migrator = sqlx::migrate!("./migrations");
+        let m1 = migrator.iter().find(|m| m.version == 1).unwrap();
+        let crlf_sql = m1.sql.replace("\r\n", "\n").replace('\n', "\r\n");
+        let crlf_checksum = Migration::new(
+            m1.version,
+            m1.description.clone(),
+            m1.migration_type,
+            Cow::Owned(crlf_sql),
+            m1.no_tx,
+        )
+        .checksum;
+
+        let opts = SqliteConnectOptions::new().filename(&db_path);
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(opts)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE _sqlx_migrations SET checksum = ?1 WHERE version = 1")
+            .bind(crlf_checksum.as_ref())
+            .execute(&pool)
+            .await
+            .unwrap();
+        pool.close().await;
+
+        // Reconnecting automatically reconciles CRLF checksum -> LF checksum
+        let reconciled = SqliteRepository::connect_path(&db_path).await;
+        assert!(
+            reconciled.is_ok(),
+            "expected CRLF checksum to reconcile cleanly: {reconciled:?}"
+        );
+        drop(reconciled);
+
+        // Tampered non-EOL checksum must still be rejected
+        let opts = SqliteConnectOptions::new().filename(&db_path);
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(opts)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE _sqlx_migrations SET checksum = ?1 WHERE version = 1")
+            .bind(vec![0u8; 48])
+            .execute(&pool)
+            .await
+            .unwrap();
+        pool.close().await;
+
+        let err = SqliteRepository::connect_path(&db_path).await;
+        assert!(
+            matches!(err, Err(StorageError::Migration(_))),
+            "expected tampered checksum to fail with Migration error, got {err:?}"
+        );
+    }
+
+    #[test]
+    fn encrypted_file_secret_store_round_trip_and_zero_plaintext() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let store = EncryptedFileSecretStore::new(temp_dir.path());
+        let secret_val = "test-vault-secret-value-987654321";
+
+        store.set("google_client_secret", secret_val).unwrap();
+        let loaded = store.get("google_client_secret").unwrap().unwrap();
+        assert_eq!(loaded.as_str(), secret_val);
+
+        // Verify encrypted vault on disk never contains plaintext secret
+        let vault_bytes = std::fs::read(temp_dir.path().join(".cofestory_vault.enc")).unwrap();
+        let vault_text = String::from_utf8_lossy(&vault_bytes);
+        assert!(!vault_text.contains(secret_val));
+
+        store.delete("google_client_secret").unwrap();
+        assert!(store.get("google_client_secret").unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn google_drive_loopback_oauth_pkce_refresh_and_appdata_sync() {
+        use std::sync::{Arc, Mutex};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let mock_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mock_port = mock_listener.local_addr().unwrap().port();
+        let base_url = format!("http://127.0.0.1:{mock_port}");
+
+        let observed_requests: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let stored_file: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let obs_clone = Arc::clone(&observed_requests);
+        let file_clone = Arc::clone(&stored_file);
+
+        let server_task = tokio::spawn(async move {
+            for _ in 0..10 {
+                let Ok((mut stream, _)) = mock_listener.accept().await else {
+                    break;
+                };
+                let mut buf = vec![0u8; 65536];
+                let mut total = 0usize;
+                let mut expected_len: Option<usize> = None;
+                let mut header_end: Option<usize> = None;
+                loop {
+                    let n = stream.read(&mut buf[total..]).await.unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    total += n;
+                    if header_end.is_none()
+                        && let Some(pos) = buf[..total].windows(4).position(|w| w == b"\r\n\r\n")
+                    {
+                        header_end = Some(pos + 4);
+                        let hdr = String::from_utf8_lossy(&buf[..pos]);
+                        for line in hdr.lines() {
+                            if let Some((k, v)) = line.split_once(':')
+                                && k.eq_ignore_ascii_case("content-length")
+                            {
+                                expected_len = v.trim().parse::<usize>().ok();
+                            }
+                        }
+                    }
+                    if let (Some(he), Some(cl)) = (header_end, expected_len) {
+                        if total >= he + cl {
+                            break;
+                        }
+                    } else if header_end.is_some() && expected_len.is_none() {
+                        break;
+                    }
+                }
+
+                let req_str = String::from_utf8_lossy(&buf[..total]).to_string();
+                let first_line = req_str.lines().next().unwrap_or("").to_string();
+                let body = header_end.map(|he| &req_str[he..]).unwrap_or("");
+                obs_clone
+                    .lock()
+                    .unwrap()
+                    .push(format!("{first_line} | {body}"));
+
+                let (status, resp_body) = if first_line.starts_with("POST /token ") {
+                    if body.contains("grant_type=authorization_code") {
+                        assert!(body.contains("code=test_auth_code"));
+                        assert!(body.contains("code_verifier="));
+                        assert!(body.contains("client_secret=mock_secret_xyz"));
+                        (
+                            "200 OK",
+                            r#"{"access_token":"tok_1","refresh_token":"ref_1","expires_in":3600}"#
+                                .to_string(),
+                        )
+                    } else {
+                        assert!(body.contains("grant_type=refresh_token"));
+                        assert!(body.contains("refresh_token=ref_1"));
+                        (
+                            "200 OK",
+                            r#"{"access_token":"tok_2","expires_in":3600}"#.to_string(),
+                        )
+                    }
+                } else if first_line.starts_with("GET /drive/v3/files?") {
+                    assert!(first_line.contains("spaces=appDataFolder"));
+                    if file_clone.lock().unwrap().is_some() {
+                        (
+                            "200 OK",
+                            r#"{"files":[{"id":"file_123","name":"cofestory_snapshot.json"}]}"#
+                                .to_string(),
+                        )
+                    } else {
+                        ("200 OK", r#"{"files":[]}"#.to_string())
+                    }
+                } else if first_line.starts_with("GET /drive/v3/files/file_123?") {
+                    let existing = file_clone.lock().unwrap().clone().unwrap();
+                    ("200 OK", existing)
+                } else if first_line.starts_with("POST /upload/drive/v3/files?") {
+                    assert!(body.contains("appDataFolder"));
+                    assert!(body.contains("cofestory_snapshot.json"));
+                    let json_start = body.find("\"schema_version\"").unwrap();
+                    let obj_start = body[..json_start].rfind('{').unwrap();
+                    let json_end = body[obj_start..].rfind("\r\n--").unwrap() + obj_start;
+                    *file_clone.lock().unwrap() = Some(body[obj_start..json_end].to_string());
+                    ("200 OK", r#"{"id":"file_123"}"#.to_string())
+                } else if first_line.starts_with("PATCH /upload/drive/v3/files/file_123?") {
+                    *file_clone.lock().unwrap() = Some(body.to_string());
+                    ("200 OK", r#"{"id":"file_123"}"#.to_string())
+                } else {
+                    ("404 Not Found", "{}".to_string())
+                };
+
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
+                    resp_body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let repo = std::sync::Arc::new(SqliteRepository::connect_in_memory().await.unwrap());
+        let secrets = std::sync::Arc::new(MemorySecretStore::new());
+        let endpoints = GoogleOAuthEndpoints {
+            auth_url: "http://127.0.0.1/mock-auth".to_string(),
+            token_url: format!("{base_url}/token"),
+            drive_api_base: format!("{base_url}/drive/v3"),
+            drive_upload_base: format!("{base_url}/upload/drive/v3"),
+            strict_google_auth_host: false,
+        };
+        let manager = SyncManager::new(std::sync::Arc::clone(&repo), secrets.clone(), endpoints);
+
+        let status = manager
+            .save_google_credentials(cofestory_core::SaveGoogleCredentialsRequest {
+                client_id: "test-oauth-client-id.example.invalid".to_string(),
+                client_secret: "mock_secret_xyz".to_string(),
+            })
+            .await
+            .unwrap();
+        assert!(status.configured);
+        assert!(status.has_client_secret);
+        assert!(!status.connected);
+
+        // Run loopback OAuth flow with simulated browser redirect callback
+        let captured_auth_url: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let auth_clone = Arc::clone(&captured_auth_url);
+        let overview = manager
+            .connect_google_drive(move |url| {
+                *auth_clone.lock().unwrap() = Some(url.to_string());
+                let parsed = url::Url::parse(url).unwrap();
+                let params: std::collections::HashMap<_, _> =
+                    parsed.query_pairs().into_owned().collect();
+                assert_eq!(
+                    params.get("scope").map(String::as_str),
+                    Some(DRIVE_APPDATA_SCOPE)
+                );
+                assert_eq!(
+                    params.get("code_challenge_method").map(String::as_str),
+                    Some("S256")
+                );
+                let redirect_uri = params.get("redirect_uri").unwrap().clone();
+                let state = params.get("state").unwrap().clone();
+                std::thread::spawn(move || {
+                    let rt = tokio::runtime::Runtime::new().unwrap();
+                    rt.block_on(async move {
+                        let _ = reqwest::get(format!(
+                            "{redirect_uri}?code=test_auth_code&state={state}"
+                        ))
+                        .await;
+                    });
+                });
+                Ok(())
+            })
+            .await
+            .unwrap();
+        assert!(overview.google_drive.connected);
+
+        // First sync creates snapshot in appDataFolder
+        let _r = repo
+            .create_recipe(sample_recipe_req("Drive Iced"))
+            .await
+            .unwrap();
+        let sync1 = manager
+            .sync_configured_for_date("2026-12-26")
+            .await
+            .unwrap();
+        assert_eq!(
+            sync1.remote_path,
+            format!("appDataFolder/{APPDATA_SNAPSHOT_NAME}")
+        );
+        assert_eq!(sync1.report.recipes_total, 1);
+
+        // Expire access token to verify silent refresh, then run second sync (PATCH update)
+        secrets
+            .set(
+                crate::secrets::KEY_GOOGLE_TOKEN_EXPIRES_AT,
+                "2020-01-01T00:00:00Z",
+            )
+            .unwrap();
+        let sync2 = manager
+            .sync_configured_for_date("2026-12-26")
+            .await
+            .unwrap();
+        assert_eq!(sync2.report.recipes_total, 1);
+        assert_eq!(
+            secrets
+                .get(crate::secrets::KEY_GOOGLE_ACCESS_TOKEN)
+                .unwrap()
+                .unwrap()
+                .as_str(),
+            "tok_2"
+        );
+
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn quota_429_and_403_pause_sync_for_day_until_explicit_override() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let mock_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mock_port = mock_listener.local_addr().unwrap().port();
+        let base_url = format!("http://127.0.0.1:{mock_port}");
+
+        let server_task = tokio::spawn(async move {
+            let responses = [
+                (
+                    "429 Too Many Requests",
+                    r#"{"error":{"code":429,"message":"Rate limit exceeded"}}"#,
+                ),
+                (
+                    "403 Forbidden",
+                    r#"{"error":{"code":403,"message":"Quota exceeded for quota metric","errors":[{"reason":"quotaExceeded"}]}}"#,
+                ),
+            ];
+            for (status, body) in responses {
+                let Ok((mut stream, _)) = mock_listener.accept().await else {
+                    break;
+                };
+                let mut buf = vec![0u8; 4096];
+                let _ = stream.read(&mut buf).await;
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let repo = std::sync::Arc::new(SqliteRepository::connect_in_memory().await.unwrap());
+        let secrets = std::sync::Arc::new(MemorySecretStore::new());
+        secrets
+            .set(crate::secrets::KEY_GOOGLE_CLIENT_ID, "cid")
+            .unwrap();
+        secrets
+            .set(crate::secrets::KEY_GOOGLE_CLIENT_SECRET, "csec")
+            .unwrap();
+        secrets
+            .set(crate::secrets::KEY_GOOGLE_REFRESH_TOKEN, "rtok")
+            .unwrap();
+        secrets
+            .set(crate::secrets::KEY_GOOGLE_ACCESS_TOKEN, "atok")
+            .unwrap();
+        secrets
+            .set(
+                crate::secrets::KEY_GOOGLE_TOKEN_EXPIRES_AT,
+                "2099-01-01T00:00:00Z",
+            )
+            .unwrap();
+
+        let endpoints = GoogleOAuthEndpoints {
+            auth_url: "http://127.0.0.1/mock-auth".to_string(),
+            token_url: format!("{base_url}/token"),
+            drive_api_base: format!("{base_url}/drive/v3"),
+            drive_upload_base: format!("{base_url}/upload/drive/v3"),
+            strict_google_auth_host: false,
+        };
+        let manager = SyncManager::new(std::sync::Arc::clone(&repo), secrets, endpoints);
+
+        // First call gets HTTP 429 -> QuotaExceeded & pauses today
+        let err1 = manager.sync_configured_for_date("2026-12-26").await;
+        assert!(matches!(
+            err1,
+            Err(StorageError::QuotaExceeded { status: 429, .. })
+        ));
+
+        // Second call same day is blocked locally without hitting network
+        let err2 = manager.sync_configured_for_date("2026-12-26").await;
+        assert!(matches!(
+            err2,
+            Err(StorageError::QuotaPausedForToday { status: 429, .. })
+        ));
+
+        // Reject override without explicit cost acknowledgment
+        let rej = manager
+            .approve_quota_override_for_date(
+                cofestory_core::QuotaOverrideRequest {
+                    acknowledged_cost_warning: false,
+                },
+                "2026-12-26",
+            )
+            .await;
+        assert!(matches!(
+            rej,
+            Err(StorageError::QuotaOverrideNotAcknowledged)
+        ));
+
+        // Explicit acknowledgment re-enables sync for today; next hit returns 403 quotaExceeded
+        let ov = manager
+            .approve_quota_override_for_date(
+                cofestory_core::QuotaOverrideRequest {
+                    acknowledged_cost_warning: true,
+                },
+                "2026-12-26",
+            )
+            .await
+            .unwrap();
+        assert!(!ov.quota_blocked_today);
+        assert!(ov.quota_override_active_today);
+
+        let err3 = manager.sync_configured_for_date("2026-12-26").await;
+        assert!(matches!(
+            err3,
+            Err(StorageError::QuotaExceeded { status: 403, .. })
+        ));
+
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn sqlite_migrates_legacy_pour_intervals_v1_to_v2_idempotently() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let db_path = temp_dir.path().join("legacy_intervals.db");
+
+        // Initialize schema at latest migration
+        let repo = SqliteRepository::connect_path(&db_path).await.unwrap();
+        let r1 = repo
+            .create_recipe(sample_recipe_req("Legacy With Total"))
+            .await
+            .unwrap();
+        let r2 = repo
+            .create_recipe(sample_recipe_req("Legacy No Total"))
+            .await
+            .unwrap();
+        drop(repo);
+
+        // Overwrite rows with v1 ("since previous pour") payloads and pour_interval_v2 = 0
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(sqlx::sqlite::SqliteConnectOptions::new().filename(&db_path))
+            .await
+            .unwrap();
+
+        let v1_with_total = serde_json::to_string(&vec![
+            simple_pour(1, 90.0, 0),
+            simple_pour(2, 80.0, 40),
+            simple_pour(3, 80.0, 40),
+        ])
+        .unwrap();
+        sqlx::query(
+            "UPDATE recipes SET pours_json = ?1, total_time_min_sec = 140, total_time_max_sec = NULL, pour_interval_v2 = 0 WHERE id = ?2",
+        )
+        .bind(v1_with_total)
+        .bind(r1.id.to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let v1_no_total = serde_json::to_string(&vec![
+            simple_pour(1, 60.0, 0),
+            simple_pour(2, 60.0, 30),
+            simple_pour(3, 160.0, 45),
+        ])
+        .unwrap();
+        sqlx::query(
+            "UPDATE recipes SET pours_json = ?1, total_time_min_sec = NULL, total_time_max_sec = NULL, pour_interval_v2 = 0 WHERE id = ?2",
+        )
+        .bind(v1_no_total)
+        .bind(r2.id.to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+        pool.close().await;
+
+        // First reopen migrates v1 -> v2
+        let repo = SqliteRepository::connect_path(&db_path).await.unwrap();
+        let m1 = repo.get_recipe(r1.id).await.unwrap();
+        let m2 = repo.get_recipe(r2.id).await.unwrap();
+        assert_eq!(
+            m1.pours.iter().map(|p| p.interval_sec).collect::<Vec<_>>(),
+            vec![40, 40, 60]
+        );
+        assert_eq!(
+            m2.pours.iter().map(|p| p.interval_sec).collect::<Vec<_>>(),
+            vec![30, 45, 0]
+        );
+        assert_eq!(m1.updated_at, r1.updated_at);
+        assert_eq!(m2.updated_at, r2.updated_at);
+        drop(repo);
+
+        // Second reopen must be a no-op (idempotent)
+        let repo2 = SqliteRepository::connect_path(&db_path).await.unwrap();
+        let m1_again = repo2.get_recipe(r1.id).await.unwrap();
+        let m2_again = repo2.get_recipe(r2.id).await.unwrap();
+        assert_eq!(
+            m1_again
+                .pours
+                .iter()
+                .map(|p| p.interval_sec)
+                .collect::<Vec<_>>(),
+            vec![40, 40, 60]
+        );
+        assert_eq!(
+            m2_again
+                .pours
+                .iter()
+                .map(|p| p.interval_sec)
+                .collect::<Vec<_>>(),
+            vec![30, 45, 0]
         );
     }
 }

@@ -19,12 +19,14 @@ pub use equipment::{
 };
 pub use error::CoreError;
 pub use recipe::{
-    CreateRecipeRequest, GrindSpec, PourSchedulePoint, PourStep, Recipe, SwitchState,
+    BrewStyle, CreateRecipeRequest, GrindSpec, PourSchedulePoint, PourStep, Recipe, SwitchState,
     UpdateRecipeRequest,
 };
 pub use roastery::{CreateRoasteryRequest, Roastery, UpdateRoasteryRequest};
 pub use sync::{
-    CloudBackendConfig, HealthStatus, SyncMergeReport, SyncResultDto, SyncSnapshot, merge_lww,
+    CloudBackendConfig, GoogleDriveAuthStatus, HealthStatus, QuotaOverrideRequest,
+    SaveGoogleCredentialsRequest, SyncMergeReport, SyncOverviewDto, SyncQuotaState, SyncResultDto,
+    SyncSettings, SyncSnapshot, SyncTriggerMode, UpdateSyncSettingsRequest, merge_lww,
 };
 
 #[cfg(test)]
@@ -58,6 +60,8 @@ mod tests {
                 grinder: None,
                 dripper: "Hario Switch".to_string(),
                 filter: None,
+                brew_style: BrewStyle::Hot,
+                ice_g: None,
                 is_switch_dripper: true,
                 grind: GrindSpec {
                     min_setting: Some("22".to_string()),
@@ -79,7 +83,7 @@ mod tests {
                         switch_state: Some(SwitchState::Closed),
                         switch_open_after_sec: Some(40),
                         water_temp_c: Some(93.0),
-                        ..simple_pour(1, 45.0, 0)
+                        ..simple_pour(1, 45.0, 45)
                     },
                     PourStep {
                         switch_state: Some(SwitchState::Open),
@@ -110,8 +114,10 @@ mod tests {
         assert_eq!(recipe.ref_ratio_formatted(), "1 : 15.0");
         assert_eq!(
             recipe.pour_summary(),
-            "4차 | 물: 45-60-60-75g | 간격: 45-45-45초"
+            "4차 | 물: 45-60-60-75g | 간격: 45-45-45-45초"
         );
+        assert_eq!(recipe.total_time_min_sec, Some(180));
+        assert_eq!(recipe.intervals_total_sec(), Some(180));
 
         let schedule = recipe.cumulative_water_schedule();
         assert_eq!(schedule.len(), 4);
@@ -132,6 +138,8 @@ mod tests {
                 grinder: Some("EK43".to_string()),
                 dripper: "Origami".to_string(),
                 filter: Some("Cafec Abaca".to_string()),
+                brew_style: BrewStyle::Hot,
+                ice_g: None,
                 is_switch_dripper: false,
                 grind: GrindSpec::default(),
                 water_temp_min_c: Some(92.0),
@@ -160,6 +168,8 @@ mod tests {
                 grinder: None,
                 dripper: "V60".to_string(),
                 filter: None,
+                brew_style: BrewStyle::Hot,
+                ice_g: None,
                 is_switch_dripper: false,
                 grind: GrindSpec {
                     min_setting: None,
@@ -192,6 +202,8 @@ mod tests {
                 grinder: None,
                 dripper: "V60".to_string(),
                 filter: None,
+                brew_style: BrewStyle::Hot,
+                ice_g: None,
                 is_switch_dripper: false,
                 grind: GrindSpec::default(),
                 water_temp_min_c: Some(95.0),
@@ -213,12 +225,14 @@ mod tests {
             })
         ));
 
-        let bad_first_interval = Recipe::from_create_request(
+        let bad_total_time = Recipe::from_create_request(
             CreateRecipeRequest {
                 name: "Bad".to_string(),
                 grinder: None,
                 dripper: "V60".to_string(),
                 filter: None,
+                brew_style: BrewStyle::Hot,
+                ice_g: None,
                 is_switch_dripper: false,
                 grind: GrindSpec::default(),
                 water_temp_min_c: None,
@@ -226,16 +240,23 @@ mod tests {
                 ref_coffee_g: 15.0,
                 ref_yield_g: None,
                 ref_yield_max_g: None,
-                total_time_min_sec: None,
+                total_time_min_sec: Some(60),
                 total_time_max_sec: None,
-                pours: vec![simple_pour(1, 50.0, 30)],
+                pours: vec![
+                    simple_pour(1, 50.0, 45),
+                    simple_pour(2, 100.0, 45),
+                    simple_pour(3, 90.0, 0),
+                ],
                 memo: None,
             },
             now,
         );
         assert!(matches!(
-            bad_first_interval,
-            Err(CoreError::InvalidFirstPourInterval { actual: 30 })
+            bad_total_time,
+            Err(CoreError::InvalidTotalTime {
+                total_sec: 60,
+                min_required_sec: 90
+            })
         ));
     }
 
@@ -267,6 +288,7 @@ mod tests {
                     acidity: 4.5,
                     sweetness: 4.0,
                     bitterness: 2.0,
+                    body: 3.5,
                     overall_score: 88.5,
                 },
                 tasting_notes: Some("Jasmine, peach".to_string()),
@@ -288,6 +310,24 @@ mod tests {
         );
         assert!((metrics.overall_score - 88.5).abs() < 1e-6);
         assert!((metrics.taste_average - 3.5).abs() < 1e-6);
+        assert_eq!(
+            note.scores.as_taste_axes(),
+            [
+                ("아로마", 3.5),
+                ("산미", 4.5),
+                ("단맛", 4.0),
+                ("쓴맛", 2.0),
+                ("바디감", 3.5),
+            ]
+        );
+        let bad_body = CuppingScores {
+            body: 5.5,
+            ..CuppingScores::default()
+        };
+        assert!(matches!(
+            bad_body.validate(),
+            Err(CoreError::InvalidScore { field: "body", .. })
+        ));
         assert!((note.yield_ratio().unwrap() - 13.0).abs() < 1e-6);
         assert_eq!(note.yield_ratio_formatted().as_deref(), Some("1 : 13.0"));
         assert_eq!(format_signed_diff_g(metrics.coffee_diff_g), "+0.5g");
@@ -643,12 +683,13 @@ mod tests {
         .unwrap();
         assert!(single_clears.blend_components.is_empty());
 
-        // Legacy CuppingScores JSON without aroma defaults aroma to 3.0
+        // Legacy CuppingScores JSON without aroma/body defaults both to 3.0
         let legacy: CuppingScores = serde_json::from_str(
             r#"{"acidity":4.0,"sweetness":3.5,"bitterness":2.0,"overall_score":86.0}"#,
         )
         .unwrap();
         assert!((legacy.aroma - 3.0).abs() < 1e-6);
+        assert!((legacy.body - 3.0).abs() < 1e-6);
 
         // NoteSortBy round-trip
         for sort in NoteSortBy::all() {
@@ -677,6 +718,8 @@ mod tests {
                 grinder: None,
                 dripper: "V60".to_string(),
                 filter: None,
+                brew_style: BrewStyle::Hot,
+                ice_g: None,
                 is_switch_dripper: false,
                 grind: GrindSpec::default(),
                 water_temp_min_c: None,
@@ -758,6 +801,8 @@ mod tests {
                 grinder: None,
                 dripper: "V60".to_string(),
                 filter: None,
+                brew_style: BrewStyle::Hot,
+                ice_g: None,
                 is_switch_dripper: false,
                 grind: GrindSpec::default(),
                 water_temp_min_c: None,
@@ -785,6 +830,8 @@ mod tests {
                 grinder: None,
                 dripper: "V60".to_string(),
                 filter: None,
+                brew_style: BrewStyle::Hot,
+                ice_g: None,
                 is_switch_dripper: false,
                 grind: GrindSpec::default(),
                 water_temp_min_c: Some(90.0),
@@ -822,6 +869,8 @@ mod tests {
             grinder: None,
             dripper: "V60".to_string(),
             filter: None,
+            brew_style: BrewStyle::Hot,
+            ice_g: None,
             is_switch_dripper: false,
             grind: GrindSpec::default(),
             water_temp_min_c: None,
@@ -863,5 +912,197 @@ mod tests {
                 field: "total_time_sec"
             })
         ));
+    }
+
+    #[test]
+    fn recipe_hot_and_iced_ice_weight_and_ratio() {
+        for style in BrewStyle::all() {
+            assert_eq!(style.as_str().parse::<BrewStyle>().unwrap(), style);
+        }
+        assert_eq!("ice".parse::<BrewStyle>().unwrap(), BrewStyle::Iced);
+
+        let now = sample_time();
+        let make_req = |brew_style, ice_g| CreateRecipeRequest {
+            name: "Style Test".to_string(),
+            grinder: None,
+            dripper: "V60".to_string(),
+            filter: None,
+            brew_style,
+            ice_g,
+            is_switch_dripper: false,
+            grind: GrindSpec::default(),
+            water_temp_min_c: None,
+            water_temp_max_c: None,
+            ref_coffee_g: 16.0,
+            ref_yield_g: None,
+            ref_yield_max_g: None,
+            total_time_min_sec: None,
+            total_time_max_sec: None,
+            pours: vec![
+                simple_pour(1, 40.0, 40),
+                simple_pour(2, 60.0, 40),
+                simple_pour(3, 60.0, 0),
+            ],
+            memo: None,
+        };
+
+        let hot_clears_ice =
+            Recipe::from_create_request(make_req(BrewStyle::Hot, Some(100.0)), now).unwrap();
+        assert_eq!(hot_clears_ice.ice_g, None);
+        assert!((hot_clears_ice.effective_ice_g() - 0.0).abs() < 1e-6);
+        assert!((hot_clears_ice.ref_total_liquid_g() - 160.0).abs() < 1e-6);
+        assert_eq!(hot_clears_ice.ref_ratio_formatted(), "1 : 10.0");
+
+        let iced =
+            Recipe::from_create_request(make_req(BrewStyle::Iced, Some(100.0)), now).unwrap();
+        assert_eq!(iced.brew_style, BrewStyle::Iced);
+        assert_eq!(iced.ice_g, Some(100.0));
+        assert!((iced.ref_total_water_g() - 160.0).abs() < 1e-6);
+        assert!((iced.effective_ice_g() - 100.0).abs() < 1e-6);
+        assert!((iced.ref_total_liquid_g() - 260.0).abs() < 1e-6);
+        assert_eq!(iced.ref_ratio_formatted(), "1 : 16.2");
+
+        let iced_no_ice =
+            Recipe::from_create_request(make_req(BrewStyle::Iced, None), now).unwrap();
+        assert_eq!(iced_no_ice.ice_g, None);
+        assert_eq!(iced_no_ice.ref_ratio_formatted(), "1 : 10.0");
+
+        let zero_ice = Recipe::from_create_request(make_req(BrewStyle::Iced, Some(0.0)), now);
+        assert!(matches!(
+            zero_ice,
+            Err(CoreError::NonPositiveValue { field: "ice_g", .. })
+        ));
+
+        let neg_ice = Recipe::from_create_request(make_req(BrewStyle::Iced, Some(-10.0)), now);
+        assert!(matches!(
+            neg_ice,
+            Err(CoreError::NonPositiveValue { field: "ice_g", .. })
+        ));
+    }
+
+    #[test]
+    fn sync_trigger_mode_and_quota_guard_lifecycle() {
+        for mode in SyncTriggerMode::all() {
+            assert_eq!(mode.as_str().parse::<SyncTriggerMode>().unwrap(), mode);
+        }
+        assert!(matches!(
+            "invalid".parse::<SyncTriggerMode>(),
+            Err(CoreError::InvalidSyncTriggerMode { .. })
+        ));
+
+        let mut quota = SyncQuotaState::default();
+        assert!(!quota.is_blocked_for_date("2026-12-26"));
+
+        quota.record_quota_exceeded("2026-12-26", 429, "Too Many Requests");
+        assert!(quota.is_blocked_for_date("2026-12-26"));
+        assert!(!quota.is_blocked_for_date("2026-12-27"));
+
+        quota.approve_override_for_date("2026-12-26");
+        assert!(!quota.is_blocked_for_date("2026-12-26"));
+        assert!(quota.is_override_active_for_date("2026-12-26"));
+
+        // Recording another same-day 403 preserves explicit override for that day.
+        quota.record_quota_exceeded("2026-12-26", 403, "Quota exceeded");
+        assert_eq!(quota.last_error_status, Some(403));
+        assert!(!quota.is_blocked_for_date("2026-12-26"));
+
+        // Moving to the next calendar day clears stale pause & override flags.
+        quota.clear_stale_dates("2026-12-27");
+        assert!(quota.paused_date.is_none());
+        assert!(quota.override_approved_date.is_none());
+        assert!(quota.last_error_status.is_none());
+    }
+
+    #[test]
+    fn recipe_next_pour_interval_and_total_time_auto_reconciliation() {
+        let now = sample_time();
+        let make = |pours, min_s, max_s| {
+            Recipe::from_create_request(
+                CreateRecipeRequest {
+                    name: "Interval Test".to_string(),
+                    grinder: None,
+                    dripper: "V60".to_string(),
+                    filter: None,
+                    brew_style: BrewStyle::Hot,
+                    ice_g: None,
+                    is_switch_dripper: false,
+                    grind: GrindSpec::default(),
+                    water_temp_min_c: None,
+                    water_temp_max_c: None,
+                    ref_coffee_g: 16.0,
+                    ref_yield_g: None,
+                    ref_yield_max_g: None,
+                    total_time_min_sec: min_s,
+                    total_time_max_sec: max_s,
+                    pours,
+                    memo: None,
+                },
+                now,
+            )
+            .unwrap()
+        };
+
+        // 1. All intervals filled, total time empty -> auto-fill total time
+        let auto_total = make(
+            vec![
+                simple_pour(1, 90.0, 40),
+                simple_pour(2, 80.0, 40),
+                simple_pour(3, 80.0, 60),
+            ],
+            None,
+            None,
+        );
+        assert_eq!(auto_total.total_time_min_sec, Some(140));
+        assert_eq!(auto_total.total_time_formatted().as_deref(), Some("02:20"));
+        let sched = auto_total.cumulative_water_schedule();
+        assert_eq!(
+            sched.iter().map(|p| p.start_sec).collect::<Vec<_>>(),
+            vec![0, 40, 80]
+        );
+
+        // 2. Total time entered, last interval empty (0) -> auto-fill last wait
+        let auto_last = make(
+            vec![
+                simple_pour(1, 90.0, 40),
+                simple_pour(2, 80.0, 40),
+                simple_pour(3, 80.0, 0),
+            ],
+            Some(140),
+            None,
+        );
+        assert_eq!(auto_last.pours[2].interval_sec, 60);
+        assert_eq!(auto_last.intervals_total_sec(), Some(140));
+
+        // 3. Range total time entered, last interval 0 -> fill from min total time
+        let auto_range = make(
+            vec![
+                simple_pour(1, 80.0, 35),
+                simple_pour(2, 120.0, 50),
+                simple_pour(3, 100.0, 15),
+                simple_pour(4, 60.0, 0),
+            ],
+            Some(210),
+            Some(240),
+        );
+        assert_eq!(auto_range.pours[3].interval_sec, 110);
+
+        // 4. Single pour with total time -> wait equals total time
+        let single = make(vec![simple_pour(1, 240.0, 0)], Some(150), None);
+        assert_eq!(single.pours[0].interval_sec, 150);
+
+        // 5. Neither final wait nor total time specified -> both remain unset
+        let unset = make(
+            vec![
+                simple_pour(1, 90.0, 40),
+                simple_pour(2, 80.0, 40),
+                simple_pour(3, 80.0, 0),
+            ],
+            None,
+            None,
+        );
+        assert_eq!(unset.pours[2].interval_sec, 0);
+        assert_eq!(unset.total_time_min_sec, None);
+        assert_eq!(unset.intervals_total_sec(), None);
+        assert_eq!(unset.pour_summary(), "3차 | 물: 90-80-80g | 간격: 40-40초");
     }
 }

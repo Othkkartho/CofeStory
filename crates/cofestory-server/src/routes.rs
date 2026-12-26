@@ -7,11 +7,12 @@ use axum::response::{Html, IntoResponse, Response};
 use cofestory_core::{
     Bean, CloudBackendConfig, CreateBeanRequest, CreateCuppingNoteRequest, CreateEquipmentRequest,
     CreateRecipeRequest, CreateRoasteryRequest, CuppingNote, EquipmentItem, EquipmentKind,
-    HealthStatus, NoteFilter, Recipe, RoastLevel, Roastery, SyncResultDto, SyncSnapshot,
+    GoogleDriveAuthStatus, HealthStatus, NoteFilter, QuotaOverrideRequest, Recipe, RoastLevel,
+    Roastery, SaveGoogleCredentialsRequest, SyncOverviewDto, SyncResultDto, SyncSnapshot,
     UpdateBeanRequest, UpdateCuppingNoteRequest, UpdateEquipmentRequest, UpdateRecipeRequest,
-    UpdateRoasteryRequest,
+    UpdateRoasteryRequest, UpdateSyncSettingsRequest,
 };
-use cofestory_storage::{CloudSyncService, SqliteRepository, StorageRepository};
+use cofestory_storage::{SqliteRepository, StorageRepository, SyncManager};
 use rust_embed::RustEmbed;
 use serde::Deserialize;
 use uuid::Uuid;
@@ -21,6 +22,7 @@ use crate::error::ApiError;
 #[derive(Clone)]
 pub struct AppState {
     pub repo: Arc<SqliteRepository>,
+    pub sync: Arc<SyncManager>,
 }
 
 #[derive(RustEmbed)]
@@ -71,10 +73,9 @@ pub async fn create_recipe(
     State(state): State<AppState>,
     Json(req): Json<CreateRecipeRequest>,
 ) -> Result<(StatusCode, Json<Recipe>), ApiError> {
-    Ok((
-        StatusCode::CREATED,
-        Json(state.repo.create_recipe(req).await?),
-    ))
+    let created = state.repo.create_recipe(req).await?;
+    state.sync.trigger_on_save_if_enabled();
+    Ok((StatusCode::CREATED, Json(created)))
 }
 
 pub async fn update_recipe(
@@ -82,7 +83,9 @@ pub async fn update_recipe(
     Path(id): Path<Uuid>,
     Json(req): Json<UpdateRecipeRequest>,
 ) -> Result<Json<Recipe>, ApiError> {
-    Ok(Json(state.repo.update_recipe(id, req).await?))
+    let updated = state.repo.update_recipe(id, req).await?;
+    state.sync.trigger_on_save_if_enabled();
+    Ok(Json(updated))
 }
 
 pub async fn delete_recipe(
@@ -90,6 +93,7 @@ pub async fn delete_recipe(
     Path(id): Path<Uuid>,
 ) -> Result<StatusCode, ApiError> {
     state.repo.delete_recipe(id).await?;
+    state.sync.trigger_on_save_if_enabled();
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -150,10 +154,9 @@ pub async fn create_note(
     State(state): State<AppState>,
     Json(req): Json<CreateCuppingNoteRequest>,
 ) -> Result<(StatusCode, Json<CuppingNote>), ApiError> {
-    Ok((
-        StatusCode::CREATED,
-        Json(state.repo.create_note(req).await?),
-    ))
+    let created = state.repo.create_note(req).await?;
+    state.sync.trigger_on_save_if_enabled();
+    Ok((StatusCode::CREATED, Json(created)))
 }
 
 pub async fn update_note(
@@ -161,7 +164,9 @@ pub async fn update_note(
     Path(id): Path<Uuid>,
     Json(req): Json<UpdateCuppingNoteRequest>,
 ) -> Result<Json<CuppingNote>, ApiError> {
-    Ok(Json(state.repo.update_note(id, req).await?))
+    let updated = state.repo.update_note(id, req).await?;
+    state.sync.trigger_on_save_if_enabled();
+    Ok(Json(updated))
 }
 
 pub async fn delete_note(
@@ -169,6 +174,7 @@ pub async fn delete_note(
     Path(id): Path<Uuid>,
 ) -> Result<StatusCode, ApiError> {
     state.repo.delete_note(id).await?;
+    state.sync.trigger_on_save_if_enabled();
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -190,10 +196,9 @@ pub async fn create_equipment(
     State(state): State<AppState>,
     Json(req): Json<CreateEquipmentRequest>,
 ) -> Result<(StatusCode, Json<EquipmentItem>), ApiError> {
-    Ok((
-        StatusCode::CREATED,
-        Json(state.repo.create_equipment(req).await?),
-    ))
+    let created = state.repo.create_equipment(req).await?;
+    state.sync.trigger_on_save_if_enabled();
+    Ok((StatusCode::CREATED, Json(created)))
 }
 
 pub async fn update_equipment(
@@ -201,7 +206,9 @@ pub async fn update_equipment(
     Path(id): Path<Uuid>,
     Json(req): Json<UpdateEquipmentRequest>,
 ) -> Result<Json<EquipmentItem>, ApiError> {
-    Ok(Json(state.repo.update_equipment(id, req).await?))
+    let updated = state.repo.update_equipment(id, req).await?;
+    state.sync.trigger_on_save_if_enabled();
+    Ok(Json(updated))
 }
 
 pub async fn delete_equipment(
@@ -209,6 +216,7 @@ pub async fn delete_equipment(
     Path(id): Path<Uuid>,
 ) -> Result<StatusCode, ApiError> {
     state.repo.delete_equipment(id).await?;
+    state.sync.trigger_on_save_if_enabled();
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -220,10 +228,9 @@ pub async fn create_bean(
     State(state): State<AppState>,
     Json(req): Json<CreateBeanRequest>,
 ) -> Result<(StatusCode, Json<Bean>), ApiError> {
-    Ok((
-        StatusCode::CREATED,
-        Json(state.repo.create_bean(req).await?),
-    ))
+    let created = state.repo.create_bean(req).await?;
+    state.sync.trigger_on_save_if_enabled();
+    Ok((StatusCode::CREATED, Json(created)))
 }
 
 pub async fn update_bean(
@@ -231,7 +238,9 @@ pub async fn update_bean(
     Path(id): Path<Uuid>,
     Json(req): Json<UpdateBeanRequest>,
 ) -> Result<Json<Bean>, ApiError> {
-    Ok(Json(state.repo.update_bean(id, req).await?))
+    let updated = state.repo.update_bean(id, req).await?;
+    state.sync.trigger_on_save_if_enabled();
+    Ok(Json(updated))
 }
 
 pub async fn delete_bean(
@@ -239,6 +248,7 @@ pub async fn delete_bean(
     Path(id): Path<Uuid>,
 ) -> Result<StatusCode, ApiError> {
     state.repo.delete_bean(id).await?;
+    state.sync.trigger_on_save_if_enabled();
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -252,10 +262,9 @@ pub async fn create_roastery(
     State(state): State<AppState>,
     Json(req): Json<CreateRoasteryRequest>,
 ) -> Result<(StatusCode, Json<Roastery>), ApiError> {
-    Ok((
-        StatusCode::CREATED,
-        Json(state.repo.create_roastery(req).await?),
-    ))
+    let created = state.repo.create_roastery(req).await?;
+    state.sync.trigger_on_save_if_enabled();
+    Ok((StatusCode::CREATED, Json(created)))
 }
 
 pub async fn update_roastery(
@@ -263,7 +272,9 @@ pub async fn update_roastery(
     Path(id): Path<Uuid>,
     Json(req): Json<UpdateRoasteryRequest>,
 ) -> Result<Json<Roastery>, ApiError> {
-    Ok(Json(state.repo.update_roastery(id, req).await?))
+    let updated = state.repo.update_roastery(id, req).await?;
+    state.sync.trigger_on_save_if_enabled();
+    Ok(Json(updated))
 }
 
 pub async fn delete_roastery(
@@ -271,6 +282,7 @@ pub async fn delete_roastery(
     Path(id): Path<Uuid>,
 ) -> Result<StatusCode, ApiError> {
     state.repo.delete_roastery(id).await?;
+    state.sync.trigger_on_save_if_enabled();
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -282,9 +294,63 @@ pub async fn run_sync(
     State(state): State<AppState>,
     Json(config): Json<CloudBackendConfig>,
 ) -> Result<Json<SyncResultDto>, ApiError> {
+    Ok(Json(state.sync.sync_with_config(&config).await?))
+}
+
+pub async fn run_configured_sync(
+    State(state): State<AppState>,
+) -> Result<Json<SyncResultDto>, ApiError> {
+    Ok(Json(state.sync.sync_configured().await?))
+}
+
+pub async fn get_sync_overview(
+    State(state): State<AppState>,
+) -> Result<Json<SyncOverviewDto>, ApiError> {
+    Ok(Json(state.sync.overview().await?))
+}
+
+pub async fn update_sync_settings(
+    State(state): State<AppState>,
+    Json(req): Json<UpdateSyncSettingsRequest>,
+) -> Result<Json<SyncOverviewDto>, ApiError> {
+    Ok(Json(state.sync.update_settings(req).await?))
+}
+
+pub async fn save_google_credentials(
+    State(state): State<AppState>,
+    Json(req): Json<SaveGoogleCredentialsRequest>,
+) -> Result<Json<GoogleDriveAuthStatus>, ApiError> {
+    Ok(Json(state.sync.save_google_credentials(req).await?))
+}
+
+pub async fn delete_google_credentials(
+    State(state): State<AppState>,
+) -> Result<Json<GoogleDriveAuthStatus>, ApiError> {
+    Ok(Json(state.sync.delete_google_credentials().await?))
+}
+
+pub async fn connect_google_drive(
+    State(state): State<AppState>,
+) -> Result<Json<SyncOverviewDto>, ApiError> {
     Ok(Json(
-        CloudSyncService::sync(state.repo.as_ref(), &config).await?,
+        state
+            .sync
+            .connect_google_drive(|url| open::that_detached(url).map_err(|e| e.to_string()))
+            .await?,
     ))
+}
+
+pub async fn disconnect_google_drive(
+    State(state): State<AppState>,
+) -> Result<Json<SyncOverviewDto>, ApiError> {
+    Ok(Json(state.sync.disconnect_google_drive().await?))
+}
+
+pub async fn approve_quota_override(
+    State(state): State<AppState>,
+    Json(req): Json<QuotaOverrideRequest>,
+) -> Result<Json<SyncOverviewDto>, ApiError> {
+    Ok(Json(state.sync.approve_quota_override(req).await?))
 }
 
 /// Serves embedded Trunk WASM UI static assets, falling back to `index.html` for SPA routes.

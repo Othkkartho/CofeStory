@@ -12,7 +12,10 @@
 2. **듀얼 실행 모드 지원**:
    * **스탠드얼론 앱 모드**: 로컬 디바이스(데스크톱/모바일)에서 독립적으로 실행. 설정에서 원격 NAS 서버 주소를 입력하면 HTTP 클라이언트 모드로 런타임 전환 가능.
    * **셀프호스팅 웹 서버 모드**: NAS(Synology, QNAP 등)나 홈 서버에 Docker/바이너리 형태로 띄워 웹 브라우저로 접속.
-3. **유연한 데이터 저장소**: 로컬 SQLite(Local-First)뿐만 아니라 Apache OpenDAL을 통해 개인 클라우드(Local FS, WebDAV, Google Drive, OneDrive, Dropbox) 백업 및 동기화를 지원.
+3. **유연한 데이터 저장소**: 로컬 SQLite(Local-First)뿐만 아니라 Google Drive `drive.appdata` 전용 루프백 OAuth 동기화 및 Apache OpenDAL(Local FS, WebDAV, OneDrive, Dropbox) 양방향 LWW 동기화를 지원.
+   * **동기화 시점**: `수동(Manual)` / `데이터 저장 시(OnSave)` / `앱 종료 시(OnExit)` 선택 가능 (`sync_settings` 테이블, 클라우드 스냅샷 비포함).
+   * **할당량 보호(Quota Guard)**: HTTP `403`(할당량 초과) 또는 `429`(Too Many Requests) 발생 시 당일 동기화를 자동 중지하며, 사용자가 비용 발생 경고에 명시적으로 동의할 때만 당일 동기화를 다시 활성화합니다.
+   * **Google Drive 최소 권한 및 보안 저장소**: `https://www.googleapis.com/auth/drive.appdata` 단일 스코프, 임시 루프백(`127.0.0.1:0`) + PKCE(`S256`) 인증, `refresh_token` 백그라운드 자동 갱신. 개인 `client_secret` 및 토큰은 SQLite에 저장하지 않고 OS 보안 저장소(Windows Credential Manager / macOS Keychain / Linux AES-256-GCM 암호화 볼트 `0600`)에 저장하며, 배포 시 7일 만료 방지를 위해 Google Cloud Console OAuth 동의 화면을 `프로덕션(In production)`으로 전환해야 합니다.
 4. **멀티 플랫폼 지원**:
    * Desktop: macOS (Universal Binary: Apple Silicon + Intel), Windows (`x86_64`)
    * Mobile: Android, iOS
@@ -73,6 +76,8 @@ CofeStoryProject/
 | `grinder` | `Option<String>` | 그라인더 모델명 | 선택 (기물 선택 또는 임의 입력, 자동 등록 안 함) |
 | `dripper` | `String` | 드리퍼 모델명 | 필수 (기물 선택 또는 임의 입력, 자동 등록 안 함) |
 | `filter` | `Option<String>` | 필터명 | 선택 (기물 선택 또는 임의 입력, 자동 등록 안 함) |
+| `brew_style` | `BrewStyle` | 추출 방식 (`hot` / `iced`) | 기본 `hot` |
+| `ice_g` | `Option<f64>` | 얼음 양 (g, 아이스 레시피 전용) | 선택, `> 0` (`hot`일 때 `None` 정규화) |
 | `is_switch_dripper` | `bool` | 스위치/침출식 밸브 드리퍼 여부 | 기본 `false` |
 | `grind` | `GrindSpec` | 분쇄도 최소/최대 및 마이크론(µm) 최소/최대 | 선택 |
 | `water_temp_min_c` / `max_c` | `Option<f64>` | 물 온도 범위 (°C) | 선택, `0..=100` |
@@ -89,10 +94,12 @@ CofeStoryProject/
 
 * `step_order: u8` (차수: 1부터 순차 증가)
 * `water_g: f64` (해당 차수에 붓는 물의 양, g, `> 0`)
-* `interval_sec: u32` (이전 차수와의 시간 간격/대기 시간, 초)
-  * **1차(뜸들이기/블룸)**는 항상 `interval_sec = 0`입니다.
-  * **2~N차**는 직전 차수 시작 시점으로부터의 경과/대기 시간을 기록합니다.
-  * 따라서 4차 추출 레시피는 물량 4개(`45-60-60-75g`)와 간격 3개(`45-45-45초`)로 표현됩니다.
+* `interval_sec: u32` (다음 차수 간격 / 마지막 차수 완료 대기 시간, 초)
+  * **1~(N-1)차**: 해당 차수 시작 시점부터 **다음 차수** 시작까지 기다리는 시간(초)입니다.
+  * **마지막 차수(N차)**: 마지막 푸어 후 **추출 완료**까지 기다리는 시간(초)입니다(`0` 또는 미입력 시 미지정).
+  * **양방향 자동 계산 (`reconcile_timing_fields`)**:
+    * 모든 차수의 간격(마지막 차수 `> 0`)이 입력되고 총 추출 시간이 비어 있으면 합계를 `total_time_min_sec`에 자동 반영합니다.
+    * 총 추출 시간이 입력되고 마지막 차수 대기 시간이 비어 있으면(`0`), `target_total - sum(pours[..N-1])`로 자동 계산합니다.
 * `agitate: bool` (교반 진행 여부, 기본 `false`) 및 `agitation_note: Option<String>`
 * `switch_state: Option<SwitchState>` (`open` / `closed`) 및 `switch_open_after_sec: Option<u32>`
 * `water_temp_c: Option<f64>` (특정 구간 물 온도 변경, 선택)
@@ -100,9 +107,11 @@ CofeStoryProject/
 **자동 계산 파생 필드 (Core 로직, DB 비저장):**
 
 * `ref_total_water_g`: $\sum \text{pours.water\_g}$
-* `ref_ratio`: `ref_total_water_g / ref_coffee_g` (표시 형식: `1 : 15.0`)
-* `pour_summary`: 예) `4차 | 물: 45-60-60-75g | 간격: 45-45-45초` (1차 단일 추출 시 `간격: -`)
-* `cumulative_water_schedule`: 브루잉 타이머용 차수별 시작 시각(`start_sec`), 차수 물량(`water_g`), 누적 목표 물량(`cumulative_water_g`) 리스트
+* `effective_ice_g` / `ref_total_liquid_g`: `iced`일 때 `ice_g`(미입력 시 `0.0`) 및 `ref_total_water_g + effective_ice_g`
+* `ref_ratio`: `ref_total_liquid_g / ref_coffee_g` (표시 형식: `1 : 15.0`, 핫 레시피는 기존 `ref_total_water_g / ref_coffee_g`와 동일)
+* `intervals_total_sec`: 마지막 차수 대기 시간이 `> 0`일 때 모든 `interval_sec`의 합
+* `pour_summary`: 예) `4차 | 물: 45-60-60-75g | 간격: 45-45-45-45초` (1차 단일 추출·완료 대기 미지정 시 `간격: -`)
+* `cumulative_water_schedule`: 브루잉 타이머용 차수별 시작 시각(`start_sec`), 다음 차수/완료 대기 시간(`interval_sec`), 차수 물량(`water_g`), 누적 목표 물량(`cumulative_water_g`) 리스트
 
 ### 3.2 커피 노트 (`CuppingNote`) - 변동 변수 및 평가
 
@@ -122,7 +131,7 @@ CofeStoryProject/
 | `total_time_sec` | `Option<u32>` | 총 추출 시간 (초) | 브루잉 타이머 연동 가능 |
 | `actual_coffee_g` | `f64` | 사용된 커피 양 (g) | 오차 계산용, `> 0` |
 | `actual_water_g` | `f64` | 부은 총 물량 (g) | 오차 계산용, `> 0` |
-| `scores` | `CuppingScores` | 맛 평가 (`향`, `산미`, `단맛`, `쓴맛` `1.0..=5.0`) + **종합 점수 (`0.0..=100.0`)** | 4축 레이더 차트 |
+| `scores` | `CuppingScores` | 맛 평가 (`아로마`, `산미`, `단맛`, `쓴맛`, `바디감(무게감)` `1.0..=5.0`) + **종합 점수 (`0.0..=100.0`)** | 5축 레이더 차트 |
 | `tasting_notes` | `Option<String>` | 향미 노트 (직접 기록, 플레이버 휠은 별도 참고 탭) | 선택 |
 | `cupping_memo` | `Option<String>` | 커핑 메모 | 선택 |
 | `actual_grinder` / `actual_filter` | `Option<String>` | 사용 그라인더 / 필터 | 선택 (자동 저장) |
@@ -135,9 +144,9 @@ CofeStoryProject/
 
 **`CuppingScores` 구조체:**
 
-* `aroma` (향, 기본 `3.0`), `acidity` (산미), `sweetness` (단맛), `bitterness` (쓴맛): 각 `1.0..=5.0` (UI 0.5점 단위)
+* `aroma` (아로마, 기본 `3.0`), `acidity` (산미), `sweetness` (단맛), `bitterness` (쓴맛), `body` (바디감/무게감, 기본 `3.0`): 각 `1.0..=5.0` (UI 0.5점 단위)
 * `overall_score` (종합 점수): `0.0..=100.0` (100점 만점, 기본 `80.0`)
-* 파생 계산: `taste_average()` (4개 항목 평균), `as_taste_axes()` (4축 레이더 차트용 좌표)
+* 파생 계산: `taste_average()` (5개 항목 평균), `as_taste_axes()` (5축 오각형 레이더 차트용 좌표)
 
 **자동 계산 파생 필드 (Core 로직, DB 비저장):**
 

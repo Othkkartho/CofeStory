@@ -1,21 +1,26 @@
+use std::borrow::Cow;
 use std::path::Path;
 use std::str::FromStr;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use cofestory_core::{
-    Bean, BeanType, BlendComponent, CreateBeanRequest, CreateCuppingNoteRequest,
+    Bean, BeanType, BlendComponent, BrewStyle, CreateBeanRequest, CreateCuppingNoteRequest,
     CreateEquipmentRequest, CreateRecipeRequest, CreateRoasteryRequest, CuppingNote, CuppingScores,
     DripperShape, EquipmentItem, EquipmentKind, FilterShape, GrindSpec, NoteFilter, NoteSortBy,
-    PourStep, Recipe, RoastLevel, Roastery, SyncSnapshot, UpdateBeanRequest,
-    UpdateCuppingNoteRequest, UpdateEquipmentRequest, UpdateRecipeRequest, UpdateRoasteryRequest,
+    PourStep, Recipe, RoastLevel, Roastery, SyncQuotaState, SyncSettings, SyncSnapshot,
+    SyncTriggerMode, UpdateBeanRequest, UpdateCuppingNoteRequest, UpdateEquipmentRequest,
+    UpdateRecipeRequest, UpdateRoasteryRequest,
 };
 use sqlx::Row;
+use sqlx::migrate::{Migration, Migrator};
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePool, SqlitePoolOptions, SqliteRow};
 use uuid::Uuid;
 
 use crate::error::StorageError;
 use crate::repository::StorageRepository;
+
+static MIGRATOR: Migrator = sqlx::migrate!("./migrations");
 
 /// Local-First SQLite implementation of [`StorageRepository`].
 #[derive(Debug, Clone)]
@@ -78,10 +83,68 @@ impl SqliteRepository {
         sqlx::query("PRAGMA foreign_keys = ON;")
             .execute(&pool)
             .await?;
-        sqlx::migrate!("./migrations").run(&pool).await?;
+        reconcile_migration_line_endings(&pool, &MIGRATOR).await?;
+        MIGRATOR.run(&pool).await?;
         let repo = Self { pool };
+        repo.migrate_pour_intervals_v2().await?;
         repo.backfill_roasteries_from_beans().await?;
         Ok(repo)
+    }
+
+    /// One-time idempotent conversion of `PourStep.interval_sec` from
+    /// "seconds since previous pour" (step 1 = 0) to "seconds until next pour / finish".
+    async fn migrate_pour_intervals_v2(&self) -> Result<(), StorageError> {
+        let rows = sqlx::query(
+            "SELECT id, pours_json, total_time_min_sec, total_time_max_sec \
+             FROM recipes \
+             WHERE pour_interval_v2 = 0",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+
+        for row in rows {
+            let id: String = row.try_get("id")?;
+            let pours_json: String = row.try_get("pours_json")?;
+            let total_min: Option<u32> = row
+                .try_get::<Option<i64>, _>("total_time_min_sec")?
+                .and_then(|v| u32::try_from(v).ok());
+            let total_max: Option<u32> = row
+                .try_get::<Option<i64>, _>("total_time_max_sec")?
+                .and_then(|v| u32::try_from(v).ok());
+
+            let mut pours = serde_json::from_str::<Vec<PourStep>>(&pours_json)?;
+            if !pours.is_empty() {
+                let len = pours.len();
+                for i in 0..len.saturating_sub(1) {
+                    let next_interval = pours[i + 1].interval_sec;
+                    pours[i].interval_sec = next_interval;
+                }
+                if let Some((last, rest)) = pours.split_last_mut() {
+                    let pre_last_sum = rest
+                        .iter()
+                        .map(|s| s.interval_sec)
+                        .fold(0u32, u32::saturating_add);
+                    last.interval_sec = match total_min.or(total_max) {
+                        Some(target) if target >= pre_last_sum => target - pre_last_sum,
+                        _ => 0,
+                    };
+                }
+                let updated_json = serde_json::to_string(&pours)?;
+                sqlx::query(
+                    "UPDATE recipes SET pours_json = ?1, pour_interval_v2 = 1 WHERE id = ?2",
+                )
+                .bind(updated_json)
+                .bind(id)
+                .execute(&self.pool)
+                .await?;
+            } else {
+                sqlx::query("UPDATE recipes SET pour_interval_v2 = 1 WHERE id = ?1")
+                    .bind(id)
+                    .execute(&self.pool)
+                    .await?;
+            }
+        }
+        Ok(())
     }
 
     async fn backfill_roasteries_from_beans(&self) -> Result<(), StorageError> {
@@ -118,7 +181,7 @@ impl SqliteRepository {
 
     async fn get_recipe_including_deleted(&self, id: Uuid) -> Result<Option<Recipe>, StorageError> {
         let row = sqlx::query(
-            "SELECT id, name, grinder, dripper, filter, is_switch_dripper, grind_json, \
+            "SELECT id, name, grinder, dripper, filter, brew_style, ice_g, is_switch_dripper, grind_json, \
                     water_temp_min_c, water_temp_max_c, ref_coffee_g, ref_yield_g, ref_yield_max_g, \
                     total_time_min_sec, total_time_max_sec, pours_json, memo, \
                     created_at, updated_at, is_deleted \
@@ -200,7 +263,7 @@ impl SqliteRepository {
 impl StorageRepository for SqliteRepository {
     async fn list_recipes(&self) -> Result<Vec<Recipe>, StorageError> {
         let rows = sqlx::query(
-            "SELECT id, name, grinder, dripper, filter, is_switch_dripper, grind_json, \
+            "SELECT id, name, grinder, dripper, filter, brew_style, ice_g, is_switch_dripper, grind_json, \
                     water_temp_min_c, water_temp_max_c, ref_coffee_g, ref_yield_g, ref_yield_max_g, \
                     total_time_min_sec, total_time_max_sec, pours_json, memo, \
                     created_at, updated_at, is_deleted \
@@ -228,17 +291,19 @@ impl StorageRepository for SqliteRepository {
 
         sqlx::query(
             "INSERT INTO recipes \
-             (id, name, grinder, dripper, filter, is_switch_dripper, grind_json, \
+             (id, name, grinder, dripper, filter, brew_style, ice_g, is_switch_dripper, grind_json, \
               water_temp_min_c, water_temp_max_c, ref_coffee_g, ref_yield_g, ref_yield_max_g, \
-              total_time_min_sec, total_time_max_sec, pours_json, memo, \
+              total_time_min_sec, total_time_max_sec, pours_json, pour_interval_v2, memo, \
               created_at, updated_at, is_deleted) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, 1, ?18, ?19, ?20, ?21)",
         )
         .bind(recipe.id.to_string())
         .bind(&recipe.name)
         .bind(recipe.grinder.as_deref().unwrap_or(""))
         .bind(&recipe.dripper)
         .bind(&recipe.filter)
+        .bind(recipe.brew_style.as_str())
+        .bind(recipe.ice_g)
         .bind(i64::from(recipe.is_switch_dripper))
         .bind(grind_json)
         .bind(recipe.water_temp_min_c)
@@ -271,17 +336,19 @@ impl StorageRepository for SqliteRepository {
 
         sqlx::query(
             "UPDATE recipes \
-             SET name = ?1, grinder = ?2, dripper = ?3, filter = ?4, is_switch_dripper = ?5, \
-                 grind_json = ?6, water_temp_min_c = ?7, water_temp_max_c = ?8, \
-                 ref_coffee_g = ?9, ref_yield_g = ?10, ref_yield_max_g = ?11, \
-                 total_time_min_sec = ?12, total_time_max_sec = ?13, \
-                 pours_json = ?14, memo = ?15, updated_at = ?16 \
-             WHERE id = ?17 AND is_deleted = 0",
+             SET name = ?1, grinder = ?2, dripper = ?3, filter = ?4, brew_style = ?5, ice_g = ?6, \
+                 is_switch_dripper = ?7, grind_json = ?8, water_temp_min_c = ?9, water_temp_max_c = ?10, \
+                 ref_coffee_g = ?11, ref_yield_g = ?12, ref_yield_max_g = ?13, \
+                 total_time_min_sec = ?14, total_time_max_sec = ?15, \
+                 pours_json = ?16, pour_interval_v2 = 1, memo = ?17, updated_at = ?18 \
+             WHERE id = ?19 AND is_deleted = 0",
         )
         .bind(&recipe.name)
         .bind(recipe.grinder.as_deref().unwrap_or(""))
         .bind(&recipe.dripper)
         .bind(&recipe.filter)
+        .bind(recipe.brew_style.as_str())
+        .bind(recipe.ice_g)
         .bind(i64::from(recipe.is_switch_dripper))
         .bind(grind_json)
         .bind(recipe.water_temp_min_c)
@@ -973,7 +1040,7 @@ impl StorageRepository for SqliteRepository {
 
     async fn export_snapshot(&self) -> Result<SyncSnapshot, StorageError> {
         let recipe_rows = sqlx::query(
-            "SELECT id, name, grinder, dripper, filter, is_switch_dripper, grind_json, \
+            "SELECT id, name, grinder, dripper, filter, brew_style, ice_g, is_switch_dripper, grind_json, \
                     water_temp_min_c, water_temp_max_c, ref_coffee_g, ref_yield_g, ref_yield_max_g, \
                     total_time_min_sec, total_time_max_sec, pours_json, memo, \
                     created_at, updated_at, is_deleted \
@@ -1165,16 +1232,18 @@ impl StorageRepository for SqliteRepository {
             let grind_json = serde_json::to_string(&recipe.grind)?;
             sqlx::query(
                 "INSERT INTO recipes \
-                 (id, name, grinder, dripper, filter, is_switch_dripper, grind_json, \
+                 (id, name, grinder, dripper, filter, brew_style, ice_g, is_switch_dripper, grind_json, \
                   water_temp_min_c, water_temp_max_c, ref_coffee_g, ref_yield_g, ref_yield_max_g, \
-                  total_time_min_sec, total_time_max_sec, pours_json, memo, \
+                  total_time_min_sec, total_time_max_sec, pours_json, pour_interval_v2, memo, \
                   created_at, updated_at, is_deleted) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, 1, ?18, ?19, ?20, ?21) \
                  ON CONFLICT(id) DO UPDATE SET \
                    name = excluded.name, \
                    grinder = excluded.grinder, \
                    dripper = excluded.dripper, \
                    filter = excluded.filter, \
+                   brew_style = excluded.brew_style, \
+                   ice_g = excluded.ice_g, \
                    is_switch_dripper = excluded.is_switch_dripper, \
                    grind_json = excluded.grind_json, \
                    water_temp_min_c = excluded.water_temp_min_c, \
@@ -1185,6 +1254,7 @@ impl StorageRepository for SqliteRepository {
                    total_time_min_sec = excluded.total_time_min_sec, \
                    total_time_max_sec = excluded.total_time_max_sec, \
                    pours_json = excluded.pours_json, \
+                   pour_interval_v2 = 1, \
                    memo = excluded.memo, \
                    created_at = excluded.created_at, \
                    updated_at = excluded.updated_at, \
@@ -1195,6 +1265,8 @@ impl StorageRepository for SqliteRepository {
             .bind(recipe.grinder.as_deref().unwrap_or(""))
             .bind(&recipe.dripper)
             .bind(&recipe.filter)
+            .bind(recipe.brew_style.as_str())
+            .bind(recipe.ice_g)
             .bind(i64::from(recipe.is_switch_dripper))
             .bind(grind_json)
             .bind(recipe.water_temp_min_c)
@@ -1278,6 +1350,161 @@ impl StorageRepository for SqliteRepository {
         tx.commit().await?;
         Ok(())
     }
+
+    async fn load_sync_settings(&self) -> Result<SyncSettings, StorageError> {
+        let row = sqlx::query(
+            "SELECT trigger_mode, active_provider, backend_config_json, \
+                    quota_paused_date, quota_last_status, quota_last_message, quota_override_date, \
+                    last_synced_at, last_sync_error, updated_at \
+             FROM sync_settings WHERE id = 1",
+        )
+        .fetch_optional(&self.pool)
+        .await?;
+
+        let Some(row) = row else {
+            return Ok(SyncSettings::default_at(Utc::now()));
+        };
+
+        let trigger_str: String = row.try_get("trigger_mode")?;
+        let trigger_mode =
+            trigger_str
+                .parse::<SyncTriggerMode>()
+                .map_err(|err| StorageError::DataCorruption {
+                    field: "sync_settings.trigger_mode",
+                    message: err.to_string(),
+                })?;
+
+        let quota_last_status_i64: Option<i64> = row.try_get("quota_last_status")?;
+        let quota_last_status = quota_last_status_i64
+            .map(|v| {
+                u16::try_from(v).map_err(|_| StorageError::DataCorruption {
+                    field: "sync_settings.quota_last_status",
+                    message: format!("out of u16 range: {v}"),
+                })
+            })
+            .transpose()?;
+
+        let last_synced_opt: Option<String> = row.try_get("last_synced_at")?;
+        let last_synced_at = last_synced_opt
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| parse_datetime("sync_settings.last_synced_at", s))
+            .transpose()?;
+
+        let updated_str: String = row.try_get("updated_at")?;
+        let updated_at = parse_datetime("sync_settings.updated_at", &updated_str)?;
+
+        Ok(SyncSettings {
+            trigger_mode,
+            active_provider: row.try_get("active_provider")?,
+            backend_config_json: row.try_get("backend_config_json")?,
+            quota: SyncQuotaState {
+                paused_date: row.try_get("quota_paused_date")?,
+                last_error_status: quota_last_status,
+                last_error_message: row.try_get("quota_last_message")?,
+                override_approved_date: row.try_get("quota_override_date")?,
+            },
+            last_synced_at,
+            last_sync_error: row.try_get("last_sync_error")?,
+            updated_at,
+        })
+    }
+
+    async fn save_sync_settings(&self, settings: &SyncSettings) -> Result<(), StorageError> {
+        sqlx::query(
+            "INSERT INTO sync_settings \
+             (id, trigger_mode, active_provider, backend_config_json, \
+              quota_paused_date, quota_last_status, quota_last_message, quota_override_date, \
+              last_synced_at, last_sync_error, updated_at) \
+             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) \
+             ON CONFLICT(id) DO UPDATE SET \
+               trigger_mode = excluded.trigger_mode, \
+               active_provider = excluded.active_provider, \
+               backend_config_json = excluded.backend_config_json, \
+               quota_paused_date = excluded.quota_paused_date, \
+               quota_last_status = excluded.quota_last_status, \
+               quota_last_message = excluded.quota_last_message, \
+               quota_override_date = excluded.quota_override_date, \
+               last_synced_at = excluded.last_synced_at, \
+               last_sync_error = excluded.last_sync_error, \
+               updated_at = excluded.updated_at",
+        )
+        .bind(settings.trigger_mode.as_str())
+        .bind(&settings.active_provider)
+        .bind(&settings.backend_config_json)
+        .bind(&settings.quota.paused_date)
+        .bind(settings.quota.last_error_status.map(i64::from))
+        .bind(&settings.quota.last_error_message)
+        .bind(&settings.quota.override_approved_date)
+        .bind(settings.last_synced_at.map(|dt| dt.to_rfc3339()))
+        .bind(&settings.last_sync_error)
+        .bind(settings.updated_at.to_rfc3339())
+        .execute(&self.pool)
+        .await?;
+
+        Ok(())
+    }
+}
+
+async fn reconcile_migration_line_endings(
+    pool: &SqlitePool,
+    migrator: &Migrator,
+) -> Result<(), StorageError> {
+    let table_exists = sqlx::query_scalar::<_, i64>(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = '_sqlx_migrations'",
+    )
+    .fetch_optional(pool)
+    .await?
+    .is_some();
+    if !table_exists {
+        return Ok(());
+    }
+
+    let rows = sqlx::query("SELECT version, checksum FROM _sqlx_migrations")
+        .fetch_all(pool)
+        .await?;
+
+    for row in rows {
+        let version: i64 = row.try_get("version")?;
+        let db_checksum: Vec<u8> = row.try_get("checksum")?;
+        let Some(m) = migrator.iter().find(|item| item.version == version) else {
+            continue;
+        };
+        if db_checksum.as_slice() == m.checksum.as_ref() {
+            continue;
+        }
+
+        let lf_sql = m.sql.replace("\r\n", "\n");
+        let crlf_sql = lf_sql.replace('\n', "\r\n");
+        let lf_checksum = Migration::new(
+            m.version,
+            m.description.clone(),
+            m.migration_type,
+            Cow::Owned(lf_sql),
+            m.no_tx,
+        )
+        .checksum;
+        let crlf_checksum = Migration::new(
+            m.version,
+            m.description.clone(),
+            m.migration_type,
+            Cow::Owned(crlf_sql),
+            m.no_tx,
+        )
+        .checksum;
+
+        if db_checksum.as_slice() == lf_checksum.as_ref()
+            || db_checksum.as_slice() == crlf_checksum.as_ref()
+        {
+            sqlx::query("UPDATE _sqlx_migrations SET checksum = ?1 WHERE version = ?2")
+                .bind(m.checksum.as_ref())
+                .bind(version)
+                .execute(pool)
+                .await?;
+        }
+    }
+
+    Ok(())
 }
 
 fn ensure_parent_dir(database_url: &str) -> Result<(), StorageError> {
@@ -1304,6 +1531,8 @@ fn ensure_parent_dir(database_url: &str) -> Result<(), StorageError> {
 fn row_to_recipe(row: SqliteRow) -> Result<Recipe, StorageError> {
     let id_str: String = row.try_get("id")?;
     let grinder_raw: String = row.try_get("grinder")?;
+    let brew_style_str: String = row.try_get("brew_style")?;
+    let ice_g: Option<f64> = row.try_get("ice_g")?;
     let is_switch_int: i64 = row.try_get("is_switch_dripper")?;
     let grind_json_opt: Option<String> = row.try_get("grind_json")?;
     let total_time_min_opt: Option<i64> = row.try_get("total_time_min_sec")?;
@@ -1339,12 +1568,22 @@ fn row_to_recipe(row: SqliteRow) -> Result<Recipe, StorageError> {
         })
         .transpose()?;
 
+    let brew_style =
+        brew_style_str
+            .parse::<BrewStyle>()
+            .map_err(|err| StorageError::DataCorruption {
+                field: "recipes.brew_style",
+                message: err.to_string(),
+            })?;
+
     Ok(Recipe {
         id: parse_uuid("recipes.id", &id_str)?,
         name: row.try_get("name")?,
         grinder,
         dripper: row.try_get("dripper")?,
         filter: row.try_get("filter")?,
+        brew_style,
+        ice_g,
         is_switch_dripper: is_switch_int != 0,
         grind,
         water_temp_min_c: row.try_get("water_temp_min_c")?,
@@ -1440,6 +1679,7 @@ fn parse_scores(raw: &str) -> Result<CuppingScores, StorageError> {
         acidity: get("acidity"),
         sweetness: get("sweetness"),
         bitterness: get("bitterness"),
+        body: get("body"),
         overall_score: (legacy_overall * 20.0).clamp(0.0, 100.0),
     })
 }

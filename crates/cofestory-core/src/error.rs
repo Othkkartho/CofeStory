@@ -15,8 +15,13 @@ pub enum CoreError {
     #[error("Pour step order mismatch: expected {expected}, got {actual}.")]
     InvalidPourOrder { expected: u8, actual: u8 },
 
-    #[error("First pour step interval_sec must be 0 (got {actual}).")]
-    InvalidFirstPourInterval { actual: u32 },
+    #[error(
+        "Total brew time ({total_sec}s) cannot be shorter than the last pour start time ({min_required_sec}s)."
+    )]
+    InvalidTotalTime {
+        total_sec: u32,
+        min_required_sec: u32,
+    },
 
     #[error("Water temperature must be between 0.0 and 100.0 °C (got {value}).")]
     InvalidWaterTemperature { value: f64 },
@@ -42,11 +47,17 @@ pub enum CoreError {
     #[error("Invalid bean type value: '{value}'.")]
     InvalidBeanType { value: String },
 
+    #[error("Invalid brew style value: '{value}'.")]
+    InvalidBrewStyle { value: String },
+
     #[error("Blend component percentages must sum to 100% (got {total:.1}%).")]
     InvalidBlendRatio { total: f64 },
 
     #[error("Invalid note sort value: '{value}'.")]
     InvalidNoteSort { value: String },
+
+    #[error("Invalid sync trigger mode value: '{value}'.")]
+    InvalidSyncTriggerMode { value: String },
 
     #[error("Bean rating '{field}' must be between 0.5 and 5.0 in 0.5 steps (got {value}).")]
     InvalidBeanRating { field: &'static str, value: f64 },

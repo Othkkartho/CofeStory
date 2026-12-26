@@ -29,6 +29,7 @@ uuid.workspace = true
 anyhow.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+open = "5"
 
 [build-dependencies]
 tauri-build.workspace = true

@@ -1,8 +1,10 @@
 pub mod commands;
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
-use cofestory_storage::SqliteRepository;
+use cofestory_storage::{GoogleOAuthEndpoints, PlatformSecretStore, SqliteRepository, SyncManager};
 use tauri::Manager;
 
 use crate::commands::AppState;
@@ -23,9 +25,50 @@ pub fn run() {
             std::fs::create_dir_all(&data_dir)?;
             let db_path = data_dir.join("cofestory.db");
 
-            let repo = tauri::async_runtime::block_on(SqliteRepository::connect_path(&db_path))?;
-            app.manage(AppState::new(Arc::new(repo)));
+            let repo = Arc::new(tauri::async_runtime::block_on(
+                SqliteRepository::connect_path(&db_path),
+            )?);
+            let secrets = Arc::new(PlatformSecretStore::new(&data_dir));
+            let sync = Arc::new(SyncManager::new(
+                Arc::clone(&repo),
+                secrets,
+                GoogleOAuthEndpoints::default(),
+            ));
+            let sync_warm = Arc::clone(&sync);
+            tauri::async_runtime::spawn(async move {
+                sync_warm.warm_google_token_in_background().await;
+            });
+            app.manage(AppState::new(repo, sync));
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                static EXIT_SYNC_DONE: AtomicBool = AtomicBool::new(false);
+                static EXIT_SYNC_RUNNING: AtomicBool = AtomicBool::new(false);
+                if EXIT_SYNC_DONE.load(Ordering::SeqCst) {
+                    return;
+                }
+                let state = window.app_handle().state::<AppState>();
+                let sync = Arc::clone(&state.sync);
+                let should_sync = tauri::async_runtime::block_on(sync.should_sync_on_exit());
+                if !should_sync {
+                    return;
+                }
+                api.prevent_close();
+                if EXIT_SYNC_RUNNING.swap(true, Ordering::SeqCst) {
+                    return;
+                }
+                let win = window.clone();
+                tauri::async_runtime::spawn(async move {
+                    let _ = tokio::time::timeout(
+                        Duration::from_secs(8),
+                        sync.sync_on_exit_if_enabled(),
+                    )
+                    .await;
+                    EXIT_SYNC_DONE.store(true, Ordering::SeqCst);
+                    let _ = win.close();
+                });
+            }
         })
         .invoke_handler(tauri::generate_handler![
             commands::health_check,
@@ -53,6 +96,14 @@ pub fn run() {
             commands::delete_roastery,
             commands::export_sync_snapshot,
             commands::run_cloud_sync,
+            commands::run_configured_sync,
+            commands::get_sync_overview,
+            commands::update_sync_settings,
+            commands::save_google_credentials,
+            commands::delete_google_credentials,
+            commands::connect_google_drive,
+            commands::disconnect_google_drive,
+            commands::approve_quota_override,
         ]);
 
     if let Err(err) = builder.run(tauri::generate_context!()) {
@@ -63,7 +114,7 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cofestory_core::{CreateRecipeRequest, GrindSpec, PourStep};
+    use cofestory_core::{BrewStyle, CreateRecipeRequest, GrindSpec, PourStep};
     use cofestory_storage::StorageRepository;
 
     #[test]
@@ -77,7 +128,13 @@ mod tests {
     #[tokio::test]
     async fn app_state_supports_sqlite_operations() {
         let repo = Arc::new(SqliteRepository::connect_in_memory().await.unwrap());
-        let state = AppState::new(repo);
+        let secrets = Arc::new(cofestory_storage::MemorySecretStore::new());
+        let sync = Arc::new(SyncManager::new(
+            Arc::clone(&repo),
+            secrets,
+            GoogleOAuthEndpoints::default(),
+        ));
+        let state = AppState::new(repo, sync);
         let recipe = state
             .repo
             .create_recipe(CreateRecipeRequest {
@@ -85,6 +142,8 @@ mod tests {
                 grinder: Some("DF64".to_string()),
                 dripper: "Origami M".to_string(),
                 filter: None,
+                brew_style: BrewStyle::Hot,
+                ice_g: None,
                 is_switch_dripper: false,
                 grind: GrindSpec::default(),
                 water_temp_min_c: Some(92.0),
