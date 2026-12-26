@@ -249,11 +249,11 @@ pub fn RecipesView(
                 .unwrap_or_default(),
         );
         ref_coffee_g.set(format_input_num(recipe.ref_coffee_g));
-        ref_yield_min_g.set(recipe.ref_yield_g.map(format_input_int).unwrap_or_default());
+        ref_yield_min_g.set(recipe.ref_yield_g.map(format_input_num).unwrap_or_default());
         ref_yield_max_g.set(
             recipe
                 .ref_yield_max_g
-                .map(format_input_int)
+                .map(format_input_num)
                 .unwrap_or_default(),
         );
         match (recipe.total_time_min_sec, recipe.total_time_max_sec) {
@@ -391,15 +391,15 @@ pub fn RecipesView(
         let y_min = ref_yield_min_g
             .get()
             .trim()
-            .parse::<u32>()
+            .parse::<f64>()
             .ok()
-            .filter(|&y| y > 0);
+            .filter(|&y| y.is_finite() && y > 0.0);
         let y_max = ref_yield_max_g
             .get()
             .trim()
-            .parse::<u32>()
+            .parse::<f64>()
             .ok()
-            .filter(|&y| y > 0);
+            .filter(|&y| y.is_finite() && y > 0.0);
         let list = pours.get();
         let total_water: f64 = list
             .iter()
@@ -423,22 +423,25 @@ pub fn RecipesView(
             "-".to_string()
         };
         let yield_label = match (y_min, y_max) {
-            (Some(a), Some(b)) if a != b => {
+            (Some(a), Some(b)) if (a - b).abs() >= 1e-6 => {
+                let a_s = format_input_num(a);
+                let b_s = format_input_num(b);
                 if coffee > 0.0 {
                     format!(
-                        "기준 추출량 {a}~{b}g (1 : {:.1}~{:.1})",
-                        f64::from(a) / coffee,
-                        f64::from(b) / coffee
+                        "기준 추출량 {a_s}~{b_s}g (1 : {:.1}~{:.1})",
+                        a / coffee,
+                        b / coffee
                     )
                 } else {
-                    format!("기준 추출량 {a}~{b}g")
+                    format!("기준 추출량 {a_s}~{b_s}g")
                 }
             }
             (Some(y), _) | (None, Some(y)) => {
+                let y_s = format_input_num(y);
                 if coffee > 0.0 {
-                    format!("기준 추출량 {y}g (1 : {:.1})", f64::from(y) / coffee)
+                    format!("기준 추출량 {y_s}g (1 : {:.1})", y / coffee)
                 } else {
-                    format!("기준 추출량 {y}g")
+                    format!("기준 추출량 {y_s}g")
                 }
             }
             (None, None) => String::new(),
@@ -540,18 +543,20 @@ pub fn RecipesView(
         let y_min = ref_yield_min_g
             .get()
             .trim()
-            .parse::<u32>()
+            .parse::<f64>()
             .ok()
-            .filter(|&y| y > 0);
+            .filter(|&y| y.is_finite() && y > 0.0);
         let y_max = ref_yield_max_g
             .get()
             .trim()
-            .parse::<u32>()
+            .parse::<f64>()
             .ok()
-            .filter(|&y| y > 0);
+            .filter(|&y| y.is_finite() && y > 0.0);
         let yield_label = match (y_min, y_max) {
-            (Some(a), Some(b)) if a != b => Some(format!("{a}~{b}g")),
-            (Some(y), _) | (None, Some(y)) => Some(format!("{y}g")),
+            (Some(a), Some(b)) if (a - b).abs() >= 1e-6 => {
+                Some(format!("{}~{}g", format_input_num(a), format_input_num(b)))
+            }
+            (Some(y), _) | (None, Some(y)) => Some(format!("{}g", format_input_num(y))),
             (None, None) => None,
         };
 
@@ -608,25 +613,39 @@ pub fn RecipesView(
             None
         };
 
-        let yield_min_opt = match parse_opt_u32(&ref_yield_min_g.get_untracked()) {
-            Ok(Some(0)) | Err(_) => {
+        let yield_min_opt = match parse_opt_f64(&ref_yield_min_g.get_untracked()) {
+            Ok(Some(v)) if v <= 0.0 => {
                 on_notify.run((
-                    "기준 최종 추출량은 1 이상의 정수여야 합니다.".to_string(),
+                    "기준 최종 추출량은 0보다 큰 숫자여야 합니다.".to_string(),
                     true,
                 ));
                 return;
             }
-            Ok(v) => v.map(f64::from),
+            Ok(v) => v,
+            Err(_) => {
+                on_notify.run((
+                    "기준 최종 추출량은 0보다 큰 숫자여야 합니다.".to_string(),
+                    true,
+                ));
+                return;
+            }
         };
-        let yield_max_opt = match parse_opt_u32(&ref_yield_max_g.get_untracked()) {
-            Ok(Some(0)) | Err(_) => {
+        let yield_max_opt = match parse_opt_f64(&ref_yield_max_g.get_untracked()) {
+            Ok(Some(v)) if v <= 0.0 => {
                 on_notify.run((
-                    "기준 최종 추출량은 1 이상의 정수여야 합니다.".to_string(),
+                    "기준 최종 추출량은 0보다 큰 숫자여야 합니다.".to_string(),
                     true,
                 ));
                 return;
             }
-            Ok(v) => v.map(f64::from),
+            Ok(v) => v,
+            Err(_) => {
+                on_notify.run((
+                    "기준 최종 추출량은 0보다 큰 숫자여야 합니다.".to_string(),
+                    true,
+                ));
+                return;
+            }
         };
         if let (Some(lo), Some(hi)) = (yield_min_opt, yield_max_opt)
             && lo > hi
@@ -1011,68 +1030,45 @@ pub fn RecipesView(
                                                 "metric-chip chip-hot"
                                             };
                                             let ref_yield_range = recipe.ref_yield_range_formatted();
-                                            let ref_yield_ratio = recipe.ref_yield_ratio_formatted();
                                             let total_time_summary = recipe.total_time_formatted();
-                                            let summary = recipe.pour_summary();
                                             let grind_summary = recipe.grind.summary();
-                                            let temp_summary = recipe.temp_range_formatted();
-                                            let has_agitation = recipe.pours.iter().any(|p| p.agitate);
-                                            let has_step_temp = recipe.pours.iter().any(|p| p.water_temp_c.is_some());
-                                            let meta_parts = [
-                                                Some(recipe.dripper.clone()),
-                                                recipe.grinder.clone(),
-                                                recipe.filter.clone(),
-                                            ]
-                                            .into_iter()
-                                            .flatten()
-                                            .collect::<Vec<_>>()
-                                            .join(" · ");
+                                            let schedule = recipe.cumulative_water_schedule();
+                                            let is_sw = recipe.is_switch_dripper;
+                                            let style_val = recipe.brew_style;
                                             view! {
                                                 <article class="card stack">
-                                                    <div>
-                                                        <div class="row-between">
-                                                            <h2 class="card-title">{recipe.name}</h2>
-                                                            <div class="row" style="gap: 0.35rem; flex-shrink: 0;">
-                                                                <span class=style_cls>{style_label}</span>
-                                                                {recipe.is_switch_dripper.then(|| view! {
-                                                                    <span class="metric-chip positive">"스위치"</span>
-                                                                })}
-                                                            </div>
+                                                    <div class="row-between">
+                                                        <h2 class="card-title">{recipe.name}</h2>
+                                                        <div class="row" style="gap: 0.35rem; flex-shrink: 0;">
+                                                            <span class=style_cls>{style_label}</span>
+                                                            {is_sw.then(|| view! {
+                                                                <span class="metric-chip positive">"스위치"</span>
+                                                            })}
                                                         </div>
-                                                        <p class="card-meta" style="margin: 0.2rem 0 0;">{meta_parts}</p>
                                                     </div>
 
                                                     <div class="metric-strip">
-                                                        <span class="metric-chip">{format!("원두 {:.1}g", recipe.ref_coffee_g)}</span>
-                                                        <span class="metric-chip">{format!("물 {total_water:.1}g")}</span>
+                                                        <span class="metric-chip">{format!("원두 {}g", format_input_num(recipe.ref_coffee_g))}</span>
+                                                        <span class="metric-chip">{format!("물 {}g", format_input_num(total_water))}</span>
                                                         {ice_opt.map(|ice| view! {
                                                             <span class="metric-chip chip-iced">{format!("얼음 {}g", format_input_num(ice))}</span>
                                                         })}
                                                         <span class="metric-chip positive">{ratio}</span>
-                                                        {ref_yield_range.map(|yr_text| view! {
-                                                            <span class="metric-chip positive">
-                                                                {match ref_yield_ratio {
-                                                                    Some(yr) => format!("추출량 {yr_text} ({yr})"),
-                                                                    None => format!("추출량 {yr_text}"),
-                                                                }}
-                                                            </span>
-                                                        })}
-                                                        {total_time_summary.map(|tt| view! {
-                                                            <span class="metric-chip">{format!("총 시간 {tt}")}</span>
-                                                        })}
-                                                        {temp_summary.map(|t| view! { <span class="metric-chip">{format!("온도 {t}")}</span> })}
                                                         {grind_summary.map(|g| view! { <span class="metric-chip">{format!("분쇄 {g}")}</span> })}
-                                                        {has_agitation.then(|| view! { <span class="metric-chip warn">"교반 포함"</span> })}
-                                                        {has_step_temp.then(|| view! { <span class="metric-chip warn">"구간 온도 변경"</span> })}
                                                     </div>
 
-                                                    <p class="pour-summary">{summary}</p>
+                                                    <PourTimeline
+                                                        schedule=schedule
+                                                        is_switch=is_sw
+                                                        brew_style=style_val
+                                                        ice_g=ice_opt
+                                                        total_time_label=total_time_summary
+                                                        yield_label=ref_yield_range
+                                                        total_water_g=total_water
+                                                        compact=true
+                                                    />
 
-                                                    {recipe.memo.map(|m| view! {
-                                                        <p class="card-meta" style="margin: 0;">{m}</p>
-                                                    })}
-
-                                                    <div class="row" style="margin-block-start: auto;">
+                                                    <div class="row recipe-card-actions" style="margin-block-start: auto;">
                                                         <button
                                                             type="button"
                                                             class="btn btn-primary btn-sm"
@@ -1211,8 +1207,8 @@ pub fn RecipesView(
                                             id="recipe-ice-g"
                                             type="number"
                                             autocomplete="off"
-                                            step="0.5"
-                                            min="0.5"
+                                            step="0.1"
+                                            min="0.1"
                                             placeholder="예: 100"
                                             prop:value=move || ice_g.get()
                                             on:input=move |ev| ice_g.set(event_target_value(&ev))
@@ -1283,8 +1279,8 @@ pub fn RecipesView(
                                     id="recipe-yield-min"
                                     type="number"
                                     autocomplete="off"
-                                    step="1"
-                                    min="1"
+                                    step="0.1"
+                                    min="0.1"
                                     placeholder="최소"
                                     aria-label="기준 최종 추출량 최소 (g)"
                                     prop:value=move || ref_yield_min_g.get()
@@ -1295,8 +1291,8 @@ pub fn RecipesView(
                                     id="recipe-yield-max"
                                     type="number"
                                     autocomplete="off"
-                                    step="1"
-                                    min="1"
+                                    step="0.1"
+                                    min="0.1"
                                     placeholder="최대"
                                     aria-label="기준 최종 추출량 최대 (g)"
                                     prop:value=move || ref_yield_max_g.get()
@@ -1590,8 +1586,8 @@ pub fn RecipesView(
                                                     id=format!("pour-w-{row_key}")
                                                     type="number"
                                                     autocomplete="off"
-                                                    step="0.5"
-                                                    min="0.5"
+                                                    step="0.1"
+                                                    min="0.1"
                                                     required
                                                     prop:value=move || {
                                                         pours.get().iter().find(|r| r.key == row_key).map(|r| r.water_g.clone()).unwrap_or_default()
@@ -2055,6 +2051,7 @@ fn PourTimeline(
     total_time_label: Option<String>,
     yield_label: Option<String>,
     total_water_g: f64,
+    #[prop(default = false)] compact: bool,
 ) -> impl IntoView {
     let active_ice = (brew_style == BrewStyle::Iced)
         .then_some(ice_g)
@@ -2069,8 +2066,13 @@ fn PourTimeline(
         ),
         None => format!("총 물량 {}g", format_input_num(total_water_g)),
     };
+    let cls = if compact {
+        "pour-timeline compact"
+    } else {
+        "pour-timeline"
+    };
     view! {
-        <ol class="pour-timeline" aria-label="추출 타임라인">
+        <ol class=cls aria-label="추출 타임라인">
             {active_ice.map(|ice| view! {
                 <li class="pour-timeline-item pour-timeline-prep">
                     <span class="pour-timeline-time">"준비"</span>
@@ -2194,10 +2196,6 @@ fn format_input_num(value: f64) -> String {
     } else {
         format!("{value:.1}")
     }
-}
-
-fn format_input_int(value: f64) -> String {
-    format!("{:.0}", value.round())
 }
 
 fn non_empty(raw: String) -> Option<String> {

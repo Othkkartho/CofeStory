@@ -15,6 +15,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Hot / Iced recipe style (`BrewStyle`) & ice weight (`ice_g`)**: added `brew_style` (`hot` / `iced`, default `hot`) and optional `ice_g` (`> 0` when iced, cleared for hot) to `Recipe` (`0008_v0_2_4_recipe_brew_style.sql`). Iced recipes include ice weight in `ref_total_liquid_g()` and `ref_ratio()`, add a `준비 · 서버에 얼음 준비` step to the chronological `PourTimeline`, display `핫` / `아이스` filter & badges in Recipes and Detail modal, and surface an ice prep chip in Brew Timer.
 
 ### Changed
+- **0.1g precision in Recipes**: updated coffee weight, pour water, ice weight, and target yield range inputs to `step="0.1"` / `min="0.1"` (replacing integer-only yield parsing).
+- **Searchable Recipe & Bean selectors (`SearchableSelect`)**: upgraded the Coffee Note editor's base recipe and bean selectors and the Coffee Note list's recipe filter to searchable dropdowns matching the existing `ComboBox` design.
+- **Stacked Coffee Note textareas**: placed `향미 노트` directly above `커피 메모` instead of side-by-side.
+- **Streamlined list cards + Coffee Note `자세히 보기` modal**:
+  - Recipe cards show title, coffee/water(/ice)/ratio/grind chips, and a compact chronological `PourTimeline` (full details stay in `자세히 보기`).
+  - Coffee Note cards use `"{제품 이름} - {섭취 일자}"` titles and show only recipe, consumed date, roastery, coffee memo, and numeric scores (`종합`, `향`, `산미`, `단맛`, `쓴맛`) alongside the 4-axis radar chart; all remaining brew variables, diffs, and flavor notes open in a native `<dialog>` **`자세히 보기`** modal.
 - **Run Test CI only on Pull Requests**: removed the `push` (`main`) trigger from `.github/workflows/ci.yml` so merging into `main` triggers only `.github/workflows/release.yml`, while opening or updating PRs to `main` runs the CI test matrix.
 
 ### Fixed
