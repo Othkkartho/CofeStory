@@ -2,15 +2,16 @@ use cofestory_core::{
     Bean, CloudBackendConfig, CreateBeanRequest, CreateCuppingNoteRequest, CreateEquipmentRequest,
     CreateRecipeRequest, CuppingNote, DbImportRequest, DbImportResultDto, EquipmentItem,
     EquipmentKind, GoogleDriveAuthStatus, HealthStatus, NoteFilter, QuotaOverrideRequest, Recipe,
-    Roastery, SaveGoogleCredentialsRequest, SyncOverviewDto, SyncResultDto, SyncSnapshot,
-    UpdateBeanRequest, UpdateCuppingNoteRequest, UpdateEquipmentRequest, UpdateRecipeRequest,
-    UpdateRoasteryRequest, UpdateSyncSettingsRequest,
+    Roastery, SaveGoogleCredentialsRequest, ScoreSystem, SyncOverviewDto, SyncResultDto,
+    SyncSnapshot, UpdateBeanRequest, UpdateCuppingNoteRequest, UpdateEquipmentRequest,
+    UpdateRecipeRequest, UpdateRoasteryRequest, UpdateSyncSettingsRequest,
 };
 use serde::Serialize;
 use uuid::Uuid;
 
 pub const REMOTE_URL_STORAGE_KEY: &str = "cofestory-remote-url";
 pub const THEME_STORAGE_KEY: &str = "color-scheme";
+pub const DEFAULT_SCORE_SYSTEM_STORAGE_KEY: &str = "cofestory-default-score-system";
 
 #[cfg(feature = "tauri")]
 #[derive(Serialize)]
@@ -729,6 +730,66 @@ pub fn apply_theme_preference(pref: &str) {
     #[cfg(not(target_arch = "wasm32"))]
     {
         let _ = pref;
+    }
+}
+
+pub fn read_default_score_system() -> ScoreSystem {
+    #[cfg(target_arch = "wasm32")]
+    {
+        local_storage()
+            .and_then(|s| s.get_item(DEFAULT_SCORE_SYSTEM_STORAGE_KEY).ok().flatten())
+            .and_then(|raw| raw.parse::<ScoreSystem>().ok())
+            .unwrap_or(ScoreSystem::Standard)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        ScoreSystem::Standard
+    }
+}
+
+pub fn write_default_score_system(system: ScoreSystem) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        if let Some(storage) = local_storage() {
+            let _ = storage.set_item(DEFAULT_SCORE_SYSTEM_STORAGE_KEY, system.as_str());
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = system;
+    }
+}
+
+/// Opens an external `http://` or `https://` URL using native shell open in Tauri
+/// or `window.open` in standard browsers.
+pub async fn open_external_url(url: &str) -> Result<(), String> {
+    let trimmed = url.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if !lower.starts_with("https://") && !lower.starts_with("http://") {
+        return Err("허용되지 않은 URL 형식입니다. (http/https만 지원)".to_string());
+    }
+
+    #[cfg(all(feature = "tauri", target_arch = "wasm32"))]
+    {
+        #[derive(Serialize)]
+        struct UrlArgs<'a> {
+            url: &'a str,
+        }
+        tauri_invoke::<_, ()>("open_external_url", &UrlArgs { url: trimmed }).await
+    }
+    #[cfg(all(not(feature = "tauri"), target_arch = "wasm32"))]
+    {
+        let window =
+            web_sys::window().ok_or_else(|| "Window 객체를 찾을 수 없습니다.".to_string())?;
+        window
+            .open_with_url_and_target_and_features(trimmed, "_blank", "noopener,noreferrer")
+            .map_err(|_| "외부 링크를 열 수 없습니다.".to_string())?;
+        Ok(())
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = trimmed;
+        Err("External URL open is only available on wasm32 targets.".to_string())
     }
 }
 

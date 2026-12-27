@@ -1,19 +1,59 @@
 use std::f64::consts::PI;
 
-use cofestory_core::CuppingScores;
+use cofestory_core::{CoeScores, CuppingScores, ScoreSystem};
 use leptos::prelude::*;
 
-/// Pure 5-axis SVG pentagon radar chart visualizing 아로마, 산미, 단맛, 쓴맛, 바디감(무게감) (`1.0..=5.0`).
+/// Pure SVG radar chart supporting both:
+/// - Standard 5-axis pentagon (`1.0..=5.0`, manual 100-pt overall score)
+/// - CoE 8-axis octagon (`0.0..=8.0`, auto-computed `36 + sum` overall score)
 #[component]
 pub fn RadarChart(scores: CuppingScores) -> impl IntoView {
-    let cx = 140.0_f64;
-    let cy = 118.0_f64;
-    let radius = 62.0_f64;
-    let axes = scores.as_taste_axes();
-    let count = axes.len();
+    match scores.system {
+        ScoreSystem::Coe => {
+            let coe = scores.coe.unwrap_or_default();
+            render_radar_svg(
+                coe.total_score(),
+                Some("CoE"),
+                coe.as_axes().to_vec(),
+                8.0,
+                &[2.0, 4.0, 6.0, 8.0],
+                true,
+            )
+            .into_any()
+        }
+        ScoreSystem::Standard => render_radar_svg(
+            scores.overall_score,
+            None,
+            scores.as_taste_axes().to_vec(),
+            5.0,
+            &[1.0, 2.0, 3.0, 4.0, 5.0],
+            false,
+        )
+        .into_any(),
+    }
+}
+
+fn render_radar_svg(
+    overall_score: f64,
+    badge_tag: Option<&'static str>,
+    axes: Vec<(&'static str, f64)>,
+    max_val: f64,
+    grid_levels: &[f64],
+    is_wide: bool,
+) -> impl IntoView {
+    let (vb_w, vb_h, cx, cy, radius, label_pad) = if is_wide {
+        (
+            336.0_f64, 258.0_f64, 168.0_f64, 129.0_f64, 68.0_f64, 16.0_f64,
+        )
+    } else {
+        (
+            280.0_f64, 232.0_f64, 140.0_f64, 118.0_f64, 62.0_f64, 18.0_f64,
+        )
+    };
+    let count = axes.len().max(1);
 
     let ring_points = |level: f64| -> String {
-        let r = radius * (level / 5.0);
+        let r = radius * (level / max_val);
         (0..count)
             .map(|i| {
                 let angle = -PI / 2.0 + (2.0 * PI * i as f64 / count as f64);
@@ -30,8 +70,8 @@ pub fn RadarChart(scores: CuppingScores) -> impl IntoView {
         .enumerate()
         .map(|(i, (_, val))| {
             let angle = -PI / 2.0 + (2.0 * PI * i as f64 / count as f64);
-            let clamped = val.clamp(0.0, 5.0);
-            let r = radius * (clamped / 5.0);
+            let clamped = val.clamp(0.0, max_val);
+            let r = radius * (clamped / max_val);
             (cx + r * angle.cos(), cy + r * angle.sin())
         })
         .collect();
@@ -42,31 +82,40 @@ pub fn RadarChart(scores: CuppingScores) -> impl IntoView {
         .collect::<Vec<_>>()
         .join(" ");
 
-    let aria_summary = format!(
-        "종합 {:.1}점, 아로마 {:.1}, 산미 {:.1}, 단맛 {:.1}, 쓴맛 {:.1}, 바디감(무게감) {:.1}",
-        scores.overall_score,
-        scores.aroma,
-        scores.acidity,
-        scores.sweetness,
-        scores.bitterness,
-        scores.body
-    );
+    let axes_summary = axes
+        .iter()
+        .map(|(l, v)| format!("{l} {v:.1}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let aria_summary = format!("종합 {overall_score:.1}점, {axes_summary}");
+    let score_text = if (overall_score - overall_score.round()).abs() < 1e-6 {
+        format!("{:.0}", overall_score.round())
+    } else {
+        format!("{overall_score:.1}")
+    };
+
+    // Keep unused import check satisfied on all targets.
+    let _ = CoeScores::BASE_SCORE;
 
     view! {
         <div class="radar-wrap stack" style="gap: 0.35rem; align-items: center;">
             <div class="score-badge-lg">
-                <span class="score-badge-value">{format!("{:.1}", scores.overall_score)}</span>
+                {badge_tag.map(|tag| view! {
+                    <span class="score-badge-tag">{tag}</span>
+                })}
+                <span class="score-badge-value">{score_text}</span>
                 <span class="score-badge-max">"/ 100"</span>
             </div>
             <svg
-                class="radar-svg"
-                viewBox="0 0 280 232"
+                class=if is_wide { "radar-svg radar-svg-coe" } else { "radar-svg" }
+                viewBox=format!("0 0 {vb_w:.0} {vb_h:.0}")
                 role="img"
-                aria-label=format!("커피 평가 차트: {aria_summary}")
+                aria-label=format!("브루잉 평가 차트: {aria_summary}")
             >
-                {(1..=5)
-                    .map(|lvl| {
-                        let pts = ring_points(f64::from(lvl));
+                {grid_levels
+                    .iter()
+                    .map(|&lvl| {
+                        let pts = ring_points(lvl);
                         view! { <polygon class="radar-grid" points=pts /> }
                     })
                     .collect_view()}
@@ -74,11 +123,25 @@ pub fn RadarChart(scores: CuppingScores) -> impl IntoView {
                 {(0..count)
                     .map(|i| {
                         let angle = -PI / 2.0 + (2.0 * PI * i as f64 / count as f64);
-                        let x2 = cx + radius * angle.cos();
-                        let y2 = cy + radius * angle.sin();
-                        let lx = cx + (radius + 34.0) * angle.cos();
-                        let ly = cy + (radius + 22.0) * angle.sin();
+                        let cos_a = angle.cos();
+                        let sin_a = angle.sin();
+                        let x2 = cx + radius * cos_a;
+                        let y2 = cy + radius * sin_a;
+                        let lx = cx + (radius + label_pad) * cos_a;
+                        let ly = cy + (radius + label_pad) * sin_a;
+                        let anchor = if cos_a.abs() < 0.25 {
+                            "middle"
+                        } else if cos_a > 0.0 {
+                            "start"
+                        } else {
+                            "end"
+                        };
                         let (label, val) = axes[i];
+                        let val_txt = if (val - val.round()).abs() < 1e-6 {
+                            format!("{:.0}", val.round())
+                        } else {
+                            format!("{val:.1}")
+                        };
                         view! {
                             <line
                                 class="radar-axis"
@@ -88,13 +151,13 @@ pub fn RadarChart(scores: CuppingScores) -> impl IntoView {
                                 y2=format!("{y2:.1}")
                             />
                             <text
-                                class="radar-label"
+                                class=if is_wide { "radar-label radar-label-coe" } else { "radar-label" }
                                 x=format!("{lx:.1}")
                                 y=format!("{ly:.1}")
-                                text-anchor="middle"
+                                text-anchor=anchor
                                 dominant-baseline="middle"
                             >
-                                {format!("{label} {val:.1}")}
+                                {format!("{label} {val_txt}")}
                             </text>
                         }
                     })

@@ -2057,12 +2057,26 @@ pub fn BeansView(
                             </dl>
                         })}
 
-                        {safe_url.map(|href| view! {
-                            <div>
-                                <a class="btn btn-sm" href=href target="_blank" rel="noreferrer">
-                                    "원두 링크 열기 ↗"
-                                </a>
-                            </div>
+                        {safe_url.map(|href| {
+                            let href_click = href.clone();
+                            view! {
+                                <div>
+                                    <button
+                                        type="button"
+                                        class="btn btn-sm"
+                                        on:click=move |_| {
+                                            let url = href_click.clone();
+                                            leptos::task::spawn_local(async move {
+                                                if let Err(err) = crate::api::open_external_url(&url).await {
+                                                    on_notify.run((err, true));
+                                                }
+                                            });
+                                        }
+                                    >
+                                        "원두 링크 열기 ↗"
+                                    </button>
+                                </div>
+                            }
                         })}
 
                         {(!has_any_detail).then(|| view! {

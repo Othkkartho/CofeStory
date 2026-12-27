@@ -415,3 +415,22 @@ pub async fn approve_quota_override(
         .await
         .map_err(|e| e.to_string())
 }
+
+/// Validates that an external URL uses an allowed web scheme (`http://` or `https://`).
+pub fn validate_external_url(url: &str) -> Result<String, String> {
+    let trimmed = url.trim();
+    if trimmed.is_empty() {
+        return Err("외부 URL이 비어 있습니다.".to_string());
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if !lower.starts_with("https://") && !lower.starts_with("http://") {
+        return Err("허용되지 않은 URL 형식입니다. (http/https만 지원)".to_string());
+    }
+    Ok(trimmed.to_string())
+}
+
+#[tauri::command]
+pub fn open_external_url(url: String) -> Result<(), String> {
+    let safe = validate_external_url(&url)?;
+    open::that_detached(&safe).map_err(|e| format!("외부 브라우저 열기 실패: {e}"))
+}

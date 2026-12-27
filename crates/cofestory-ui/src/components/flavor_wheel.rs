@@ -2,6 +2,18 @@ use std::f64::consts::PI;
 
 use leptos::prelude::*;
 
+use crate::api::open_external_url;
+use crate::components::sensory_lexicon::{LEXICON_SOURCE_URL, lookup_lexicon};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SelectedFlavor {
+    en: &'static str,
+    ko: &'static str,
+    cat_ko: &'static str,
+    sub_ko: &'static str,
+    color: &'static str,
+}
+
 /// Official 2016 SCA & World Coffee Research Coffee Taster's Flavor Wheel (v2)
 /// matching `SCA_TasterWheel_English_8.5x11.pdf` exactly:
 /// clockwise from 12 o'clock: Floral -> Fruity -> Sour/Fermented -> Green/Vegetative
@@ -374,107 +386,187 @@ const FLAVOR_WHEEL: &[FlavorCategory] = &[
     },
 ];
 
-/// Standalone tab showing the official SCA Coffee Taster's Flavor Wheel (v2 PDF layout).
+/// Standalone tab showing the official SCA/WCR Coffee Taster's Flavor Wheel
+/// paired with World Coffee Research Sensory Lexicon v2.0 definitions & reference tables.
 #[component]
 pub fn FlavorWheelView(on_notify: Callback<(String, bool)>) -> impl IntoView {
-    let selected_notes = RwSignal::new(Vec::<String>::new());
+    let selected_flavor = RwSignal::new(Option::<SelectedFlavor>::None);
 
-    let toggle_note = Callback::new(move |label: String| {
-        selected_notes.update(|list| {
-            if let Some(pos) = list.iter().position(|n| n == &label) {
-                list.remove(pos);
-            } else {
-                list.push(label);
+    let on_select = Callback::new(move |flavor: SelectedFlavor| {
+        selected_flavor.set(Some(flavor));
+    });
+
+    let open_lexicon_source = move |_| {
+        leptos::task::spawn_local(async move {
+            if let Err(err) = open_external_url(LEXICON_SOURCE_URL).await {
+                on_notify.run((err, true));
             }
         });
-    });
+    };
 
     view! {
         <section class="stack">
             <div class="page-header">
                 <div>
                     <h1>"플레이버 휠 (Flavor Wheel)"</h1>
-                    <p>"SCA / World Coffee Research 공식 v2 플레이버 휠(PDF 기준 9대 분류·세부 향미)을 탐색하세요."</p>
+                    <p>"SCA / World Coffee Research 공식 플레이버 휠을 탐색하고, 향미를 선택해 Sensory Lexicon 정의와 기준표를 확인하세요."</p>
                 </div>
-                <a
+                <button
+                    type="button"
                     class="btn btn-sm"
-                    href="https://atlanticspecialtycoffee.com/wp-content/uploads/SCA_TasterWheel_English_8.5x11.pdf"
-                    target="_blank"
-                    rel="noreferrer"
+                    on:click=open_lexicon_source
                 >
-                    "SCA 공식 플레이버 휠 (PDF) ↗"
-                </a>
+                    "World Coffee Research | Sensory Lexicon ↗"
+                </button>
             </div>
 
-            <div class="card stack">
-                <div class="row-between">
-                    <strong>"선택한 향미 노트 (참고용)"</strong>
-                    <div class="row">
-                        <button
-                            type="button"
-                            class="btn btn-sm"
-                            disabled=move || selected_notes.get().is_empty()
-                            on:click=move |_| {
-                                let joined = selected_notes.get_untracked().join(", ");
-                                on_notify.run((format!("선택된 향미: {joined}"), false));
-                            }
-                        >
-                            "선택 확인"
-                        </button>
-                        <button
-                            type="button"
-                            class="btn btn-sm"
-                            disabled=move || selected_notes.get().is_empty()
-                            on:click=move |_| selected_notes.set(Vec::new())
-                        >
-                            "선택 초기화"
-                        </button>
-                    </div>
-                </div>
-                <div class="metric-strip">
-                    {move || {
-                        let list = selected_notes.get();
-                        if list.is_empty() {
-                            view! { <span class="hint">"휠 조각이나 검색 결과를 클릭해 참고 향미를 모아 보세요."</span> }.into_any()
+            <div class="card stack lexicon-card" aria-live="polite">
+                {move || match selected_flavor.get() {
+                    None => view! {
+                        <div class="row-between" style="flex-wrap: wrap; gap: 0.75rem;">
+                            <div class="stack" style="gap: 0.25rem;">
+                                <strong>"WCR Sensory Lexicon 상세 정보"</strong>
+                                <span class="hint">"아래 플레이버 휠, 세부 목록 또는 검색 결과에서 향미를 클릭하면 정의와 Reference / Intensity / Preparation 기준표가 표시됩니다."</span>
+                            </div>
+                            <button
+                                type="button"
+                                class="btn btn-sm"
+                                on:click=move |_| {
+                                    on_select.run(SelectedFlavor {
+                                        en: "ROSE",
+                                        ko: "장미",
+                                        cat_ko: "꽃",
+                                        sub_ko: "플로럴",
+                                        color: "#ef5a78",
+                                    });
+                                }
+                            >
+                                "예시 보기: Rose (장미)"
+                            </button>
+                        </div>
+                    }.into_any(),
+                    Some(sf) => {
+                        let entry = lookup_lexicon(sf.en);
+                        let path_text = if sf.sub_ko == sf.ko {
+                            format!("{} > {} ({})", sf.cat_ko, sf.ko, sf.en)
                         } else {
-                            list.into_iter()
-                                .map(|item| {
-                                    let item_rm = item.clone();
-                                    view! {
+                            format!("{} > {} > {} ({})", sf.cat_ko, sf.sub_ko, sf.ko, sf.en)
+                        };
+                        view! {
+                            <div class="stack" style="gap: 0.75rem;">
+                                <div class="row-between" style="flex-wrap: wrap; gap: 0.5rem;">
+                                    <div class="row" style="gap: 0.55rem; align-items: center;">
+                                        <span
+                                            class="lexicon-swatch"
+                                            style=format!("background-color: {};", sf.color)
+                                            aria-hidden="true"
+                                        ></span>
+                                        <h2 class="card-title" style="margin: 0;">
+                                            {match entry {
+                                                Some(e) => format!("{} ({})", e.display_en, e.display_ko),
+                                                None => format!("{} ({})", sf.en, sf.ko),
+                                            }}
+                                        </h2>
+                                    </div>
+                                    <div class="row" style="gap: 0.45rem; align-items: center;">
+                                        <span class="hint">{path_text}</span>
                                         <button
                                             type="button"
-                                            class="chip-btn active"
-                                            on:click=move |_| toggle_note.run(item_rm.clone())
+                                            class="btn btn-sm"
+                                            on:click=move |_| selected_flavor.set(None)
                                         >
-                                            {format!("{item} ×")}
+                                            "닫기"
                                         </button>
-                                    }
-                                })
-                                .collect_view()
-                                .into_any()
-                        }
-                    }}
-                </div>
+                                    </div>
+                                </div>
+
+                                {match entry {
+                                    Some(e) => view! {
+                                        <blockquote class="lexicon-definition">
+                                            {e.definition}
+                                        </blockquote>
+
+                                        {if e.references.is_empty() {
+                                            view! {
+                                                <p class="hint" style="margin: 0;">
+                                                    "해당 항목은 WCR Sensory Lexicon v2.0에 별도 물리적 레퍼런스 기준표가 수록되어 있지 않습니다."
+                                                </p>
+                                            }.into_any()
+                                        } else {
+                                            view! {
+                                                <div
+                                                    tabindex="0"
+                                                    role="region"
+                                                    aria-label="Sensory Lexicon 기준표"
+                                                    class="table-wrapper"
+                                                >
+                                                    <table class="lexicon-table">
+                                                        <thead>
+                                                            <tr>
+                                                                <th scope="col">"Reference"</th>
+                                                                <th scope="col">"Intensity"</th>
+                                                                <th scope="col">"Preparation"</th>
+                                                            </tr>
+                                                        </thead>
+                                                        <tbody>
+                                                            {e.references.iter().map(|r| view! {
+                                                                <tr>
+                                                                    <th scope="row">{r.reference}</th>
+                                                                    <td>{r.intensity}</td>
+                                                                    <td>{r.preparation}</td>
+                                                                </tr>
+                                                            }).collect_view()}
+                                                        </tbody>
+                                                    </table>
+                                                </div>
+                                            }.into_any()
+                                        }}
+
+                                        <p class="hint lexicon-attribution">
+                                            "출처: "
+                                            <button
+                                                type="button"
+                                                class="link-btn"
+                                                on:click=move |_| {
+                                                    leptos::task::spawn_local(async move {
+                                                        let _ = open_external_url(LEXICON_SOURCE_URL).await;
+                                                    });
+                                                }
+                                            >
+                                                "World Coffee Research — Sensory Lexicon (v2.0)"
+                                            </button>
+                                        </p>
+                                    }.into_any(),
+                                    None => view! {
+                                        <p class="hint" style="margin: 0;">
+                                            "이 항목의 Sensory Lexicon 상세 정보를 찾을 수 없습니다."
+                                        </p>
+                                    }.into_any(),
+                                }}
+                            </div>
+                        }.into_any()
+                    }
+                }}
             </div>
 
             <FlavorWheelExplorer
-                selected_notes=selected_notes
-                on_toggle_note=toggle_note
+                selected_flavor=selected_flavor
+                on_select=on_select
             />
         </section>
     }
 }
 
-/// Interactive sunburst SVG flavor wheel matching the official SCA PDF + Korean/English search.
+/// Interactive sunburst SVG flavor wheel + Korean/English search.
 #[component]
-pub fn FlavorWheelExplorer(
-    selected_notes: RwSignal<Vec<String>>,
-    on_toggle_note: Callback<String>,
+fn FlavorWheelExplorer(
+    selected_flavor: RwSignal<Option<SelectedFlavor>>,
+    on_select: Callback<SelectedFlavor>,
 ) -> impl IntoView {
     let focus_cat = RwSignal::new(Option::<usize>::None);
     let focus_sub = RwSignal::new(Option::<usize>::None);
     let hover_path = RwSignal::new(String::from(
-        "카테고리를 클릭해 확대하거나 향미를 클릭하세요.",
+        "카테고리를 클릭해 확대하거나 향미를 클릭해 Sensory Lexicon을 확인하세요.",
     ));
     let search_q = RwSignal::new(String::new());
 
@@ -494,7 +586,13 @@ pub fn FlavorWheelExplorer(
                         || sub.name_en.to_lowercase().contains(&q)
                         || sub.name_ko.contains(&q)
                     {
-                        matches.push((*en, *ko, cat.name_ko, *color));
+                        matches.push(SelectedFlavor {
+                            en,
+                            ko,
+                            cat_ko: cat.name_ko,
+                            sub_ko: sub.name_ko,
+                            color,
+                        });
                     }
                 }
             }
@@ -511,7 +609,7 @@ pub fn FlavorWheelExplorer(
                         id="flavor-search"
                         type="search"
                         autocomplete="off"
-                        placeholder="예: 자스민, 복숭아, jasmine, bergamot, molasses, rubber..."
+                        placeholder="예: 장미, 자스민, 복숭아, rose, jasmine, bergamot, molasses..."
                         prop:value=move || search_q.get()
                         on:input=move |ev| search_q.set(event_target_value(&ev))
                     />
@@ -527,18 +625,25 @@ pub fn FlavorWheelExplorer(
                         } else {
                             results
                                 .into_iter()
-                                .map(|(en, ko, cat_ko, color)| {
-                                    let label = format!("{ko} ({en})");
-                                    let label_click = label.clone();
-                                    let is_selected = move || selected_notes.get().contains(&label);
+                                .map(|sf| {
+                                    let sf_click = sf.clone();
+                                    let label = format!("{} · {} ({})", sf.cat_ko, sf.ko, sf.en);
+                                    let en_key = sf.en;
+                                    let border_style = format!("border-color: {};", sf.color);
                                     view! {
                                         <button
                                             type="button"
-                                            class=move || if is_selected() { "chip-btn active" } else { "chip-btn" }
-                                            style=format!("border-color: {color};")
-                                            on:click=move |_| on_toggle_note.run(label_click.clone())
+                                            class=move || {
+                                                if selected_flavor.get().as_ref().is_some_and(|cur| cur.en == en_key) {
+                                                    "chip-btn active"
+                                                } else {
+                                                    "chip-btn"
+                                                }
+                                            }
+                                            style=border_style
+                                            on:click=move |_| on_select.run(sf_click.clone())
                                         >
-                                            {format!("{cat_ko} · {ko} ({en})")}
+                                            {label}
                                         </button>
                                     }
                                 })
@@ -557,7 +662,7 @@ pub fn FlavorWheelExplorer(
                     {move || {
                         let c_idx = focus_cat.get();
                         let s_idx = focus_sub.get();
-                        render_sunburst_svg(c_idx, s_idx, focus_cat, focus_sub, hover_path, on_toggle_note)
+                        render_sunburst_svg(c_idx, s_idx, focus_cat, focus_sub, hover_path, on_select)
                     }}
                 </div>
 
@@ -623,14 +728,18 @@ pub fn FlavorWheelExplorer(
                                     .map(|(si, sub)| {
                                         if sub.is_leaf {
                                             let (en, ko, color) = sub.notes[0];
-                                            let label = format!("{ko} ({en})");
-                                            let label_check = label.clone();
-                                            let label_click = label.clone();
+                                            let sf = SelectedFlavor {
+                                                en,
+                                                ko,
+                                                cat_ko: cat.name_ko,
+                                                sub_ko: sub.name_ko,
+                                                color,
+                                            };
                                             view! {
                                                 <button
                                                     type="button"
                                                     class=move || {
-                                                        if selected_notes.get().contains(&label_check) {
+                                                        if selected_flavor.get().as_ref().is_some_and(|cur| cur.en == en) {
                                                             "flavor-cat-btn active"
                                                         } else {
                                                             "flavor-cat-btn"
@@ -639,11 +748,11 @@ pub fn FlavorWheelExplorer(
                                                     style=format!("border-inline-start: 6px solid {color};")
                                                     on:click=move |_| {
                                                         hover_path.set(format!("{} > {ko} ({en})", cat.name_ko));
-                                                        on_toggle_note.run(label_click.clone());
+                                                        on_select.run(sf.clone());
                                                     }
                                                 >
                                                     <span>{format!("{ko} ({en})")}</span>
-                                                    <span class="hint">"선택/해제"</span>
+                                                    <span class="hint">"사전 보기"</span>
                                                 </button>
                                             }.into_any()
                                         } else {
@@ -672,27 +781,34 @@ pub fn FlavorWheelExplorer(
                                 sub.notes
                                     .iter()
                                     .map(|(en, ko, color)| {
-                                        let label = format!("{ko} ({en})");
-                                        let label_check = label.clone();
-                                        let label_click = label.clone();
+                                        let sf = SelectedFlavor {
+                                            en,
+                                            ko,
+                                            cat_ko: cat.name_ko,
+                                            sub_ko: sub.name_ko,
+                                            color,
+                                        };
+                                        let en_val = *en;
+                                        let ko_val = *ko;
+                                        let color_val = *color;
                                         view! {
                                             <button
                                                 type="button"
                                                 class=move || {
-                                                    if selected_notes.get().contains(&label_check) {
+                                                    if selected_flavor.get().as_ref().is_some_and(|cur| cur.en == en_val) {
                                                         "flavor-cat-btn active"
                                                     } else {
                                                         "flavor-cat-btn"
                                                     }
                                                 }
-                                                style=format!("border-inline-start: 6px solid {color};")
+                                                style=format!("border-inline-start: 6px solid {color_val};")
                                                 on:click=move |_| {
-                                                    hover_path.set(format!("{} > {} > {ko} ({en})", cat.name_ko, sub.name_ko));
-                                                    on_toggle_note.run(label_click.clone());
+                                                    hover_path.set(format!("{} > {} > {ko_val} ({en_val})", cat.name_ko, sub.name_ko));
+                                                    on_select.run(sf.clone());
                                                 }
                                             >
-                                                <span>{format!("{ko} ({en})")}</span>
-                                                <span class="hint">"선택/해제"</span>
+                                                <span>{format!("{ko_val} ({en_val})")}</span>
+                                                <span class="hint">"사전 보기"</span>
                                             </button>
                                         }
                                     })
@@ -713,7 +829,7 @@ fn render_sunburst_svg(
     focus_cat_sig: RwSignal<Option<usize>>,
     focus_sub_sig: RwSignal<Option<usize>>,
     hover_path: RwSignal<String>,
-    on_toggle_note: Callback<String>,
+    on_select: Callback<SelectedFlavor>,
 ) -> impl IntoView {
     let cx = 370.0_f64;
     let cy = 370.0_f64;
@@ -796,14 +912,20 @@ fn render_sunburst_svg(
 
             if sub.is_leaf {
                 let (en_val, ko_val, leaf_color) = sub.notes[0];
-                let note_label = format!("{ko_val} ({en_val})");
+                let sf = SelectedFlavor {
+                    en: en_val,
+                    ko: ko_val,
+                    cat_ko: cat_label,
+                    sub_ko: sub_label,
+                    color: leaf_color,
+                };
                 let text_fill = readable_text_color(leaf_color);
                 slices.push(
                     view! {
                         <g
                             class="wheel-slice"
                             on:mouseenter=move |_| hover_path.set(format!("{cat_label} > {ko_val} ({en_val})"))
-                            on:click=move |_| on_toggle_note.run(note_label.clone())
+                            on:click=move |_| on_select.run(sf.clone())
                         >
                             <path d=path_s fill=leaf_color stroke="var(--bg-surface)" stroke-width="1.2" />
                             <text
@@ -864,7 +986,13 @@ fn render_sunburst_svg(
                     let en_val = *en;
                     let ko_val = *ko;
                     let color_val = *color;
-                    let note_label = format!("{ko_val} ({en_val})");
+                    let sf = SelectedFlavor {
+                        en: en_val,
+                        ko: ko_val,
+                        cat_ko: cat_label,
+                        sub_ko: sub_label,
+                        color: color_val,
+                    };
 
                     // Outer radial label mirroring the official SCA PDF layout
                     let (ox, oy, orot, anchor) = outer_label_pose(cx, cy, 241.0, mid_n);
@@ -882,7 +1010,7 @@ fn render_sunburst_svg(
                             <g
                                 class="wheel-slice"
                                 on:mouseenter=move |_| hover_path.set(format!("{cat_label} > {sub_label} > {ko_val} ({en_val})"))
-                                on:click=move |_| on_toggle_note.run(note_label.clone())
+                                on:click=move |_| on_select.run(sf.clone())
                             >
                                 <path d=path_n fill=color_val stroke="var(--bg-surface)" stroke-width="0.9" />
                                 {if inner_label_ok {
@@ -1032,4 +1160,31 @@ fn readable_text_color(hex: &str) -> &'static str {
     let b = u8::from_str_radix(&h[4..6], 16).unwrap_or(120) as f64;
     let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
     if lum > 170.0 { "#221915" } else { "#ffffff" }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_wheel_note_maps_to_wcr_sensory_lexicon() {
+        let mut total = 0usize;
+        for cat in FLAVOR_WHEEL {
+            for sub in cat.subcategories {
+                for (en, _ko, _color) in sub.notes {
+                    let entry = lookup_lexicon(en);
+                    assert!(
+                        entry.is_some(),
+                        "Missing WCR Sensory Lexicon entry for flavor '{en}'"
+                    );
+                    assert!(
+                        !entry.unwrap().definition.is_empty(),
+                        "Empty definition for flavor '{en}'"
+                    );
+                    total += 1;
+                }
+            }
+        }
+        assert_eq!(total, 85);
+    }
 }

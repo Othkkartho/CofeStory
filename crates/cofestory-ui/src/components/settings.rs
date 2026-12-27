@@ -1,13 +1,13 @@
 use cofestory_core::{
     CloudBackendConfig, DbImportMode, DbImportRequest, DbImportResultDto, DbSnapshotCounts,
-    HealthStatus, QuotaOverrideRequest, SaveGoogleCredentialsRequest, SyncOverviewDto,
+    HealthStatus, QuotaOverrideRequest, SaveGoogleCredentialsRequest, ScoreSystem, SyncOverviewDto,
     SyncResultDto, SyncSnapshot, SyncTriggerMode, UpdateSyncSettingsRequest,
 };
 use leptos::prelude::*;
 
 use crate::api::{
     ApiClient, apply_theme_preference, read_remote_url, read_theme_preference,
-    trigger_json_download, write_remote_url,
+    trigger_json_download, write_default_score_system, write_remote_url,
 };
 use crate::components::confirm_dialog::ConfirmDialog;
 
@@ -16,6 +16,7 @@ pub fn SettingsView(
     api: RwSignal<ApiClient>,
     health: RwSignal<Option<HealthStatus>>,
     db_counts: Signal<DbSnapshotCounts>,
+    default_score_system: RwSignal<ScoreSystem>,
     on_mode_changed: Callback<()>,
     on_notify: Callback<(String, bool)>,
 ) -> impl IntoView {
@@ -239,7 +240,7 @@ pub fn SettingsView(
             let target_label = api.get_untracked().mode().label();
             set_replace_confirm_title.set("데이터베이스 전체 덮어쓰기".to_string());
             set_replace_confirm_message.set(format!(
-                "현재 연결된 대상 [{target_label}]의 기존 데이터(레시피·커피 노트·기물·원두·로스터리)를 모두 삭제하고 선택한 백업 파일로 복원합니다. (로컬 동기화 설정과 보안 자격 증명은 유지됩니다.) 계속하시겠습니까?"
+                "현재 연결된 대상 [{target_label}]의 기존 데이터(레시피·브루잉 노트·기물·원두·로스터리)를 모두 삭제하고 선택한 백업 파일로 복원합니다. (로컬 동기화 설정과 보안 자격 증명은 유지됩니다.) 계속하시겠습니까?"
             ));
             set_replace_confirm_open.set(true);
         } else {
@@ -556,6 +557,50 @@ pub fn SettingsView(
                     <h1>"설정 및 클라우드 동기화"</h1>
                     <p>"테마, 실행 모드(로컬 / 원격 NAS), 동기화 시점, 할당량 보호, Google Drive(drive.appdata) 연동을 관리합니다."</p>
                 </div>
+            </div>
+
+            <div class="card stack">
+                <h2 class="card-title">"브루잉 노트 기본 평가 기준"</h2>
+                <fieldset class="roast-fieldset">
+                    <legend>"새 브루잉 노트 작성 시 기본 선택할 맛 평가 기준"</legend>
+                    <div class="radio-group">
+                        {[
+                            (
+                                ScoreSystem::Standard,
+                                "기존 점수 체계 (아로마·산미·단맛·쓴맛·바디감 1~5점 + 종합 100점)",
+                            ),
+                            (
+                                ScoreSystem::Coe,
+                                "CoE 맛 평가 기준 (8항목 0~8점 + 기본 36점 자동 계산)",
+                            ),
+                        ]
+                        .into_iter()
+                        .map(|(sys, label)| {
+                            let id = format!("score-sys-{}", sys.as_str());
+                            view! {
+                                <label class="radio-option" for=id.clone()>
+                                    <input
+                                        id=id.clone()
+                                        type="radio"
+                                        name="default_score_system"
+                                        value=sys.as_str()
+                                        prop:checked=move || default_score_system.get() == sys
+                                        on:change=move |_| {
+                                            default_score_system.set(sys);
+                                            write_default_score_system(sys);
+                                            on_notify.run((
+                                                format!("기본 평가 기준을 '{}'으로 설정했습니다.", sys.label_ko()),
+                                                false,
+                                            ));
+                                        }
+                                    />
+                                    <span>{label}</span>
+                                </label>
+                            }
+                        })
+                        .collect_view()}
+                    </div>
+                </fieldset>
             </div>
 
             <div class="card stack">

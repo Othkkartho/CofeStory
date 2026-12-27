@@ -237,7 +237,7 @@ pub fn BrewTimerView(
                                         on_create_note_from_brew.run((recipe_id, elapsed_sec.get_untracked()));
                                     }
                                 >
-                                    "이 추출로 커피 노트 작성 →"
+                                    "이 추출로 브루잉 노트 작성 →"
                                 </button>
                             </div>
                         </div>

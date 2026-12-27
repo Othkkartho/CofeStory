@@ -1251,13 +1251,17 @@ textarea:user-invalid {
 
 .pour-timeline-item {
   display: grid;
-  grid-template-columns: 7.25rem 1.5rem minmax(0, 1fr);
-  gap: 0.55rem;
+  grid-template-columns: 3.75rem 1.4rem minmax(0, 1fr);
+  gap: 0.5rem;
   align-items: stretch;
 }
 
+.pour-timeline-wide-time .pour-timeline-item {
+  grid-template-columns: 6.4rem 1.4rem minmax(0, 1fr);
+}
+
 .pour-timeline-time {
-  text-align: end;
+  text-align: start;
   font-size: 0.85rem;
   font-weight: 800;
   font-variant-numeric: tabular-nums;
@@ -2381,7 +2385,7 @@ dialog.confirm-dialog p {
   }
 
   .main-content {
-    padding: 1.25rem 1rem 6rem;
+    padding: 1.25rem 1rem 7.75rem;
   }
 
   .note-layout {
@@ -2427,8 +2431,12 @@ dialog.confirm-dialog p {
   }
 
   .pour-timeline-item {
-    grid-template-columns: 5.5rem 1.25rem minmax(0, 1fr);
+    grid-template-columns: 3.5rem 1.25rem minmax(0, 1fr);
     gap: 0.4rem;
+  }
+
+  .pour-timeline-wide-time .pour-timeline-item {
+    grid-template-columns: 5.8rem 1.25rem minmax(0, 1fr);
   }
 
   .pour-timeline-time {
@@ -2446,9 +2454,9 @@ dialog.confirm-dialog p {
     inset-inline: 0;
     inset-block-end: 0;
     display: grid;
-    grid-template-columns: repeat(7, 1fr);
-    gap: 0.1rem;
-    padding: 0.4rem 0.25rem calc(0.4rem + env(safe-area-inset-bottom, 0px));
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 0.15rem 0.2rem;
+    padding: 0.35rem 0.35rem calc(0.35rem + env(safe-area-inset-bottom, 0px));
     background: var(--bg-surface);
     border-block-start: 1px solid var(--border);
     z-index: 40;
@@ -2457,11 +2465,18 @@ dialog.confirm-dialog p {
   .mobile-nav .nav-btn {
     flex-direction: column;
     justify-content: center;
-    gap: 0.15rem;
-    min-height: 52px;
-    padding: 0.35rem 0.2rem;
-    font-size: 0.72rem;
+    gap: 0.1rem;
+    min-height: 44px;
+    padding: 0.25rem 0.15rem;
+    font-size: 0.68rem;
+    line-height: 1.1;
     text-align: center;
+  }
+
+  .toast-region {
+    inset-block-end: 7.5rem;
+    inset-inline: 0.75rem;
+    width: auto;
   }
 }
 
@@ -2471,7 +2486,7 @@ dialog.confirm-dialog p {
   }
 
   .toast-region {
-    inset-block-end: 5.25rem;
+    inset-block-end: 7.5rem;
     inset-inline: 0.75rem;
     width: auto;
   }
@@ -2486,4 +2501,349 @@ dialog.confirm-dialog p {
   textarea {
     min-height: 52px;
   }
+}
+
+/* ===== v0.2.6: Recipe Mini Pour-Flow, WCR Sensory Lexicon, Coffee Varieties & CoE Radar ===== */
+
+.recipe-flow {
+  list-style: none;
+  margin: 0;
+  padding: 0.45rem 0.6rem;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.28rem 0.2rem;
+  background: var(--bg-surface-alt);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.recipe-flow-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.2rem;
+  min-width: 0;
+}
+
+.recipe-flow-step {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.2rem;
+  padding: 0.14rem 0.42rem;
+  border-radius: 6px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  font-size: 0.78rem;
+  line-height: 1.25;
+  white-space: nowrap;
+}
+
+.recipe-flow-water {
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.recipe-flow-cum {
+  font-size: 0.71rem;
+  color: var(--text-muted);
+}
+
+.recipe-flow-conn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.12rem;
+  padding-inline: 0.08rem;
+  color: var(--text-muted);
+  font-size: 0.7rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.recipe-flow-line {
+  display: inline-block;
+  width: 0.45rem;
+  height: 1.5px;
+  background: var(--border-strong);
+}
+
+.recipe-flow-sec {
+  color: var(--brand);
+  font-weight: 700;
+}
+
+.recipe-flow-arrow {
+  font-size: 0.62rem;
+  color: var(--border-strong);
+  line-height: 1;
+}
+
+.recipe-flow-finish {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.12rem 0.38rem;
+  border-radius: 999px;
+  font-size: 0.68rem;
+  font-weight: 700;
+  background: color-mix(in srgb, var(--positive) 14%, var(--bg-surface));
+  color: var(--positive);
+  border: 1px solid color-mix(in srgb, var(--positive) 30%, transparent);
+  white-space: nowrap;
+}
+
+.link-btn {
+  display: inline;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--brand);
+  font: inherit;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.link-btn:hover {
+  opacity: 0.82;
+}
+
+.link-btn:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
+  border-radius: 3px;
+}
+
+.lexicon-card {
+  gap: 0.7rem;
+}
+
+.lexicon-swatch {
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  border-radius: 4px;
+  border: 1px solid var(--border-strong);
+  flex-shrink: 0;
+}
+
+.lexicon-definition {
+  margin: 0;
+  padding: 0.7rem 0.9rem;
+  border-inline-start: 4px solid var(--brand);
+  background: var(--bg-surface-alt);
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  font-size: 0.96rem;
+  line-height: 1.5;
+  color: var(--text-primary);
+}
+
+.lexicon-attribution {
+  margin: 0;
+  font-size: 0.78rem;
+}
+
+.table-wrapper {
+  overflow: auto;
+  max-inline-size: 100%;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  container-type: inline-size;
+}
+
+.lexicon-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: 0.88rem;
+  line-height: 1.45;
+  --label-ref: "Reference";
+  --label-int: "Intensity";
+  --label-prep: "Preparation";
+}
+
+.lexicon-table thead {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 1;
+}
+
+.lexicon-table thead th {
+  text-align: start;
+  padding: 0.6rem 0.75rem;
+  background: var(--bg-surface-alt);
+  color: var(--text-muted);
+  font-weight: 700;
+  font-size: 0.8rem;
+  letter-spacing: 0.02em;
+  border-block-end: 1px solid var(--border-strong);
+  white-space: nowrap;
+}
+
+.lexicon-table tbody th,
+.lexicon-table tbody td {
+  text-align: start;
+  vertical-align: top;
+  padding: 0.6rem 0.75rem;
+  border-block-end: 1px solid var(--border);
+}
+
+.lexicon-table tbody tr:last-child th,
+.lexicon-table tbody tr:last-child td {
+  border-block-end: 0;
+}
+
+.lexicon-table tbody th {
+  font-weight: 700;
+  color: var(--text-primary);
+  min-width: 140px;
+}
+
+.lexicon-table tbody td:nth-child(2) {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  color: var(--brand);
+}
+
+@container (width < 520px) {
+  .lexicon-table,
+  .lexicon-table thead,
+  .lexicon-table tbody,
+  .lexicon-table tr,
+  .lexicon-table th,
+  .lexicon-table td {
+    display: block;
+  }
+
+  .lexicon-table thead {
+    display: none;
+  }
+
+  .lexicon-table tbody tr {
+    padding: 0.65rem 0.75rem;
+    border-block-end: 1px solid var(--border);
+  }
+
+  .lexicon-table tbody tr:last-child {
+    border-block-end: 0;
+  }
+
+  .lexicon-table tbody th,
+  .lexicon-table tbody td {
+    padding: 0.18rem 0;
+    border-block-end: 0;
+    min-width: 0;
+  }
+
+  .lexicon-table tbody th {
+    font-size: 0.92rem;
+    margin-block-end: 0.2rem;
+  }
+
+  .lexicon-table tbody td:nth-child(2)::before {
+    content: var(--label-int) ": ";
+    font-weight: 700;
+    color: var(--text-muted);
+  }
+
+  .lexicon-table tbody td:nth-child(3)::before {
+    content: var(--label-prep) ": ";
+    font-weight: 700;
+    color: var(--text-muted);
+  }
+}
+
+.lineage-map-wrap {
+  width: 100%;
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-canvas);
+  padding: 0.5rem;
+}
+
+.lineage-map-svg {
+  display: block;
+  width: 100%;
+  min-width: 620px;
+  max-width: 920px;
+  margin-inline: auto;
+  height: auto;
+}
+
+.lineage-node {
+  cursor: pointer;
+  transition: transform 0.14s ease, opacity 0.14s ease;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.lineage-node:hover {
+  transform: scale(1.06);
+}
+
+.lineage-node.active circle {
+  stroke: var(--text-primary);
+  stroke-width: 3.5;
+  filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.22));
+}
+
+.variety-grid {
+  grid-template-columns: repeat(auto-fill, minmax(275px, 1fr));
+}
+
+.variety-card {
+  width: 100%;
+  text-align: start;
+  cursor: pointer;
+  color: inherit;
+  font: inherit;
+  gap: 0.55rem;
+  transition: border-color 0.12s ease, transform 0.12s ease, box-shadow 0.12s ease;
+}
+
+.variety-card:hover {
+  border-color: var(--brand);
+  transform: translateY(-1px);
+  box-shadow: var(--shadow);
+}
+
+.variety-card:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
+}
+
+.variety-card-title {
+  font-size: 0.98rem;
+  line-height: 1.3;
+  color: var(--text-primary);
+}
+
+.variety-card-ext {
+  flex-shrink: 0;
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: var(--brand);
+  white-space: nowrap;
+}
+
+.score-badge-tag {
+  font-size: 0.68rem;
+  font-weight: 800;
+  padding: 0.1rem 0.36rem;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--brand) 16%, var(--bg-surface));
+  color: var(--brand);
+  margin-inline-end: 0.25rem;
+  letter-spacing: 0.03em;
+}
+
+.radar-svg-coe {
+  width: 100%;
+  max-width: 340px;
+}
+
+.radar-label-coe {
+  font-size: 10.5px;
 }

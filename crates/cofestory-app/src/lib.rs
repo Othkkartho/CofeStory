@@ -106,6 +106,7 @@ pub fn run() {
             commands::connect_google_drive,
             commands::disconnect_google_drive,
             commands::approve_quota_override,
+            commands::open_external_url,
         ]);
 
     if let Err(err) = builder.run(tauri::generate_context!()) {
@@ -125,6 +126,20 @@ mod tests {
         assert_eq!(status.status, "ok");
         assert_eq!(status.service, "cofestory-app");
         assert_eq!(status.mode, "tauri");
+    }
+
+    #[test]
+    fn validate_external_url_allows_http_https_only() {
+        assert!(
+            commands::validate_external_url(
+                "https://varieties.worldcoffeeresearch.org/varieties/sl28"
+            )
+            .is_ok()
+        );
+        assert!(commands::validate_external_url("http://example.com").is_ok());
+        assert!(commands::validate_external_url("javascript:alert(1)").is_err());
+        assert!(commands::validate_external_url("file:///C:/Windows/System32").is_err());
+        assert!(commands::validate_external_url("   ").is_err());
     }
 
     #[tokio::test]
