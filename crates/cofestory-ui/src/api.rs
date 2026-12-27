@@ -944,8 +944,181 @@ async fn tauri_invoke<A: Serialize, T: serde::de::DeserializeOwned>(
     serde_json::from_str::<T>(&json_str).map_err(|e| format!("Tauri IPC 응답 파싱 실패: {e}"))
 }
 
-#[cfg(target_arch = "wasm32")]
-pub fn trigger_json_download(filename: &str, json_text: &str) -> Result<(), String> {
+/// Outcome of saving an exported JSON backup file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SaveJsonOutcome {
+    /// Saved to a user-selected path (Tauri native Save dialog) or chosen file name (Web File System Access API).
+    Saved(String),
+    /// Saved via browser `<a download>` fallback when a native Save dialog is unavailable.
+    #[cfg(not(feature = "tauri"))]
+    Downloaded(String),
+    /// User cancelled the Save File dialog.
+    Cancelled,
+}
+
+/// Saves an exported JSON backup allowing the user to pick the destination path/file.
+///
+/// - In Tauri desktop app mode, opens the OS native Save File dialog via `save_exported_json`.
+/// - In web browser mode, uses the File System Access API (`window.showSaveFilePicker`) when
+///   available and falls back to `<a download>` otherwise.
+pub async fn save_json_file(
+    default_filename: &str,
+    json_text: &str,
+) -> Result<SaveJsonOutcome, String> {
+    #[cfg(all(feature = "tauri", target_arch = "wasm32"))]
+    {
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct SaveExportedJsonArgs<'a> {
+            default_filename: &'a str,
+            contents: &'a str,
+        }
+        let saved: Option<String> = tauri_invoke(
+            "save_exported_json",
+            &SaveExportedJsonArgs {
+                default_filename,
+                contents: json_text,
+            },
+        )
+        .await?;
+        Ok(match saved {
+            Some(path) => SaveJsonOutcome::Saved(path),
+            None => SaveJsonOutcome::Cancelled,
+        })
+    }
+    #[cfg(all(not(feature = "tauri"), target_arch = "wasm32"))]
+    {
+        if let Some(outcome) = try_show_save_file_picker(default_filename, json_text).await? {
+            return Ok(outcome);
+        }
+        trigger_json_download(default_filename, json_text)?;
+        Ok(SaveJsonOutcome::Downloaded(default_filename.to_string()))
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = (default_filename, json_text);
+        Err("File save is only available on wasm32 targets.".to_string())
+    }
+}
+
+#[cfg(all(not(feature = "tauri"), target_arch = "wasm32"))]
+async fn try_show_save_file_picker(
+    default_filename: &str,
+    json_text: &str,
+) -> Result<Option<SaveJsonOutcome>, String> {
+    use wasm_bindgen::{JsCast, JsValue};
+    use wasm_bindgen_futures::JsFuture;
+
+    let Some(window) = web_sys::window() else {
+        return Ok(None);
+    };
+    let Ok(picker_val) = js_sys::Reflect::get(&window, &JsValue::from_str("showSaveFilePicker"))
+    else {
+        return Ok(None);
+    };
+    let Ok(picker_fn) = picker_val.dyn_into::<js_sys::Function>() else {
+        return Ok(None);
+    };
+
+    let opts = js_sys::Object::new();
+    let _ = js_sys::Reflect::set(
+        &opts,
+        &JsValue::from_str("suggestedName"),
+        &JsValue::from_str(default_filename),
+    );
+    let filter_obj = js_sys::Object::new();
+    let _ = js_sys::Reflect::set(
+        &filter_obj,
+        &JsValue::from_str("description"),
+        &JsValue::from_str("JSON 백업 파일"),
+    );
+    let accept_obj = js_sys::Object::new();
+    let exts = js_sys::Array::of1(&JsValue::from_str(".json"));
+    let _ = js_sys::Reflect::set(&accept_obj, &JsValue::from_str("application/json"), &exts);
+    let _ = js_sys::Reflect::set(&filter_obj, &JsValue::from_str("accept"), &accept_obj);
+    let types = js_sys::Array::of1(&filter_obj);
+    let _ = js_sys::Reflect::set(&opts, &JsValue::from_str("types"), &types);
+
+    let promise_val = match picker_fn.call1(&window, &opts) {
+        Ok(val) => val,
+        Err(err) => {
+            if is_abort_error(&err) {
+                return Ok(Some(SaveJsonOutcome::Cancelled));
+            }
+            return Ok(None);
+        }
+    };
+    let Ok(promise) = promise_val.dyn_into::<js_sys::Promise>() else {
+        return Ok(None);
+    };
+    let handle = match JsFuture::from(promise).await {
+        Ok(h) => h,
+        Err(err) => {
+            if is_abort_error(&err) {
+                return Ok(Some(SaveJsonOutcome::Cancelled));
+            }
+            return Ok(None);
+        }
+    };
+
+    let chosen_name = js_sys::Reflect::get(&handle, &JsValue::from_str("name"))
+        .ok()
+        .and_then(|v| v.as_string())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| default_filename.to_string());
+
+    let create_writable_fn = js_sys::Reflect::get(&handle, &JsValue::from_str("createWritable"))
+        .map_err(|_| "파일 쓰기 스트림을 열 수 없습니다.".to_string())?
+        .dyn_into::<js_sys::Function>()
+        .map_err(|_| "createWritable API를 사용할 수 없습니다.".to_string())?;
+    let writable_promise = create_writable_fn
+        .call0(&handle)
+        .map_err(|e| format!("파일 쓰기 스트림 생성 실패: {e:?}"))?
+        .dyn_into::<js_sys::Promise>()
+        .map_err(|_| "createWritable 반환값이 Promise가 아닙니다.".to_string())?;
+    let writable = JsFuture::from(writable_promise)
+        .await
+        .map_err(|e| format!("파일 쓰기 준비 실패: {e:?}"))?;
+
+    let write_fn = js_sys::Reflect::get(&writable, &JsValue::from_str("write"))
+        .map_err(|_| "파일 쓰기 함수를 찾을 수 없습니다.".to_string())?
+        .dyn_into::<js_sys::Function>()
+        .map_err(|_| "파일 write API를 사용할 수 없습니다.".to_string())?;
+    let write_promise = write_fn
+        .call1(&writable, &JsValue::from_str(json_text))
+        .map_err(|e| format!("파일 쓰기 실패: {e:?}"))?
+        .dyn_into::<js_sys::Promise>()
+        .map_err(|_| "write 반환값이 Promise가 아닙니다.".to_string())?;
+    JsFuture::from(write_promise)
+        .await
+        .map_err(|e| format!("파일 쓰기 실패: {e:?}"))?;
+
+    let close_fn = js_sys::Reflect::get(&writable, &JsValue::from_str("close"))
+        .map_err(|_| "파일 닫기 함수를 찾을 수 없습니다.".to_string())?
+        .dyn_into::<js_sys::Function>()
+        .map_err(|_| "파일 close API를 사용할 수 없습니다.".to_string())?;
+    let close_promise = close_fn
+        .call0(&writable)
+        .map_err(|e| format!("파일 닫기 실패: {e:?}"))?
+        .dyn_into::<js_sys::Promise>()
+        .map_err(|_| "close 반환값이 Promise가 아닙니다.".to_string())?;
+    JsFuture::from(close_promise)
+        .await
+        .map_err(|e| format!("파일 저장 완료 처리 실패: {e:?}"))?;
+
+    Ok(Some(SaveJsonOutcome::Saved(chosen_name)))
+}
+
+#[cfg(all(not(feature = "tauri"), target_arch = "wasm32"))]
+fn is_abort_error(err: &wasm_bindgen::JsValue) -> bool {
+    js_sys::Reflect::get(err, &wasm_bindgen::JsValue::from_str("name"))
+        .ok()
+        .and_then(|v| v.as_string())
+        .is_some_and(|name| name == "AbortError")
+}
+
+#[cfg(all(not(feature = "tauri"), target_arch = "wasm32"))]
+fn trigger_json_download(filename: &str, json_text: &str) -> Result<(), String> {
     use wasm_bindgen::JsCast;
     use wasm_bindgen::JsValue;
 
@@ -984,11 +1157,6 @@ pub fn trigger_json_download(filename: &str, json_text: &str) -> Result<(), Stri
         let _ = web_sys::Url::revoke_object_url(&url_for_revoke);
     });
     Ok(())
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-pub fn trigger_json_download(_filename: &str, _json_text: &str) -> Result<(), String> {
-    Err("File download is only available on wasm32 targets.".to_string())
 }
 
 #[cfg(all(feature = "tauri", not(target_arch = "wasm32")))]

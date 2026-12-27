@@ -37,6 +37,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Coffee Varieties lineage UX**: made `C. arabica` and `C. canephora` hub circles clickable, auto-scrolled to the search section on selection, and split all bundled series (`ET`, `BP`, `INIFAP`, `TR`, `BRS`, `KR-1~10`, `Roubi 1~10`) into individual variety cards.
 - **Korean Sensory Lexicon**: translated all 85 WCR Sensory Lexicon definitions and reference tables (`기준 시료` / `강도` / `준비 방법`) into Korean with an optional collapsible `"WCR 영문 원문 보기"` section.
 - **Bean management labels**: renamed `원두 이미지` → `제품 이미지` and `링크` → `제품 링크`.
+- **Database export save-location picker**: added destination selection on DB export — native OS Save File dialog (`tauri-plugin-dialog`) in Desktop App mode and File System Access API (`showSaveFilePicker`) in Web mode with `<a download>` fallback.
 
 ### Fixed
 - **Recipe Pour Timeline left-edge alignment**: aligned `.pour-timeline-time` (`00:00`, `준비`, `추출 완료`) flush-left beneath the `추출 타임라인` heading (with a wider column automatically applied when total time is a range such as `02:20~02:45`).

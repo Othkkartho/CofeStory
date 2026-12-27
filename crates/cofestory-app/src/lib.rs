@@ -20,6 +20,7 @@ pub fn run() {
         .try_init();
 
     let builder = tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let data_dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&data_dir)?;
@@ -96,6 +97,7 @@ pub fn run() {
             commands::delete_roastery,
             commands::export_sync_snapshot,
             commands::export_database,
+            commands::save_exported_json,
             commands::import_database,
             commands::run_cloud_sync,
             commands::run_configured_sync,
@@ -195,5 +197,86 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(imported.counts.recipes, 1);
+    }
+
+    #[test]
+    fn sanitize_export_filename_normalizes_and_strips_unsafe_chars() {
+        assert_eq!(
+            commands::sanitize_export_filename("cofestory-db-local-20261227.json"),
+            "cofestory-db-local-20261227.json"
+        );
+        assert_eq!(
+            commands::sanitize_export_filename("my-backup"),
+            "my-backup.json"
+        );
+        assert_eq!(
+            commands::sanitize_export_filename("../../evil.json"),
+            "evil.json"
+        );
+        assert_eq!(
+            commands::sanitize_export_filename(r"C:\temp\a:b*c?.json"),
+            "abc.json"
+        );
+        assert_eq!(
+            commands::sanitize_export_filename("   "),
+            "cofestory-db.json"
+        );
+        assert_eq!(
+            commands::sanitize_export_filename("..."),
+            "cofestory-db.json"
+        );
+        assert_eq!(
+            commands::sanitize_export_filename("BACKUP.JSON"),
+            "BACKUP.JSON"
+        );
+    }
+
+    #[tokio::test]
+    async fn write_export_json_to_path_persists_valid_snapshot() {
+        let repo = SqliteRepository::connect_in_memory().await.unwrap();
+        repo.create_recipe(CreateRecipeRequest {
+            name: "V60 Test".to_string(),
+            grinder: None,
+            dripper: "Hario V60".to_string(),
+            filter: None,
+            brew_style: BrewStyle::Hot,
+            ice_g: None,
+            is_switch_dripper: false,
+            grind: GrindSpec::default(),
+            water_temp_min_c: Some(93.0),
+            water_temp_max_c: None,
+            ref_coffee_g: 15.0,
+            ref_yield_g: None,
+            ref_yield_max_g: None,
+            total_time_min_sec: None,
+            total_time_max_sec: None,
+            pours: vec![PourStep {
+                step_order: 1,
+                water_g: 240.0,
+                interval_sec: 0,
+                agitate: false,
+                agitation_note: None,
+                switch_state: None,
+                switch_open_after_sec: None,
+                water_temp_c: None,
+            }],
+            memo: None,
+        })
+        .await
+        .unwrap();
+
+        let snapshot = repo.export_snapshot().await.unwrap();
+        let json = serde_json::to_string_pretty(&snapshot).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir
+            .path()
+            .join(commands::sanitize_export_filename("backup"));
+        commands::write_export_json_to_path(&target, &json)
+            .await
+            .unwrap();
+
+        let read_back = tokio::fs::read_to_string(&target).await.unwrap();
+        let parsed: cofestory_core::SyncSnapshot = serde_json::from_str(&read_back).unwrap();
+        assert_eq!(parsed.counts().recipes, 1);
     }
 }

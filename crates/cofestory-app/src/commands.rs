@@ -1,3 +1,4 @@
+use std::path::Path;
 use std::sync::Arc;
 
 use cofestory_core::{
@@ -10,6 +11,7 @@ use cofestory_core::{
 };
 use cofestory_storage::{SqliteRepository, StorageRepository, SyncManager};
 use tauri::State;
+use tauri_plugin_dialog::DialogExt;
 use uuid::Uuid;
 
 #[derive(Clone)]
@@ -307,6 +309,78 @@ pub async fn export_database(state: State<'_, AppState>) -> Result<SyncSnapshot,
         .export_snapshot()
         .await
         .map_err(|e| e.to_string())
+}
+
+/// Sanitizes a suggested export filename, stripping path components and OS-reserved characters,
+/// and guarantees a `.json` extension.
+pub fn sanitize_export_filename(name: &str) -> String {
+    let trimmed = name.trim();
+    let leaf = trimmed.rsplit(['/', '\\']).next().unwrap_or(trimmed).trim();
+    let cleaned: String = leaf
+        .chars()
+        .filter(|c| {
+            !c.is_control() && !matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*')
+        })
+        .collect();
+    let stripped = cleaned.trim().trim_matches(['.', ' ']);
+    if stripped.is_empty() {
+        return "cofestory-db.json".to_string();
+    }
+    if stripped.to_ascii_lowercase().ends_with(".json") {
+        stripped.to_string()
+    } else {
+        format!("{stripped}.json")
+    }
+}
+
+/// Writes serialized JSON backup contents to the specified filesystem path.
+pub async fn write_export_json_to_path(path: &Path, contents: &str) -> Result<(), String> {
+    tokio::fs::write(path, contents.as_bytes())
+        .await
+        .map_err(|e| format!("백업 파일 저장 실패: {e}"))
+}
+
+#[tauri::command]
+pub async fn save_exported_json(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    default_filename: String,
+    contents: String,
+) -> Result<Option<String>, String> {
+    let safe_name = sanitize_export_filename(&default_filename);
+    let mut builder = app
+        .dialog()
+        .file()
+        .set_title("데이터베이스 백업 파일 저장")
+        .set_file_name(&safe_name)
+        .add_filter("JSON 파일", &["json"]);
+    #[cfg(desktop)]
+    {
+        builder = builder.set_parent(&window);
+    }
+    #[cfg(not(desktop))]
+    {
+        let _ = &window;
+    }
+
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    builder.save_file(move |picked| {
+        let _ = tx.send(picked);
+    });
+
+    let picked = rx
+        .await
+        .map_err(|_| "파일 저장 대화상자 응답을 받지 못했습니다.".to_string())?;
+    let Some(file_path) = picked else {
+        return Ok(None);
+    };
+
+    let path = file_path
+        .simplified()
+        .into_path()
+        .map_err(|e| format!("선택한 저장 경로를 사용할 수 없습니다: {e}"))?;
+    write_export_json_to_path(&path, &contents).await?;
+    Ok(Some(path.display().to_string()))
 }
 
 #[tauri::command]

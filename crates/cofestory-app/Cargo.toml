@@ -21,6 +21,7 @@ custom-protocol = ["tauri/custom-protocol"]
 cofestory-core.workspace = true
 cofestory-storage.workspace = true
 tauri.workspace = true
+tauri-plugin-dialog = "2"
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
@@ -30,6 +31,9 @@ anyhow.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 open = "5"
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [build-dependencies]
 tauri-build.workspace = true

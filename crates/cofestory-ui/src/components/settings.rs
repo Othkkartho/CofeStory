@@ -6,8 +6,8 @@ use cofestory_core::{
 use leptos::prelude::*;
 
 use crate::api::{
-    ApiClient, apply_theme_preference, read_remote_url, read_theme_preference,
-    trigger_json_download, write_default_score_system, write_remote_url,
+    ApiClient, SaveJsonOutcome, apply_theme_preference, read_remote_url, read_theme_preference,
+    save_json_file, write_default_score_system, write_remote_url,
 };
 use crate::components::confirm_dialog::ConfirmDialog;
 
@@ -94,7 +94,6 @@ pub fn SettingsView(
         db_exporting.set(true);
         leptos::task::spawn_local(async move {
             let res = client.export_database().await;
-            let _ = db_exporting.try_set(false);
             match res {
                 Ok(snapshot) => {
                     let counts = snapshot.counts();
@@ -104,11 +103,15 @@ pub fn SettingsView(
                                 "cofestory-db-{mode_slug}-{}.json",
                                 chrono::Utc::now().format("%Y%m%d-%H%M%S")
                             );
-                            match trigger_json_download(&filename, &json) {
-                                Ok(()) => {
+                            match save_json_file(&filename, &json).await {
+                                #[cfg(not(feature = "tauri"))]
+                                Ok(
+                                    SaveJsonOutcome::Saved(target)
+                                    | SaveJsonOutcome::Downloaded(target),
+                                ) => {
                                     on_notify.run((
                                         format!(
-                                            "[{mode_label}] 내보내기 완료 ({filename}): 레시피 {} · 노트 {} · 기물 {} · 원두 {} · 로스터리 {}",
+                                            "[{mode_label}] 내보내기 완료 ({target}): 레시피 {} · 노트 {} · 기물 {} · 원두 {} · 로스터리 {}",
                                             counts.recipes,
                                             counts.cupping_notes,
                                             counts.equipment,
@@ -118,6 +121,24 @@ pub fn SettingsView(
                                         false,
                                     ));
                                 }
+                                #[cfg(feature = "tauri")]
+                                Ok(SaveJsonOutcome::Saved(target)) => {
+                                    on_notify.run((
+                                        format!(
+                                            "[{mode_label}] 내보내기 완료 ({target}): 레시피 {} · 노트 {} · 기물 {} · 원두 {} · 로스터리 {}",
+                                            counts.recipes,
+                                            counts.cupping_notes,
+                                            counts.equipment,
+                                            counts.beans,
+                                            counts.roasteries
+                                        ),
+                                        false,
+                                    ));
+                                }
+                                Ok(SaveJsonOutcome::Cancelled) => {
+                                    on_notify
+                                        .run(("DB 내보내기가 취소되었습니다.".to_string(), false));
+                                }
                                 Err(err) => on_notify.run((err, true)),
                             }
                         }
@@ -126,6 +147,7 @@ pub fn SettingsView(
                 }
                 Err(err) => on_notify.run((err, true)),
             }
+            let _ = db_exporting.try_set(false);
         });
     };
 
@@ -689,7 +711,7 @@ pub fn SettingsView(
                 </div>
 
                 <p class="card-meta" style="margin: 0;">
-                    "현재 실행 모드(로컬 앱 / 웹 서버 / 원격 NAS)의 전체 데이터(레시피, 커피 노트, 기물, 원두·원본 이미지, 로스터리, 삭제 이력)를 JSON 백업 파일로 내보내거나 가져옵니다. 동기화 설정 및 보안 자격 증명은 파일에 포함되거나 덮어쓰이지 않습니다."
+                    "현재 실행 모드(로컬 앱 / 웹 서버 / 원격 NAS)의 전체 데이터(레시피, 커피 노트, 기물, 원두·원본 이미지, 로스터리, 삭제 이력)를 원하는 저장 위치를 선택해 JSON 백업 파일로 내보내거나 가져옵니다. 동기화 설정 및 보안 자격 증명은 파일에 포함되거나 덮어쓰이지 않습니다."
                 </p>
 
                 <div class="metric-strip" aria-label="현재 연결된 데이터베이스 현황">
