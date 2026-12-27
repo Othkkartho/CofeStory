@@ -74,10 +74,6 @@ jobs:
             os: macos-latest
             rust_targets: wasm32-unknown-unknown,aarch64-apple-darwin
             target_triple: aarch64-apple-darwin
-          - label: macos-x86_64
-            os: macos-latest
-            rust_targets: wasm32-unknown-unknown,x86_64-apple-darwin
-            target_triple: x86_64-apple-darwin
 
     steps:
       - name: Checkout repository
