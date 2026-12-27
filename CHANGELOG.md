@@ -33,6 +33,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - **Flavor Wheel UX**: removed the `선택한 향미 노트 (참고용)` panel and updated the external link to [World Coffee Research | Sensory Lexicon](https://worldcoffeeresearch.org/resources/sensory-lexicon).
 - **Brewing Note terminology**: renamed `커피 노트` to `브루잉 노트` across sidebar, headers, buttons, dialogs, timer CTA, and toast messages.
+- **Precision decimal inputs (`DecimalInput`)**: replaced `<input type="number">` for Brewing Note `커피 양`, `물량`, `최종 추출량` (1 decimal place, `±0.1` steppers) and `농도 · TDS (%)` (2 decimal places, `±0.01` steppers) so typing decimals works reliably in WebView2.
+- **Coffee Varieties lineage UX**: made `C. arabica` and `C. canephora` hub circles clickable, auto-scrolled to the search section on selection, and split all bundled series (`ET`, `BP`, `INIFAP`, `TR`, `BRS`, `KR-1~10`, `Roubi 1~10`) into individual variety cards.
+- **Korean Sensory Lexicon**: translated all 85 WCR Sensory Lexicon definitions and reference tables (`기준 시료` / `강도` / `준비 방법`) into Korean with an optional collapsible `"WCR 영문 원문 보기"` section.
+- **Bean management labels**: renamed `원두 이미지` → `제품 이미지` and `링크` → `제품 링크`.
 
 ### Fixed
 - **Recipe Pour Timeline left-edge alignment**: aligned `.pour-timeline-time` (`00:00`, `준비`, `추출 완료`) flush-left beneath the `추출 타임라인` heading (with a wider column automatically applied when total time is a range such as `02:20~02:45`).

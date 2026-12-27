@@ -417,12 +417,52 @@ const VARIETIES: &[CoffeeVariety] = &[
         summary: "남수단 야생 계통으로 CBD 저항성과 독특한 향미 유전자원으로 중요함.",
     },
     CoffeeVariety {
-        name: "ET01 / ET06 / ET25 / ET26 / ET41 / ET53",
-        name_ko: "에티오피아 계통군 (ET 시리즈)",
+        name: "ET01",
+        name_ko: "ET01",
         group: GeneticGroup::EthiopianLandrace,
         wcr_slug: None,
-        lineage: "Ethiopian landrace accessions (WCR catalog diagram)",
-        summary: "WCR 유전 계통도에 표기된 에티오피아 재래종/수단 교배 모본 그룹.",
+        lineage: "Ethiopian landrace accession (WCR diagram)",
+        summary: "WCR 유전 계통도의 에티오피아 재래종 모본. 문도 마야(EC16) 등의 교배 모본.",
+    },
+    CoffeeVariety {
+        name: "ET06",
+        name_ko: "ET06",
+        group: GeneticGroup::EthiopianLandrace,
+        wcr_slug: None,
+        lineage: "Ethiopian landrace accession (WCR diagram)",
+        summary: "WCR 유전 계통도의 에티오피아 재래종 모본. 나야리타(EC19) 등의 교배 모본.",
+    },
+    CoffeeVariety {
+        name: "ET25",
+        name_ko: "ET25",
+        group: GeneticGroup::EthiopianLandrace,
+        wcr_slug: None,
+        lineage: "Ethiopian landrace accession (WCR diagram)",
+        summary: "WCR 유전 계통도의 에티오피아 재래종 육종 모본.",
+    },
+    CoffeeVariety {
+        name: "ET26",
+        name_ko: "ET26",
+        group: GeneticGroup::EthiopianLandrace,
+        wcr_slug: None,
+        lineage: "Ethiopian landrace accession (WCR diagram)",
+        summary: "WCR 유전 계통도의 에티오피아 재래종 육종 모본.",
+    },
+    CoffeeVariety {
+        name: "ET41",
+        name_ko: "ET41",
+        group: GeneticGroup::EthiopianLandrace,
+        wcr_slug: None,
+        lineage: "Ethiopian landrace accession (WCR diagram)",
+        summary: "WCR 유전 계통도의 에티오피아 재래종 육종 모본.",
+    },
+    CoffeeVariety {
+        name: "ET53",
+        name_ko: "ET53",
+        group: GeneticGroup::EthiopianLandrace,
+        wcr_slug: None,
+        lineage: "Ethiopian landrace accession (WCR diagram)",
+        summary: "WCR 유전 계통도의 에티오피아 재래종 모본. 에바루나(EC18) 등의 교배 모본.",
     },
     // F1 Hybrids
     CoffeeVariety {
@@ -694,29 +734,101 @@ const VARIETIES: &[CoffeeVariety] = &[
         summary: "향미와 내병성을 개선한 인도 CxR 교배 로부스타.",
     },
     CoffeeVariety {
-        name: "BP 534 / BP 936 / BP 939",
-        name_ko: "BP 로부스타 시리즈",
+        name: "BP 534",
+        name_ko: "BP 534",
         group: GeneticGroup::RobustaCongensis,
         wcr_slug: Some("bp-534"),
         lineage: "Indonesian Coffee and Cocoa Research Institute",
-        summary: "인도네시아 대표 로부스타 클론 그룹.",
+        summary: "인도네시아 대표 로부스타 클론(BP 534).",
+    },
+    CoffeeVariety {
+        name: "BP 936",
+        name_ko: "BP 936",
+        group: GeneticGroup::RobustaCongensis,
+        wcr_slug: Some("bp-936"),
+        lineage: "Indonesian Coffee and Cocoa Research Institute",
+        summary: "인도네시아 대표 로부스타 클론(BP 936).",
+    },
+    CoffeeVariety {
+        name: "BP 939",
+        name_ko: "BP 939",
+        group: GeneticGroup::RobustaCongensis,
+        wcr_slug: Some("bp-939"),
+        lineage: "Indonesian Coffee and Cocoa Research Institute",
+        summary: "인도네시아 대표 로부스타 클론(BP 939).",
+    },
+    CoffeeVariety {
+        name: "BP 42",
+        name_ko: "BP 42",
+        group: GeneticGroup::RobustaCongensis,
+        wcr_slug: None,
+        lineage: "Indonesian Robusta accession (WCR diagram)",
+        summary: "WCR 유전 계통도의 인도네시아 로부스타 계통(BP 42).",
+    },
+    CoffeeVariety {
+        name: "SA 164-11",
+        name_ko: "SA 164-11",
+        group: GeneticGroup::RobustaCongensis,
+        wcr_slug: None,
+        lineage: "Robusta introgressed accession (WCR diagram)",
+        summary: "WCR 유전 계통도의 콘젠시스 교배 로부스타 계통.",
     },
     // Congo group
     CoffeeVariety {
-        name: "INIFAP 95-9 / 97-14 / 00-28",
-        name_ko: "INIFAP 콩고 클론군",
+        name: "INIFAP 95-9",
+        name_ko: "INIFAP 95-9",
         group: GeneticGroup::Congo,
         wcr_slug: Some("inifap-95-9"),
         lineage: "C. canephora Congo group (Mexico)",
-        summary: "멕시코 INIFAP에서 선발한 로부스타 클론 그룹.",
+        summary: "멕시코 INIFAP 선발 로부스타 클론(Clon Romex 51).",
     },
     CoffeeVariety {
-        name: "TR4 / TR9 / TR11 / TRS1",
-        name_ko: "TR 로부스타 클론군",
+        name: "INIFAP 97-14",
+        name_ko: "INIFAP 97-14",
+        group: GeneticGroup::Congo,
+        wcr_slug: Some("inifap-97-14"),
+        lineage: "C. canephora Congo group (Mexico)",
+        summary: "멕시코 INIFAP 선발 로부스타 클론(Clon 14).",
+    },
+    CoffeeVariety {
+        name: "INIFAP 00-28",
+        name_ko: "INIFAP 00-28",
+        group: GeneticGroup::Congo,
+        wcr_slug: Some("inifap-00-28"),
+        lineage: "C. canephora Congo group (Mexico)",
+        summary: "멕시코 INIFAP 선발 로부스타 클론(Clon 28).",
+    },
+    CoffeeVariety {
+        name: "TR4",
+        name_ko: "TR4",
         group: GeneticGroup::Congo,
         wcr_slug: Some("tr4"),
         lineage: "C. canephora Congo group (Vietnam)",
-        summary: "베트남에서 선발된 고수확 로부스타 클론.",
+        summary: "베트남 선발 고수확 로부스타 클론(TR4).",
+    },
+    CoffeeVariety {
+        name: "TR9",
+        name_ko: "TR9",
+        group: GeneticGroup::Congo,
+        wcr_slug: Some("tr9"),
+        lineage: "C. canephora Congo group (Vietnam)",
+        summary: "베트남 선발 고수확 로부스타 클론(TR9).",
+    },
+    CoffeeVariety {
+        name: "TR11",
+        name_ko: "TR11",
+        group: GeneticGroup::Congo,
+        wcr_slug: Some("tr11"),
+        lineage: "C. canephora Congo group (Vietnam)",
+        summary: "베트남 선발 고수확 로부스타 클론(TR11).",
+    },
+    CoffeeVariety {
+        name: "TRS1",
+        name_ko: "TRS1",
+        group: GeneticGroup::Congo,
+        wcr_slug: Some("trs1"),
+        lineage: "C. canephora Congo group (Vietnam)",
+        summary: "베트남 선발 로부스타 클론(TRS1).",
     },
     CoffeeVariety {
         name: "SA 237",
@@ -735,55 +847,272 @@ const VARIETIES: &[CoffeeVariety] = &[
         summary: "베트남 대표 왜성 로부스타 클론.",
     },
     CoffeeVariety {
-        name: "BRS 2299 / 2336 / 2357 / 3137 / 3193 / 3210 / 3213 / 3220",
-        name_ko: "BRS 로부스타 (콩고계)",
+        name: "BRS 2299",
+        name_ko: "BRS 2299",
         group: GeneticGroup::Congo,
         wcr_slug: Some("brs-2299"),
-        lineage: "Embrapa Brazil Conilon/Robusta clones",
-        summary: "브라질 Embrapa에서 육성한 대표 로부스타 클론군.",
+        lineage: "Embrapa Brazil Conilon/Robusta clone",
+        summary: "브라질 Embrapa 육성 로부스타 클론(BRS 2299).",
+    },
+    CoffeeVariety {
+        name: "BRS 2336",
+        name_ko: "BRS 2336",
+        group: GeneticGroup::Congo,
+        wcr_slug: Some("brs-2336"),
+        lineage: "Embrapa Brazil Conilon/Robusta clone",
+        summary: "브라질 Embrapa 육성 로부스타 클론(BRS 2336).",
+    },
+    CoffeeVariety {
+        name: "BRS 2357",
+        name_ko: "BRS 2357",
+        group: GeneticGroup::Congo,
+        wcr_slug: Some("brs-2357"),
+        lineage: "Embrapa Brazil Conilon/Robusta clone",
+        summary: "브라질 Embrapa 육성 로부스타 클론(BRS 2357).",
+    },
+    CoffeeVariety {
+        name: "BRS 3137",
+        name_ko: "BRS 3137",
+        group: GeneticGroup::Congo,
+        wcr_slug: Some("brs-3137"),
+        lineage: "Embrapa Brazil Conilon/Robusta clone",
+        summary: "브라질 Embrapa 육성 로부스타 클론(BRS 3137).",
+    },
+    CoffeeVariety {
+        name: "BRS 3193",
+        name_ko: "BRS 3193",
+        group: GeneticGroup::Congo,
+        wcr_slug: Some("brs-3193"),
+        lineage: "Embrapa Brazil Conilon/Robusta clone",
+        summary: "브라질 Embrapa 육성 로부스타 클론(BRS 3193).",
+    },
+    CoffeeVariety {
+        name: "BRS 3210",
+        name_ko: "BRS 3210",
+        group: GeneticGroup::Congo,
+        wcr_slug: Some("brs-3210"),
+        lineage: "Embrapa Brazil Conilon/Robusta clone",
+        summary: "브라질 Embrapa 육성 로부스타 클론(BRS 3210).",
+    },
+    CoffeeVariety {
+        name: "BRS 3213",
+        name_ko: "BRS 3213",
+        group: GeneticGroup::Congo,
+        wcr_slug: Some("brs-3213"),
+        lineage: "Embrapa Brazil Conilon/Robusta clone",
+        summary: "브라질 Embrapa 육성 로부스타 클론(BRS 3213).",
     },
     // Congo x Guinea
     CoffeeVariety {
-        name: "BRS 1216 / BRS 2314",
-        name_ko: "BRS 로부스타 (교배계)",
+        name: "BRS 1216",
+        name_ko: "BRS 1216",
         group: GeneticGroup::CongoGuinea,
         wcr_slug: Some("brs-1216"),
         lineage: "C. canephora Congo × Guinea (Brazil)",
-        summary: "브라질 콘고×기니 교배 로부스타 클론.",
+        summary: "브라질 콘고×기니 교배 로부스타 클론(BRS 1216).",
     },
     CoffeeVariety {
-        name: "BRS 3220 (CxG)",
+        name: "BRS 2314",
+        name_ko: "BRS 2314",
+        group: GeneticGroup::CongoGuinea,
+        wcr_slug: Some("brs-2314"),
+        lineage: "C. canephora Congo × Guinea (Brazil)",
+        summary: "브라질 콘고×기니 교배 로부스타 클론(BRS 2314).",
+    },
+    CoffeeVariety {
+        name: "BRS 3220",
         name_ko: "BRS 3220",
         group: GeneticGroup::CongoGuinea,
         wcr_slug: Some("brs-3220"),
         lineage: "C. canephora Congo × Guinea (Brazil)",
-        summary: "수확량과 컵 품질이 우수한 브라질 하이브리드 로부스타.",
+        summary: "수확량과 컵 품질이 우수한 브라질 하이브리드 로부스타(BRS 3220).",
+    },
+    CoffeeVariety {
+        name: "Nemaya",
+        name_ko: "네마야 (Nemaya)",
+        group: GeneticGroup::CongoGuinea,
+        wcr_slug: Some("nemaya"),
+        lineage: "C. canephora rootstock (Congo × Guinea)",
+        summary: "아라비카 접목용 선충 저항성 로부스타 대목 품종.",
     },
     // Guinea
     CoffeeVariety {
-        name: "INIFAP 97-15 / 00-24",
-        name_ko: "INIFAP 기니 클론군",
+        name: "INIFAP 97-15",
+        name_ko: "INIFAP 97-15",
         group: GeneticGroup::Guinea,
         wcr_slug: Some("inifap-97-15"),
         lineage: "C. canephora Guinea group (Mexico)",
-        summary: "멕시코 INIFAP에서 선발한 기니 유전 그룹 로부스타.",
+        summary: "멕시코 INIFAP 선발 기니 그룹 로부스타 클론(Clon 15).",
     },
-    // Uganda
     CoffeeVariety {
-        name: "KR-1 ~ KR-10",
-        name_ko: "NARO-Kituza 로부스타 (KR)",
+        name: "INIFAP 00-24",
+        name_ko: "INIFAP 00-24",
+        group: GeneticGroup::Guinea,
+        wcr_slug: Some("inifap-00-24"),
+        lineage: "C. canephora Guinea group (Mexico)",
+        summary: "멕시코 INIFAP 선발 기니 그룹 로부스타 클론(Clon 24).",
+    },
+    // Uganda (KR-1 ~ KR-10)
+    CoffeeVariety {
+        name: "KR-1",
+        name_ko: "NARO-Kituza KR1",
         group: GeneticGroup::Uganda,
         wcr_slug: Some("kr-1"),
         lineage: "C. canephora Uganda group (Uganda)",
-        summary: "우간다 NARO에서 육성한 병해 저항성 로부스타 클론군(KR1~KR10).",
+        summary: "우간다 NARO 육성 병해 저항성 로부스타 클론(KR-1).",
     },
     CoffeeVariety {
-        name: "Roubi 1 ~ Roubi 10",
-        name_ko: "루비 로부스타 (Roubi)",
+        name: "KR-2",
+        name_ko: "NARO-Kituza KR2",
+        group: GeneticGroup::Uganda,
+        wcr_slug: Some("kr-2"),
+        lineage: "C. canephora Uganda group (Uganda)",
+        summary: "우간다 NARO 육성 병해 저항성 로부스타 클론(KR-2).",
+    },
+    CoffeeVariety {
+        name: "KR-3",
+        name_ko: "NARO-Kituza KR3",
+        group: GeneticGroup::Uganda,
+        wcr_slug: Some("kr-3"),
+        lineage: "C. canephora Uganda group (Uganda)",
+        summary: "우간다 NARO 육성 병해 저항성 로부스타 클론(KR-3).",
+    },
+    CoffeeVariety {
+        name: "KR-4",
+        name_ko: "NARO-Kituza KR4",
+        group: GeneticGroup::Uganda,
+        wcr_slug: Some("kr-4"),
+        lineage: "C. canephora Uganda group (Uganda)",
+        summary: "우간다 NARO 육성 병해 저항성 로부스타 클론(KR-4).",
+    },
+    CoffeeVariety {
+        name: "KR-5",
+        name_ko: "NARO-Kituza KR5",
+        group: GeneticGroup::Uganda,
+        wcr_slug: Some("kr-5"),
+        lineage: "C. canephora Uganda group (Uganda)",
+        summary: "우간다 NARO 육성 병해 저항성 로부스타 클론(KR-5).",
+    },
+    CoffeeVariety {
+        name: "KR-6",
+        name_ko: "NARO-Kituza KR6",
+        group: GeneticGroup::Uganda,
+        wcr_slug: Some("kr-6"),
+        lineage: "C. canephora Uganda group (Uganda)",
+        summary: "우간다 NARO 육성 병해 저항성 로부스타 클론(KR-6).",
+    },
+    CoffeeVariety {
+        name: "KR-7",
+        name_ko: "NARO-Kituza KR7",
+        group: GeneticGroup::Uganda,
+        wcr_slug: Some("kr-7"),
+        lineage: "C. canephora Uganda group (Uganda)",
+        summary: "우간다 NARO 육성 병해 저항성 로부스타 클론(KR-7).",
+    },
+    CoffeeVariety {
+        name: "KR-8",
+        name_ko: "NARO-Kituza KR8",
+        group: GeneticGroup::Uganda,
+        wcr_slug: Some("kr-8"),
+        lineage: "C. canephora Uganda group (Uganda)",
+        summary: "우간다 NARO 육성 병해 저항성 로부스타 클론(KR-8).",
+    },
+    CoffeeVariety {
+        name: "KR-9",
+        name_ko: "NARO-Kituza KR9",
+        group: GeneticGroup::Uganda,
+        wcr_slug: Some("kr-9"),
+        lineage: "C. canephora Uganda group (Uganda)",
+        summary: "우간다 NARO 육성 병해 저항성 로부스타 클론(KR-9).",
+    },
+    CoffeeVariety {
+        name: "KR-10",
+        name_ko: "NARO-Kituza KR10",
+        group: GeneticGroup::Uganda,
+        wcr_slug: Some("kr-10"),
+        lineage: "C. canephora Uganda group (Uganda)",
+        summary: "우간다 NARO 육성 병해 저항성 로부스타 클론(KR-10).",
+    },
+    // Uganda (Roubi 1 ~ Roubi 10)
+    CoffeeVariety {
+        name: "Roubi 1",
+        name_ko: "루비 1 (Roubi 1)",
         group: GeneticGroup::Uganda,
         wcr_slug: Some("roubi-1"),
         lineage: "C. canephora Uganda/Congo lineage",
-        summary: "WCR 로부스타 카탈로그에 수록된 루비 클론 시리즈.",
+        summary: "WCR 로부스타 카탈로그의 루비 1 클론.",
+    },
+    CoffeeVariety {
+        name: "Roubi 2",
+        name_ko: "루비 2 (Roubi 2)",
+        group: GeneticGroup::Uganda,
+        wcr_slug: Some("roubi-2"),
+        lineage: "C. canephora Uganda/Congo lineage",
+        summary: "WCR 로부스타 카탈로그의 루비 2 클론.",
+    },
+    CoffeeVariety {
+        name: "Roubi 3",
+        name_ko: "루비 3 (Roubi 3)",
+        group: GeneticGroup::Uganda,
+        wcr_slug: None,
+        lineage: "C. canephora Uganda/Congo lineage (WCR diagram)",
+        summary: "WCR 유전 계통도에 표기된 루비 3 클론.",
+    },
+    CoffeeVariety {
+        name: "Roubi 4",
+        name_ko: "루비 4 (Roubi 4)",
+        group: GeneticGroup::Uganda,
+        wcr_slug: Some("roubi-3"),
+        lineage: "C. canephora Uganda/Congo lineage",
+        summary: "WCR 로부스타 카탈로그의 루비 4 클론.",
+    },
+    CoffeeVariety {
+        name: "Roubi 5",
+        name_ko: "루비 5 (Roubi 5)",
+        group: GeneticGroup::Uganda,
+        wcr_slug: Some("roubi-4"),
+        lineage: "C. canephora Uganda/Congo lineage",
+        summary: "WCR 로부스타 카탈로그의 루비 5 클론.",
+    },
+    CoffeeVariety {
+        name: "Roubi 6",
+        name_ko: "루비 6 (Roubi 6)",
+        group: GeneticGroup::Uganda,
+        wcr_slug: Some("roubi-6"),
+        lineage: "C. canephora Uganda/Congo lineage",
+        summary: "WCR 로부스타 카탈로그의 루비 6 클론.",
+    },
+    CoffeeVariety {
+        name: "Roubi 7",
+        name_ko: "루비 7 (Roubi 7)",
+        group: GeneticGroup::Uganda,
+        wcr_slug: Some("roubi-7"),
+        lineage: "C. canephora Uganda/Congo lineage",
+        summary: "WCR 로부스타 카탈로그의 루비 7 클론.",
+    },
+    CoffeeVariety {
+        name: "Roubi 8",
+        name_ko: "루비 8 (Roubi 8)",
+        group: GeneticGroup::Uganda,
+        wcr_slug: Some("roubi-8"),
+        lineage: "C. canephora Uganda/Congo lineage",
+        summary: "WCR 로부스타 카탈로그의 루비 8 클론.",
+    },
+    CoffeeVariety {
+        name: "Roubi 9",
+        name_ko: "루비 9 (Roubi 9)",
+        group: GeneticGroup::Uganda,
+        wcr_slug: Some("roubi-9"),
+        lineage: "C. canephora Uganda/Congo lineage",
+        summary: "WCR 로부스타 카탈로그의 루비 9 클론.",
+    },
+    CoffeeVariety {
+        name: "Roubi 10",
+        name_ko: "루비 10 (Roubi 10)",
+        group: GeneticGroup::Uganda,
+        wcr_slug: Some("roubi-10"),
+        lineage: "C. canephora Uganda/Congo lineage",
+        summary: "WCR 로부스타 카탈로그의 루비 10 클론.",
     },
 ];
 
@@ -871,14 +1200,17 @@ pub fn CoffeeVarietiesView(on_notify: Callback<(String, bool)>) -> impl IntoView
 
             <div class="card stack" style="gap: 0.75rem;">
                 <div class="row-between" style="flex-wrap: wrap; gap: 0.5rem;">
-                    <strong>"커피 유전 계통 개요 (그룹을 클릭해 필터링)"</strong>
-                    <Show when=move || selected_group.get().is_some()>
+                    <strong>"커피 유전 계통 개요 (종 또는 그룹을 클릭하면 아래 품종 검색으로 이동)"</strong>
+                    <Show when=move || selected_group.get().is_some() || species_filter.get() != SpeciesFilter::All>
                         <button
                             type="button"
                             class="btn btn-sm"
-                            on:click=move |_| selected_group.set(None)
+                            on:click=move |_| {
+                                selected_group.set(None);
+                                species_filter.set(SpeciesFilter::All);
+                            }
                         >
-                            "전체 그룹 보기"
+                            "전체 보기"
                         </button>
                     </Show>
                 </div>
@@ -898,7 +1230,7 @@ pub fn CoffeeVarietiesView(on_notify: Callback<(String, bool)>) -> impl IntoView
                 </p>
             </div>
 
-            <div class="card stack" style="gap: 0.85rem;">
+            <div id="variety-catalog-section" class="card stack" style="gap: 0.85rem;">
                 <search>
                     <form class="filter-bar" autocomplete="off" on:submit=move |ev| ev.prevent_default()>
                         <div class="field grow">
@@ -1192,6 +1524,17 @@ fn VarietyLineageMap(
                 VarietySpecies::Arabica => SpeciesFilter::Arabica,
                 VarietySpecies::Robusta => SpeciesFilter::Robusta,
             });
+            scroll_to_variety_catalog();
+        }
+    };
+
+    let pick_species = move |sp: SpeciesFilter| {
+        selected_group.set(None);
+        if species_filter.get_untracked() == sp {
+            species_filter.set(SpeciesFilter::All);
+        } else {
+            species_filter.set(sp);
+            scroll_to_variety_catalog();
         }
     };
 
@@ -1235,14 +1578,40 @@ fn VarietyLineageMap(
                 <line x1="654" y1="222" x2="736" y2="306" stroke="var(--border-strong)" stroke-width="1.2" />
                 <line x1="654" y1="222" x2="650" y2="322" stroke="var(--border-strong)" stroke-width="1.2" />
 
-                // Species hub circles
-                <circle cx="252" cy="222" r="44" fill="#9a6e37" />
-                <text x="252" y="216" text-anchor="middle" dominant-baseline="middle" fill="#ffffff" font-size="11" font-weight="800">"C. arabica"</text>
-                <text x="252" y="232" text-anchor="middle" dominant-baseline="middle" fill="#f7ebdd" font-size="9">"아라비카"</text>
+                // Clickable species hub circles
+                <g
+                    class=move || {
+                        if species_filter.get() == SpeciesFilter::Arabica && selected_group.get().is_none() {
+                            "lineage-node active"
+                        } else {
+                            "lineage-node"
+                        }
+                    }
+                    role="button"
+                    aria-label="아라비카 (C. arabica) 품종 보기"
+                    on:click=move |_| pick_species(SpeciesFilter::Arabica)
+                >
+                    <circle cx="252" cy="222" r="44" fill="#9a6e37" stroke="var(--bg-surface)" stroke-width="2.5" />
+                    <text x="252" y="216" text-anchor="middle" dominant-baseline="middle" fill="#ffffff" font-size="11" font-weight="800">"C. arabica"</text>
+                    <text x="252" y="232" text-anchor="middle" dominant-baseline="middle" fill="#f7ebdd" font-size="9">"아라비카"</text>
+                </g>
 
-                <circle cx="654" cy="222" r="48" fill="#1b6789" />
-                <text x="654" y="216" text-anchor="middle" dominant-baseline="middle" fill="#ffffff" font-size="11" font-weight="800">"C. canephora"</text>
-                <text x="654" y="232" text-anchor="middle" dominant-baseline="middle" fill="#e1f2f9" font-size="9">"로부스타"</text>
+                <g
+                    class=move || {
+                        if species_filter.get() == SpeciesFilter::Robusta && selected_group.get().is_none() {
+                            "lineage-node active"
+                        } else {
+                            "lineage-node"
+                        }
+                    }
+                    role="button"
+                    aria-label="로부스타 (C. canephora) 품종 보기"
+                    on:click=move |_| pick_species(SpeciesFilter::Robusta)
+                >
+                    <circle cx="654" cy="222" r="48" fill="#1b6789" stroke="var(--bg-surface)" stroke-width="2.5" />
+                    <text x="654" y="216" text-anchor="middle" dominant-baseline="middle" fill="#ffffff" font-size="11" font-weight="800">"C. canephora"</text>
+                    <text x="654" y="232" text-anchor="middle" dominant-baseline="middle" fill="#e1f2f9" font-size="9">"로부스타"</text>
+                </g>
 
                 // Interactive group nodes
                 {arabica_nodes.into_iter().chain(robusta_nodes).map(|n| {
@@ -1297,14 +1666,31 @@ fn VarietyLineageMap(
     }
 }
 
+fn scroll_to_variety_catalog() {
+    #[cfg(target_arch = "wasm32")]
+    {
+        if let Some(el) = web_sys::window()
+            .and_then(|w| w.document())
+            .and_then(|d| d.get_element_by_id("variety-catalog-section"))
+        {
+            el.scroll_into_view();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn all_varieties_build_valid_wcr_https_urls() {
-        assert!(VARIETIES.len() >= 50);
+        assert!(VARIETIES.len() >= 110);
         for v in VARIETIES {
+            assert!(
+                !v.name.contains(" / ") && !v.name.contains(" ~ "),
+                "Bundled series variety must be split individually: {}",
+                v.name
+            );
             let url = v.target_url();
             assert!(
                 url.starts_with("https://varieties.worldcoffeeresearch.org/"),

@@ -441,7 +441,7 @@ pub fn FlavorWheelView(on_notify: Callback<(String, bool)>) -> impl IntoView {
                                     });
                                 }
                             >
-                                "예시 보기: Rose (장미)"
+                                "예시 보기: 장미 (Rose)"
                             </button>
                         </div>
                     }.into_any(),
@@ -463,8 +463,8 @@ pub fn FlavorWheelView(on_notify: Callback<(String, bool)>) -> impl IntoView {
                                         ></span>
                                         <h2 class="card-title" style="margin: 0;">
                                             {match entry {
-                                                Some(e) => format!("{} ({})", e.display_en, e.display_ko),
-                                                None => format!("{} ({})", sf.en, sf.ko),
+                                                Some(e) => format!("{} ({})", e.display_ko, e.display_en),
+                                                None => format!("{} ({})", sf.ko, sf.en),
                                             }}
                                         </h2>
                                     </div>
@@ -483,13 +483,13 @@ pub fn FlavorWheelView(on_notify: Callback<(String, bool)>) -> impl IntoView {
                                 {match entry {
                                     Some(e) => view! {
                                         <blockquote class="lexicon-definition">
-                                            {e.definition}
+                                            {e.definition_ko}
                                         </blockquote>
 
                                         {if e.references.is_empty() {
                                             view! {
                                                 <p class="hint" style="margin: 0;">
-                                                    "해당 항목은 WCR Sensory Lexicon v2.0에 별도 물리적 레퍼런스 기준표가 수록되어 있지 않습니다."
+                                                    "해당 항목은 WCR Sensory Lexicon v2.0에 별도 물리적 기준 시료 표가 수록되어 있지 않습니다."
                                                 </p>
                                             }.into_any()
                                         } else {
@@ -503,17 +503,17 @@ pub fn FlavorWheelView(on_notify: Callback<(String, bool)>) -> impl IntoView {
                                                     <table class="lexicon-table">
                                                         <thead>
                                                             <tr>
-                                                                <th scope="col">"Reference"</th>
-                                                                <th scope="col">"Intensity"</th>
-                                                                <th scope="col">"Preparation"</th>
+                                                                <th scope="col">"기준 시료"</th>
+                                                                <th scope="col">"강도"</th>
+                                                                <th scope="col">"준비 방법"</th>
                                                             </tr>
                                                         </thead>
                                                         <tbody>
                                                             {e.references.iter().map(|r| view! {
                                                                 <tr>
-                                                                    <th scope="row">{r.reference}</th>
-                                                                    <td>{r.intensity}</td>
-                                                                    <td>{r.preparation}</td>
+                                                                    <th scope="row">{r.reference_ko}</th>
+                                                                    <td>{r.intensity_ko}</td>
+                                                                    <td>{r.preparation_ko}</td>
                                                                 </tr>
                                                             }).collect_view()}
                                                         </tbody>
@@ -521,6 +521,37 @@ pub fn FlavorWheelView(on_notify: Callback<(String, bool)>) -> impl IntoView {
                                                 </div>
                                             }.into_any()
                                         }}
+
+                                        <details class="detail-disclosure lexicon-orig-block">
+                                            <summary>"WCR 영문 원문 보기"</summary>
+                                            <div class="detail-disclosure-body">
+                                                <p style="margin: 0; font-size: 0.86rem; color: var(--text-muted);">
+                                                    {e.definition}
+                                                </p>
+                                                {(!e.references.is_empty()).then(|| view! {
+                                                    <div tabindex="0" role="region" aria-label="WCR English Reference Table" class="table-wrapper">
+                                                        <table class="lexicon-table">
+                                                            <thead>
+                                                                <tr>
+                                                                    <th scope="col">"Reference"</th>
+                                                                    <th scope="col">"Intensity"</th>
+                                                                    <th scope="col">"Preparation"</th>
+                                                                </tr>
+                                                            </thead>
+                                                            <tbody>
+                                                                {e.references.iter().map(|r| view! {
+                                                                    <tr>
+                                                                        <th scope="row">{r.reference}</th>
+                                                                        <td>{r.intensity}</td>
+                                                                        <td>{r.preparation}</td>
+                                                                    </tr>
+                                                                }).collect_view()}
+                                                            </tbody>
+                                                        </table>
+                                                    </div>
+                                                })}
+                                            </div>
+                                        </details>
 
                                         <p class="hint lexicon-attribution">
                                             "출처: "

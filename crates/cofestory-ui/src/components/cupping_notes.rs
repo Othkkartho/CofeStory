@@ -12,6 +12,7 @@ use crate::api::ApiClient;
 use crate::components::combobox::{ComboBox, ComboOption, SearchableSelect, SelectOption};
 use crate::components::confirm_dialog::ConfirmDialog;
 use crate::components::date_input::DateInput;
+use crate::components::decimal_input::{DecimalInput, has_valid_decimal_places};
 use crate::components::inventory::{format_roast_elapsed, today_local_date};
 use crate::components::radar_chart::RadarChart;
 
@@ -780,14 +781,30 @@ pub fn CuppingNotesView(
                 return;
             }
         };
-        let ac = match coffee_g.get_untracked().trim().parse::<f64>() {
+        let coffee_raw = coffee_g.get_untracked();
+        if !has_valid_decimal_places(&coffee_raw, 1) {
+            on_notify.run((
+                "커피 양은 소수점 1째 자리까지 입력할 수 있습니다.".to_string(),
+                true,
+            ));
+            return;
+        }
+        let ac = match coffee_raw.trim().parse::<f64>() {
             Ok(v) if v > 0.0 && v.is_finite() => v,
             _ => {
                 on_notify.run(("커피 양은 0보다 큰 숫자여야 합니다.".to_string(), true));
                 return;
             }
         };
-        let aw = match water_g.get_untracked().trim().parse::<f64>() {
+        let water_raw = water_g.get_untracked();
+        if !has_valid_decimal_places(&water_raw, 1) {
+            on_notify.run((
+                "물량은 소수점 1째 자리까지 입력할 수 있습니다.".to_string(),
+                true,
+            ));
+            return;
+        }
+        let aw = match water_raw.trim().parse::<f64>() {
             Ok(v) if v > 0.0 && v.is_finite() => v,
             _ => {
                 on_notify.run(("물량은 0보다 큰 숫자여야 합니다.".to_string(), true));
@@ -798,6 +815,12 @@ pub fn CuppingNotesView(
             let raw = yield_g.get_untracked();
             if raw.trim().is_empty() {
                 None
+            } else if !has_valid_decimal_places(&raw, 1) {
+                on_notify.run((
+                    "최종 추출량은 소수점 1째 자리까지 입력할 수 있습니다.".to_string(),
+                    true,
+                ));
+                return;
             } else {
                 match raw.trim().parse::<f64>() {
                     Ok(v) if v > 0.0 && v.is_finite() => Some(v),
@@ -813,6 +836,12 @@ pub fn CuppingNotesView(
             let raw = tds_percent_str.get_untracked();
             if raw.trim().is_empty() {
                 None
+            } else if !has_valid_decimal_places(&raw, 2) {
+                on_notify.run((
+                    "농도(TDS)는 소수점 2째 자리까지 입력할 수 있습니다.".to_string(),
+                    true,
+                ));
+                return;
             } else {
                 match raw.trim().parse::<f64>() {
                     Ok(v) if v.is_finite() && v > 0.0 && v <= 100.0 => Some(v),
@@ -1542,55 +1571,45 @@ pub fn CuppingNotesView(
                     <div class="form-grid-2">
                         <div class="field">
                             <label for="note-coffee">"커피 양 (g) *"</label>
-                            <input
+                            <DecimalInput
                                 id="note-coffee"
-                                type="number"
-                                autocomplete="off"
-                                step="0.1"
-                                min="0.1"
-                                required
-                                prop:value=move || coffee_g.get()
-                                on:input=move |ev| coffee_g.set(event_target_value(&ev))
+                                value=coffee_g
+                                decimals=1
+                                min=0.1
+                                required=true
+                                placeholder="예: 16.0"
                             />
                         </div>
                         <div class="field">
                             <label for="note-water">"물량 (g) *"</label>
-                            <input
+                            <DecimalInput
                                 id="note-water"
-                                type="number"
-                                autocomplete="off"
-                                step="0.1"
-                                min="0.1"
-                                required
-                                prop:value=move || water_g.get()
-                                on:input=move |ev| water_g.set(event_target_value(&ev))
+                                value=water_g
+                                decimals=1
+                                min=0.1
+                                required=true
+                                placeholder="예: 240.0"
                             />
                         </div>
                         <div class="field">
                             <label for="note-yield">"최종 추출량 (g)"</label>
-                            <input
+                            <DecimalInput
                                 id="note-yield"
-                                type="number"
-                                autocomplete="off"
-                                step="0.1"
-                                min="0.1"
-                                placeholder="예: 210"
-                                prop:value=move || yield_g.get()
-                                on:input=move |ev| yield_g.set(event_target_value(&ev))
+                                value=yield_g
+                                decimals=1
+                                min=0.1
+                                placeholder="예: 210.0"
                             />
                         </div>
                         <div class="field">
                             <label for="note-tds">"농도 · TDS (%) (선택)"</label>
-                            <input
+                            <DecimalInput
                                 id="note-tds"
-                                type="number"
-                                autocomplete="off"
-                                step="0.01"
-                                min="0.01"
-                                max="100"
+                                value=tds_percent_str
+                                decimals=2
+                                min=0.01
+                                max=100.0
                                 placeholder="예: 1.38"
-                                prop:value=move || tds_percent_str.get()
-                                on:input=move |ev| tds_percent_str.set(event_target_value(&ev))
                             />
                         </div>
                     </div>
