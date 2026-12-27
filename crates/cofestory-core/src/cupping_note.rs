@@ -162,62 +162,279 @@ const fn default_taste_score() -> f64 {
     3.0
 }
 
+const fn default_coe_item_score() -> f64 {
+    6.0
+}
+
 const fn default_overall_score() -> f64 {
     80.0
 }
 
-/// Coffee evaluation scores (5 sensory axes `1.0..=5.0` + 100-point overall score).
+/// Evaluation scoring system used for a brewing note.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScoreSystem {
+    #[default]
+    Standard,
+    Coe,
+}
+
+impl ScoreSystem {
+    pub const fn all() -> [Self; 2] {
+        [Self::Standard, Self::Coe]
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Standard => "standard",
+            Self::Coe => "coe",
+        }
+    }
+
+    pub const fn label_ko(self) -> &'static str {
+        match self {
+            Self::Standard => "기존 점수 체계",
+            Self::Coe => "CoE 맛 평가 기준",
+        }
+    }
+}
+
+impl fmt::Display for ScoreSystem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for ScoreSystem {
+    type Err = CoreError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "standard" => Ok(Self::Standard),
+            "coe" => Ok(Self::Coe),
+            other => Err(CoreError::InvalidScoreSystem {
+                value: other.to_string(),
+            }),
+        }
+    }
+}
+
+/// Cup of Excellence (CoE) 8-criterion sensory evaluation (`0.0..=8.0` each + 36 base points).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct CoeScores {
+    #[serde(default = "default_coe_item_score")]
+    pub clean_cup: f64,
+    #[serde(default = "default_coe_item_score")]
+    pub sweetness: f64,
+    #[serde(default = "default_coe_item_score")]
+    pub acidity: f64,
+    #[serde(default = "default_coe_item_score")]
+    pub mouthfeel: f64,
+    #[serde(default = "default_coe_item_score")]
+    pub flavor: f64,
+    #[serde(default = "default_coe_item_score")]
+    pub aftertaste: f64,
+    #[serde(default = "default_coe_item_score")]
+    pub balance: f64,
+    #[serde(default = "default_coe_item_score")]
+    pub overall: f64,
+}
+
+impl Default for CoeScores {
+    fn default() -> Self {
+        Self {
+            clean_cup: default_coe_item_score(),
+            sweetness: default_coe_item_score(),
+            acidity: default_coe_item_score(),
+            mouthfeel: default_coe_item_score(),
+            flavor: default_coe_item_score(),
+            aftertaste: default_coe_item_score(),
+            balance: default_coe_item_score(),
+            overall: default_coe_item_score(),
+        }
+    }
+}
+
+impl CoeScores {
+    /// Base points added to the sum of the 8 CoE attributes (8 × 8 + 36 = 100).
+    pub const BASE_SCORE: f64 = 36.0;
+
+    /// Ordered Korean labels and criteria descriptions matching CoE cupping guidance.
+    pub const fn criteria_descriptions() -> [(&'static str, &'static str); 8] {
+        [
+            ("깨끗함", "잡미와 결점 없이 투명한 맛"),
+            ("단맛", "잘 익은 과일에서 오는 단맛"),
+            ("산미", "밝고 상큼한 정도와 질"),
+            ("바디·질감", "입안에서 느끼는 무게와 촉감"),
+            ("풍미", "맛과 향의 종합적인 인상"),
+            ("후미", "삼킨 뒤 남는 풍미의 질과 길이"),
+            ("밸런스", "각 요소의 어우러짐"),
+            ("종합평가", "전반적인 커피의 평가"),
+        ]
+    }
+
+    /// Validates all 8 criteria are finite and within `0.0..=8.0`.
+    pub fn validate(&self) -> Result<(), CoreError> {
+        for (field, value) in [
+            ("clean_cup", self.clean_cup),
+            ("sweetness", self.sweetness),
+            ("acidity", self.acidity),
+            ("mouthfeel", self.mouthfeel),
+            ("flavor", self.flavor),
+            ("aftertaste", self.aftertaste),
+            ("balance", self.balance),
+            ("overall", self.overall),
+        ] {
+            if !value.is_finite() || !(0.0..=8.0).contains(&value) {
+                return Err(CoreError::InvalidCoeScore { field, value });
+            }
+        }
+        Ok(())
+    }
+
+    /// Sum of the 8 CoE attribute scores (`0.0..=64.0`).
+    pub fn sum(&self) -> f64 {
+        self.clean_cup
+            + self.sweetness
+            + self.acidity
+            + self.mouthfeel
+            + self.flavor
+            + self.aftertaste
+            + self.balance
+            + self.overall
+    }
+
+    /// Total CoE score (`36 + sum of 8 criteria`, `36.0..=100.0`).
+    pub fn total_score(&self) -> f64 {
+        ((Self::BASE_SCORE + self.sum()) * 100.0).round() / 100.0
+    }
+
+    /// Mean of the 8 CoE attribute scores (`0.0..=8.0`).
+    pub fn average(&self) -> f64 {
+        self.sum() / 8.0
+    }
+
+    /// Ordered Korean labels and score values for the 8-axis CoE radar chart.
+    pub fn as_axes(&self) -> [(&'static str, f64); 8] {
+        [
+            ("깨끗함", self.clean_cup),
+            ("단맛", self.sweetness),
+            ("산미", self.acidity),
+            ("바디·질감", self.mouthfeel),
+            ("풍미", self.flavor),
+            ("후미", self.aftertaste),
+            ("밸런스", self.balance),
+            ("종합평가", self.overall),
+        ]
+    }
+}
+
+/// Coffee evaluation scores supporting both Standard (5-axis `1.0..=5.0` + manual 100-pt score)
+/// and CoE (8-axis `0.0..=8.0` + 36 base points).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct CuppingScores {
+    #[serde(default)]
+    pub system: ScoreSystem,
     #[serde(default = "default_taste_score")]
     pub aroma: f64,
+    #[serde(default = "default_taste_score")]
     pub acidity: f64,
+    #[serde(default = "default_taste_score")]
     pub sweetness: f64,
+    #[serde(default = "default_taste_score")]
     pub bitterness: f64,
     #[serde(default = "default_taste_score")]
     pub body: f64,
     #[serde(default = "default_overall_score")]
     pub overall_score: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coe: Option<CoeScores>,
 }
 
 impl Default for CuppingScores {
     fn default() -> Self {
         Self {
+            system: ScoreSystem::Standard,
             aroma: default_taste_score(),
             acidity: default_taste_score(),
             sweetness: default_taste_score(),
             bitterness: default_taste_score(),
             body: default_taste_score(),
             overall_score: default_overall_score(),
+            coe: None,
         }
     }
 }
 
 impl CuppingScores {
-    /// Validates sensory axes (`1.0..=5.0`) and overall score (`0.0..=100.0`).
-    pub fn validate(&self) -> Result<(), CoreError> {
-        for (field, value) in [
-            ("aroma", self.aroma),
-            ("acidity", self.acidity),
-            ("sweetness", self.sweetness),
-            ("bitterness", self.bitterness),
-            ("body", self.body),
-        ] {
-            if !value.is_finite() || !(1.0..=5.0).contains(&value) {
-                return Err(CoreError::InvalidScore { field, value });
-            }
+    /// Builds a CoE-based [`CuppingScores`] with auto-computed `overall_score = 36 + sum`.
+    pub fn from_coe(coe: CoeScores) -> Self {
+        Self {
+            system: ScoreSystem::Coe,
+            overall_score: coe.total_score(),
+            coe: Some(coe),
+            ..Self::default()
         }
-        if !self.overall_score.is_finite() || !(0.0..=100.0).contains(&self.overall_score) {
-            return Err(CoreError::InvalidOverallScore {
-                value: self.overall_score,
-            });
-        }
-        Ok(())
     }
 
-    /// Mean of the five sensory axes (`1.0..=5.0`).
+    /// Ensures internal consistency between `system`, `coe`, and `overall_score`.
+    pub fn normalize(&mut self) {
+        match self.system {
+            ScoreSystem::Coe => {
+                let coe = self.coe.get_or_insert_with(CoeScores::default);
+                self.overall_score = coe.total_score();
+            }
+            ScoreSystem::Standard => {
+                self.coe = None;
+            }
+        }
+    }
+
+    /// Validates active scoring system invariants.
+    pub fn validate(&self) -> Result<(), CoreError> {
+        match self.system {
+            ScoreSystem::Standard => {
+                for (field, value) in [
+                    ("aroma", self.aroma),
+                    ("acidity", self.acidity),
+                    ("sweetness", self.sweetness),
+                    ("bitterness", self.bitterness),
+                    ("body", self.body),
+                ] {
+                    if !value.is_finite() || !(1.0..=5.0).contains(&value) {
+                        return Err(CoreError::InvalidScore { field, value });
+                    }
+                }
+                if !self.overall_score.is_finite() || !(0.0..=100.0).contains(&self.overall_score) {
+                    return Err(CoreError::InvalidOverallScore {
+                        value: self.overall_score,
+                    });
+                }
+                Ok(())
+            }
+            ScoreSystem::Coe => {
+                let coe = self.coe.ok_or(CoreError::InvalidCoeScore {
+                    field: "coe",
+                    value: 0.0,
+                })?;
+                coe.validate()?;
+                let total = coe.total_score();
+                if !total.is_finite() || !(36.0..=100.0).contains(&total) {
+                    return Err(CoreError::InvalidOverallScore { value: total });
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// Mean of the active sensory axes (`1.0..=5.0` for Standard, `0.0..=8.0` for CoE).
     pub fn taste_average(&self) -> f64 {
-        (self.aroma + self.acidity + self.sweetness + self.bitterness + self.body) / 5.0
+        match self.system {
+            ScoreSystem::Standard => {
+                (self.aroma + self.acidity + self.sweetness + self.bitterness + self.body) / 5.0
+            }
+            ScoreSystem::Coe => self.coe.map(|c| c.average()).unwrap_or(0.0),
+        }
     }
 
     /// Ordered Korean labels and score values for the 5-axis taste radar chart.
@@ -243,6 +460,8 @@ pub struct BrewMetrics {
     pub coffee_diff_g: f64,
     pub water_diff_g: f64,
     pub yield_diff_g: Option<f64>,
+    pub tds_percent: Option<f64>,
+    pub extraction_yield_percent: Option<f64>,
     pub taste_average: f64,
     pub overall_score: f64,
 }
@@ -276,6 +495,10 @@ pub struct CuppingNote {
     pub actual_water_g: f64,
     #[serde(default)]
     pub actual_yield_g: Option<f64>,
+    #[serde(default)]
+    pub tds_percent: Option<f64>,
+    #[serde(default)]
+    pub extraction_yield_percent: Option<f64>,
     pub scores: CuppingScores,
     pub tasting_notes: Option<String>,
     #[serde(default, alias = "next_adjustment")]
@@ -312,6 +535,8 @@ pub struct CreateCuppingNoteRequest {
     pub actual_water_g: f64,
     #[serde(default)]
     pub actual_yield_g: Option<f64>,
+    #[serde(default)]
+    pub tds_percent: Option<f64>,
     pub scores: CuppingScores,
     pub tasting_notes: Option<String>,
     #[serde(default, alias = "next_adjustment")]
@@ -345,6 +570,8 @@ pub struct UpdateCuppingNoteRequest {
     pub actual_water_g: f64,
     #[serde(default)]
     pub actual_yield_g: Option<f64>,
+    #[serde(default)]
+    pub tds_percent: Option<f64>,
     pub scores: CuppingScores,
     pub tasting_notes: Option<String>,
     #[serde(default, alias = "next_adjustment")]
@@ -387,6 +614,12 @@ impl CuppingNote {
         let brewed_at = req.brewed_at.unwrap_or(now);
         let consumed_date = normalize_optional(req.consumed_date)
             .or_else(|| Some(brewed_at.format("%Y-%m-%d").to_string()));
+        let mut scores = req.scores;
+        scores.normalize();
+        let extraction_yield_percent = req
+            .actual_yield_g
+            .zip(req.tds_percent)
+            .and_then(|(y, tds)| calculate_extraction_yield(y, tds, req.actual_coffee_g));
         let note = Self {
             id: Uuid::new_v4(),
             recipe_id: req.recipe_id,
@@ -406,7 +639,9 @@ impl CuppingNote {
             actual_coffee_g: req.actual_coffee_g,
             actual_water_g: req.actual_water_g,
             actual_yield_g: req.actual_yield_g,
-            scores: req.scores,
+            tds_percent: req.tds_percent,
+            extraction_yield_percent,
+            scores,
             tasting_notes: normalize_optional(req.tasting_notes),
             cupping_memo: normalize_optional(req.cupping_memo),
             created_at: now,
@@ -442,7 +677,14 @@ impl CuppingNote {
         candidate.actual_coffee_g = req.actual_coffee_g;
         candidate.actual_water_g = req.actual_water_g;
         candidate.actual_yield_g = req.actual_yield_g;
-        candidate.scores = req.scores;
+        candidate.tds_percent = req.tds_percent;
+        candidate.extraction_yield_percent = req
+            .actual_yield_g
+            .zip(req.tds_percent)
+            .and_then(|(y, tds)| calculate_extraction_yield(y, tds, req.actual_coffee_g));
+        let mut scores = req.scores;
+        scores.normalize();
+        candidate.scores = scores;
         candidate.tasting_notes = normalize_optional(req.tasting_notes);
         candidate.cupping_memo = normalize_optional(req.cupping_memo);
         candidate.updated_at = now;
@@ -477,8 +719,25 @@ impl CuppingNote {
         if let Some(yield_g) = self.actual_yield_g {
             validate_positive("actual_yield_g", yield_g)?;
         }
+        if let Some(tds) = self.tds_percent
+            && (!tds.is_finite() || tds <= 0.0 || tds > 100.0)
+        {
+            return Err(CoreError::InvalidTdsPercent { value: tds });
+        }
+        if let Some(ey) = self.extraction_yield_percent {
+            validate_positive("extraction_yield_percent", ey)?;
+        }
         self.scores.validate()?;
         Ok(())
+    }
+
+    /// Returns stored extraction yield, falling back to live computation if TDS & yield exist.
+    pub fn effective_extraction_yield(&self) -> Option<f64> {
+        self.extraction_yield_percent.or_else(|| {
+            self.actual_yield_g
+                .zip(self.tds_percent)
+                .and_then(|(y, tds)| calculate_extraction_yield(y, tds, self.actual_coffee_g))
+        })
     }
 
     /// Difference between actual and reference coffee weight (`actual - ref`, g).
@@ -536,6 +795,8 @@ impl CuppingNote {
             coffee_diff_g: self.coffee_diff_g(recipe),
             water_diff_g: self.water_diff_g(recipe),
             yield_diff_g: self.yield_diff_g(recipe),
+            tds_percent: self.tds_percent,
+            extraction_yield_percent: self.effective_extraction_yield(),
             taste_average: self.scores.taste_average(),
             overall_score: self.scores.overall_score,
         }
@@ -564,4 +825,39 @@ pub fn format_duration_mmss(total_sec: u32) -> String {
     let mins = total_sec / 60;
     let secs = total_sec % 60;
     format!("{mins:02}:{secs:02}")
+}
+
+/// Calculates extraction yield (%) using `actual_yield_g * tds_percent / actual_coffee_g`,
+/// rounded to 2 decimal places.
+pub fn calculate_extraction_yield(
+    actual_yield_g: f64,
+    tds_percent: f64,
+    actual_coffee_g: f64,
+) -> Option<f64> {
+    if !actual_yield_g.is_finite()
+        || !tds_percent.is_finite()
+        || !actual_coffee_g.is_finite()
+        || actual_yield_g <= 0.0
+        || tds_percent <= 0.0
+        || tds_percent > 100.0
+        || actual_coffee_g <= 0.0
+    {
+        return None;
+    }
+    let raw = actual_yield_g * tds_percent / actual_coffee_g;
+    if !raw.is_finite() || raw <= 0.0 {
+        return None;
+    }
+    Some((raw * 100.0).round() / 100.0)
+}
+
+/// Formats extraction yield (%) up to 2 decimal places, dropping a trailing zero
+/// on the 2nd decimal place (e.g. `20.35%`, `20.3%`, `20.0%`).
+pub fn format_extraction_yield(ey: f64) -> String {
+    let formatted = format!("{ey:.2}");
+    if let Some(stripped) = formatted.strip_suffix('0') {
+        format!("{stripped}%")
+    } else {
+        format!("{formatted}%")
+    }
 }

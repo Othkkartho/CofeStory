@@ -203,7 +203,7 @@ impl SqliteRepository {
             "SELECT id, recipe_id, brewed_at, consumed_date, bean_id, bean_name, roastery, roast_date, \
                     roast_level, actual_grinder, actual_filter, grinder_setting, actual_micron, \
                     water_temp_c, total_time_sec, actual_coffee_g, actual_water_g, \
-                    actual_yield_g, scores_json, tasting_notes, next_adjustment, \
+                    actual_yield_g, tds_percent, extraction_yield_percent, scores_json, tasting_notes, next_adjustment, \
                     created_at, updated_at, is_deleted \
              FROM cupping_notes WHERE id = ?1",
         )
@@ -387,7 +387,7 @@ impl StorageRepository for SqliteRepository {
             "SELECT id, recipe_id, brewed_at, consumed_date, bean_id, bean_name, roastery, roast_date, \
                     roast_level, actual_grinder, actual_filter, grinder_setting, actual_micron, \
                     water_temp_c, total_time_sec, actual_coffee_g, actual_water_g, \
-                    actual_yield_g, scores_json, tasting_notes, next_adjustment, \
+                    actual_yield_g, tds_percent, extraction_yield_percent, scores_json, tasting_notes, next_adjustment, \
                     created_at, updated_at, is_deleted \
              FROM cupping_notes \
              WHERE is_deleted = 0",
@@ -546,9 +546,10 @@ impl StorageRepository for SqliteRepository {
             "INSERT INTO cupping_notes \
              (id, recipe_id, brewed_at, consumed_date, bean_id, bean_name, roastery, roast_date, roast_level, \
               actual_grinder, actual_filter, grinder_setting, actual_micron, water_temp_c, \
-              total_time_sec, actual_coffee_g, actual_water_g, actual_yield_g, scores_json, \
-              tasting_notes, next_adjustment, created_at, updated_at, is_deleted) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)",
+              total_time_sec, actual_coffee_g, actual_water_g, actual_yield_g, tds_percent, \
+              extraction_yield_percent, scores_json, tasting_notes, next_adjustment, \
+              created_at, updated_at, is_deleted) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)",
         )
         .bind(note.id.to_string())
         .bind(note.recipe_id.to_string())
@@ -568,6 +569,8 @@ impl StorageRepository for SqliteRepository {
         .bind(note.actual_coffee_g)
         .bind(note.actual_water_g)
         .bind(note.actual_yield_g)
+        .bind(note.tds_percent)
+        .bind(note.extraction_yield_percent)
         .bind(scores_json)
         .bind(&note.tasting_notes)
         .bind(&note.cupping_memo)
@@ -598,9 +601,9 @@ impl StorageRepository for SqliteRepository {
                  roast_date = ?7, roast_level = ?8, actual_grinder = ?9, actual_filter = ?10, \
                  grinder_setting = ?11, actual_micron = ?12, water_temp_c = ?13, \
                  total_time_sec = ?14, actual_coffee_g = ?15, actual_water_g = ?16, \
-                 actual_yield_g = ?17, scores_json = ?18, tasting_notes = ?19, \
-                 next_adjustment = ?20, updated_at = ?21 \
-             WHERE id = ?22 AND is_deleted = 0",
+                 actual_yield_g = ?17, tds_percent = ?18, extraction_yield_percent = ?19, \
+                 scores_json = ?20, tasting_notes = ?21, next_adjustment = ?22, updated_at = ?23 \
+             WHERE id = ?24 AND is_deleted = 0",
         )
         .bind(note.recipe_id.to_string())
         .bind(note.brewed_at.to_rfc3339())
@@ -619,6 +622,8 @@ impl StorageRepository for SqliteRepository {
         .bind(note.actual_coffee_g)
         .bind(note.actual_water_g)
         .bind(note.actual_yield_g)
+        .bind(note.tds_percent)
+        .bind(note.extraction_yield_percent)
         .bind(scores_json)
         .bind(&note.tasting_notes)
         .bind(&note.cupping_memo)
@@ -1054,7 +1059,7 @@ impl StorageRepository for SqliteRepository {
             "SELECT id, recipe_id, brewed_at, consumed_date, bean_id, bean_name, roastery, roast_date, \
                     roast_level, actual_grinder, actual_filter, grinder_setting, actual_micron, \
                     water_temp_c, total_time_sec, actual_coffee_g, actual_water_g, \
-                    actual_yield_g, scores_json, tasting_notes, next_adjustment, \
+                    actual_yield_g, tds_percent, extraction_yield_percent, scores_json, tasting_notes, next_adjustment, \
                     created_at, updated_at, is_deleted \
              FROM cupping_notes ORDER BY created_at ASC",
         )
@@ -1481,6 +1486,8 @@ fn row_to_note(row: SqliteRow) -> Result<CuppingNote, StorageError> {
         actual_coffee_g: row.try_get("actual_coffee_g")?,
         actual_water_g: row.try_get("actual_water_g")?,
         actual_yield_g: row.try_get("actual_yield_g")?,
+        tds_percent: row.try_get("tds_percent")?,
+        extraction_yield_percent: row.try_get("extraction_yield_percent")?,
         scores: parse_scores(&scores_json)?,
         tasting_notes: row.try_get("tasting_notes")?,
         cupping_memo: row.try_get("next_adjustment")?,
@@ -1499,12 +1506,14 @@ fn parse_scores(raw: &str) -> Result<CuppingScores, StorageError> {
     let get = |k: &str| val.get(k).and_then(|v| v.as_f64()).unwrap_or(3.0);
     let legacy_overall = val.get("overall").and_then(|v| v.as_f64()).unwrap_or(4.0);
     Ok(CuppingScores {
+        system: cofestory_core::ScoreSystem::Standard,
         aroma: get("aroma"),
         acidity: get("acidity"),
         sweetness: get("sweetness"),
         bitterness: get("bitterness"),
         body: get("body"),
         overall_score: (legacy_overall * 20.0).clamp(0.0, 100.0),
+        coe: None,
     })
 }
 
@@ -1798,9 +1807,10 @@ async fn upsert_snapshot_in_tx(
             "INSERT INTO cupping_notes \
              (id, recipe_id, brewed_at, consumed_date, bean_id, bean_name, roastery, roast_date, roast_level, \
               actual_grinder, actual_filter, grinder_setting, actual_micron, water_temp_c, \
-              total_time_sec, actual_coffee_g, actual_water_g, actual_yield_g, scores_json, \
-              tasting_notes, next_adjustment, created_at, updated_at, is_deleted) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24) \
+              total_time_sec, actual_coffee_g, actual_water_g, actual_yield_g, tds_percent, \
+              extraction_yield_percent, scores_json, tasting_notes, next_adjustment, \
+              created_at, updated_at, is_deleted) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26) \
              ON CONFLICT(id) DO UPDATE SET \
                recipe_id = excluded.recipe_id, \
                brewed_at = excluded.brewed_at, \
@@ -1819,6 +1829,8 @@ async fn upsert_snapshot_in_tx(
                actual_coffee_g = excluded.actual_coffee_g, \
                actual_water_g = excluded.actual_water_g, \
                actual_yield_g = excluded.actual_yield_g, \
+               tds_percent = excluded.tds_percent, \
+               extraction_yield_percent = excluded.extraction_yield_percent, \
                scores_json = excluded.scores_json, \
                tasting_notes = excluded.tasting_notes, \
                next_adjustment = excluded.next_adjustment, \
@@ -1844,6 +1856,8 @@ async fn upsert_snapshot_in_tx(
         .bind(note.actual_coffee_g)
         .bind(note.actual_water_g)
         .bind(note.actual_yield_g)
+        .bind(note.tds_percent)
+        .bind(note.extraction_yield_percent)
         .bind(scores_json)
         .bind(&note.tasting_notes)
         .bind(&note.cupping_memo)

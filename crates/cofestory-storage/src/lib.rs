@@ -106,6 +106,7 @@ mod tests {
             actual_coffee_g: 16.2,
             actual_water_g: 242.0,
             actual_yield_g: Some(210.0),
+            tds_percent: None,
             scores: CuppingScores {
                 aroma: 4.0,
                 acidity: 4.5,
@@ -113,6 +114,7 @@ mod tests {
                 bitterness: 2.0,
                 body: 3.5,
                 overall_score: 88.5,
+                ..CuppingScores::default()
             },
             tasting_notes: Some("Bergamot, white peach".to_string()),
             cupping_memo: Some("Clean sweet cup".to_string()),
@@ -1042,5 +1044,55 @@ mod tests {
             ))
         ));
         assert_eq!(dst.list_recipes().await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn sqlite_persists_tds_extraction_yield_and_coe_scores_across_export_import() {
+        let src = SqliteRepository::connect_in_memory().await.unwrap();
+        let dst = SqliteRepository::connect_in_memory().await.unwrap();
+
+        let recipe = src
+            .create_recipe(sample_recipe_req("CoE Recipe"))
+            .await
+            .unwrap();
+        let coe = cofestory_core::CoeScores {
+            clean_cup: 7.0,
+            sweetness: 6.5,
+            acidity: 7.0,
+            mouthfeel: 6.0,
+            flavor: 7.0,
+            aftertaste: 6.5,
+            balance: 6.5,
+            overall: 6.0,
+        };
+        let mut req = sample_note_req(recipe.id, "CoE Geisha", RoastLevel::Light);
+        req.actual_coffee_g = 16.0;
+        req.actual_yield_g = Some(235.0);
+        req.tds_percent = Some(1.38);
+        req.scores = CuppingScores::from_coe(coe);
+
+        let created = src.create_note(req).await.unwrap();
+        assert_eq!(created.tds_percent, Some(1.38));
+        assert_eq!(created.extraction_yield_percent, Some(20.27));
+        assert_eq!(created.scores.system, cofestory_core::ScoreSystem::Coe);
+        assert!((created.scores.overall_score - 88.5).abs() < 1e-6);
+
+        let fetched = src.get_note(created.id).await.unwrap();
+        assert_eq!(fetched.tds_percent, Some(1.38));
+        assert_eq!(fetched.extraction_yield_percent, Some(20.27));
+        assert_eq!(fetched.scores.coe, Some(coe));
+
+        let snap = src.export_snapshot().await.unwrap();
+        dst.import_database(&cofestory_core::DbImportRequest {
+            mode: cofestory_core::DbImportMode::Replace,
+            snapshot: snap,
+        })
+        .await
+        .unwrap();
+        let imported = dst.get_note(created.id).await.unwrap();
+        assert_eq!(imported.tds_percent, Some(1.38));
+        assert_eq!(imported.extraction_yield_percent, Some(20.27));
+        assert_eq!(imported.scores.system, cofestory_core::ScoreSystem::Coe);
+        assert_eq!(imported.scores.coe, Some(coe));
     }
 }

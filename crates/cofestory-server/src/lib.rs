@@ -328,6 +328,7 @@ mod tests {
             actual_coffee_g: 16.1,
             actual_water_g: 241.0,
             actual_yield_g: Some(208.0),
+            tds_percent: None,
             scores: CuppingScores {
                 aroma: 4.0,
                 acidity: 4.5,
@@ -335,6 +336,7 @@ mod tests {
                 bitterness: 2.0,
                 body: 3.5,
                 overall_score: 89.0,
+                ..CuppingScores::default()
             },
             tasting_notes: Some("Floral".to_string()),
             cupping_memo: Some("Clean cup".to_string()),

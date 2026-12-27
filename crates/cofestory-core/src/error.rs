@@ -35,6 +35,15 @@ pub enum CoreError {
     #[error("Overall cupping score must be between 0.0 and 100.0 (got {value}).")]
     InvalidOverallScore { value: f64 },
 
+    #[error("TDS concentration must be between 0.0 and 100.0% (exclusive of 0, got {value}).")]
+    InvalidTdsPercent { value: f64 },
+
+    #[error("CoE score '{field}' must be between 0.0 and 8.0 (got {value}).")]
+    InvalidCoeScore { field: &'static str, value: f64 },
+
+    #[error("Invalid score system value: '{value}'.")]
+    InvalidScoreSystem { value: String },
+
     #[error("Invalid roast level value: '{value}'.")]
     InvalidRoastLevel { value: String },
 

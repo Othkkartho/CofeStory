@@ -10,8 +10,9 @@ pub mod sync;
 
 pub use bean::{Bean, BeanType, BlendComponent, CreateBeanRequest, UpdateBeanRequest};
 pub use cupping_note::{
-    BrewMetrics, CreateCuppingNoteRequest, CuppingNote, CuppingScores, NoteFilter, NoteSortBy,
-    RoastLevel, UpdateCuppingNoteRequest, format_duration_mmss, format_signed_diff_g,
+    BrewMetrics, CoeScores, CreateCuppingNoteRequest, CuppingNote, CuppingScores, NoteFilter,
+    NoteSortBy, RoastLevel, ScoreSystem, UpdateCuppingNoteRequest, calculate_extraction_yield,
+    format_duration_mmss, format_extraction_yield, format_signed_diff_g,
 };
 pub use equipment::{
     CreateEquipmentRequest, DripperShape, EquipmentItem, EquipmentKind, FilterShape,
@@ -284,6 +285,7 @@ mod tests {
                 actual_coffee_g: 16.5,
                 actual_water_g: 245.0,
                 actual_yield_g: Some(214.5),
+                tds_percent: Some(1.38),
                 scores: CuppingScores {
                     aroma: 3.5,
                     acidity: 4.5,
@@ -291,6 +293,7 @@ mod tests {
                     bitterness: 2.0,
                     body: 3.5,
                     overall_score: 88.5,
+                    ..CuppingScores::default()
                 },
                 tasting_notes: Some("Jasmine, peach".to_string()),
                 cupping_memo: Some("Clean sweet finish".to_string()),
@@ -353,6 +356,7 @@ mod tests {
                 actual_coffee_g: 15.0,
                 actual_water_g: 240.0,
                 actual_yield_g: None,
+                tds_percent: None,
                 scores: CuppingScores {
                     overall_score: 105.0,
                     ..CuppingScores::default()
@@ -1141,6 +1145,7 @@ mod tests {
                 actual_coffee_g: 16.0,
                 actual_water_g: 240.0,
                 actual_yield_g: None,
+                tds_percent: None,
                 scores: CuppingScores::default(),
                 tasting_notes: None,
                 cupping_memo: None,
@@ -1194,5 +1199,144 @@ mod tests {
             orphan_snap.validate_referential_integrity(),
             Err(CoreError::OrphanCuppingNote { .. })
         ));
+    }
+
+    #[test]
+    fn tds_extraction_yield_calculation_and_formatting() {
+        // 235 * 1.38 / 16 = 20.26875 -> 20.27%
+        let ey = calculate_extraction_yield(235.0, 1.38, 16.0).unwrap();
+        assert!((ey - 20.27).abs() < 1e-6);
+        assert_eq!(format_extraction_yield(ey), "20.27%");
+
+        // Trailing zero on 2nd decimal drops to 1 decimal place
+        assert_eq!(format_extraction_yield(20.30), "20.3%");
+        assert_eq!(format_extraction_yield(20.00), "20.0%");
+        assert_eq!(format_extraction_yield(20.304), "20.3%");
+        assert_eq!(format_extraction_yield(20.35), "20.35%");
+
+        // Invalid inputs return None
+        assert!(calculate_extraction_yield(0.0, 1.3, 15.0).is_none());
+        assert!(calculate_extraction_yield(200.0, 0.0, 15.0).is_none());
+        assert!(calculate_extraction_yield(200.0, 105.0, 15.0).is_none());
+        assert!(calculate_extraction_yield(200.0, 1.3, -15.0).is_none());
+
+        let now = sample_time();
+        let recipe = sample_recipe(now);
+        let mut note = CuppingNote::from_create_request(
+            CreateCuppingNoteRequest {
+                recipe_id: recipe.id,
+                brewed_at: Some(now),
+                consumed_date: None,
+                bean_id: None,
+                bean_name: "Kenya".to_string(),
+                roastery: None,
+                roast_date: None,
+                roast_level: RoastLevel::Light,
+                actual_grinder: None,
+                actual_filter: None,
+                grinder_setting: "22".to_string(),
+                actual_micron: None,
+                water_temp_c: 93.0,
+                total_time_sec: None,
+                actual_coffee_g: 15.0,
+                actual_water_g: 240.0,
+                actual_yield_g: Some(200.0),
+                tds_percent: Some(1.5),
+                scores: CuppingScores::default(),
+                tasting_notes: None,
+                cupping_memo: None,
+            },
+            now,
+        )
+        .unwrap();
+        // 200 * 1.5 / 15 = 20.0
+        assert_eq!(note.extraction_yield_percent, Some(20.0));
+        assert_eq!(
+            format_extraction_yield(note.effective_extraction_yield().unwrap()),
+            "20.0%"
+        );
+
+        // Clearing TDS clears stored extraction yield
+        note.apply_update(
+            UpdateCuppingNoteRequest {
+                recipe_id: note.recipe_id,
+                brewed_at: note.brewed_at,
+                consumed_date: note.consumed_date.clone(),
+                bean_id: note.bean_id,
+                bean_name: note.bean_name.clone(),
+                roastery: note.roastery.clone(),
+                roast_date: note.roast_date.clone(),
+                roast_level: note.roast_level,
+                actual_grinder: note.actual_grinder.clone(),
+                actual_filter: note.actual_filter.clone(),
+                grinder_setting: note.grinder_setting.clone(),
+                actual_micron: note.actual_micron,
+                water_temp_c: note.water_temp_c,
+                total_time_sec: note.total_time_sec,
+                actual_coffee_g: note.actual_coffee_g,
+                actual_water_g: note.actual_water_g,
+                actual_yield_g: note.actual_yield_g,
+                tds_percent: None,
+                scores: note.scores,
+                tasting_notes: note.tasting_notes.clone(),
+                cupping_memo: note.cupping_memo.clone(),
+            },
+            now,
+        )
+        .unwrap();
+        assert_eq!(note.extraction_yield_percent, None);
+    }
+
+    #[test]
+    fn coe_scoring_system_calculation_validation_and_backward_compat() {
+        for sys in ScoreSystem::all() {
+            assert_eq!(sys.as_str().parse::<ScoreSystem>().unwrap(), sys);
+        }
+
+        let coe = CoeScores {
+            clean_cup: 7.0,
+            sweetness: 6.5,
+            acidity: 7.0,
+            mouthfeel: 6.0,
+            flavor: 7.0,
+            aftertaste: 6.5,
+            balance: 6.5,
+            overall: 6.0,
+        };
+        assert!(coe.validate().is_ok());
+        // 36 + (7+6.5+7+6+7+6.5+6.5+6) = 36 + 52.5 = 88.5
+        assert!((coe.total_score() - 88.5).abs() < 1e-6);
+        assert_eq!(coe.as_axes().len(), 8);
+        assert_eq!(CoeScores::criteria_descriptions().len(), 8);
+
+        let mut scores = CuppingScores::from_coe(coe);
+        assert_eq!(scores.system, ScoreSystem::Coe);
+        assert!((scores.overall_score - 88.5).abs() < 1e-6);
+        assert!(scores.validate().is_ok());
+
+        // Switching back to Standard strips CoE payload
+        scores.system = ScoreSystem::Standard;
+        scores.normalize();
+        assert!(scores.coe.is_none());
+
+        // Out-of-range CoE criterion fails validation
+        let mut bad_coe = coe;
+        bad_coe.acidity = 8.5;
+        assert!(matches!(
+            bad_coe.validate(),
+            Err(CoreError::InvalidCoeScore {
+                field: "acidity",
+                ..
+            })
+        ));
+
+        // Pre-v0.2.6 JSON deserializes as ScoreSystem::Standard with coe: None
+        let legacy: CuppingScores = serde_json::from_str(
+            r#"{"aroma":4.0,"acidity":4.5,"sweetness":4.0,"bitterness":2.0,"body":3.5,"overall_score":87.0}"#,
+        )
+        .unwrap();
+        assert_eq!(legacy.system, ScoreSystem::Standard);
+        assert!(legacy.coe.is_none());
+        assert!((legacy.overall_score - 87.0).abs() < 1e-6);
     }
 }
