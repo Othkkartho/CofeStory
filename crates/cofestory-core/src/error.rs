@@ -35,6 +35,15 @@ pub enum CoreError {
     #[error("Overall cupping score must be between 0.0 and 100.0 (got {value}).")]
     InvalidOverallScore { value: f64 },
 
+    #[error("TDS concentration must be between 0.0 and 100.0% (exclusive of 0, got {value}).")]
+    InvalidTdsPercent { value: f64 },
+
+    #[error("CoE score '{field}' must be between 0.0 and 8.0 (got {value}).")]
+    InvalidCoeScore { field: &'static str, value: f64 },
+
+    #[error("Invalid score system value: '{value}'.")]
+    InvalidScoreSystem { value: String },
+
     #[error("Invalid roast level value: '{value}'.")]
     InvalidRoastLevel { value: String },
 
@@ -58,6 +67,20 @@ pub enum CoreError {
 
     #[error("Invalid sync trigger mode value: '{value}'.")]
     InvalidSyncTriggerMode { value: String },
+
+    #[error("Invalid database import mode value: '{value}'.")]
+    InvalidImportMode { value: String },
+
+    #[error(
+        "Unsupported backup snapshot schema version: {version} (supported: 1..={max_supported})."
+    )]
+    UnsupportedSnapshotSchema { version: u32, max_supported: u32 },
+
+    #[error("Cupping note '{note_id}' references missing recipe '{recipe_id}'.")]
+    OrphanCuppingNote {
+        note_id: uuid::Uuid,
+        recipe_id: uuid::Uuid,
+    },
 
     #[error("Bean rating '{field}' must be between 0.5 and 5.0 in 0.5 steps (got {value}).")]
     InvalidBeanRating { field: &'static str, value: f64 },

@@ -1,11 +1,12 @@
 use cofestory_core::{
-    Bean, CuppingNote, EquipmentItem, HealthStatus, NoteFilter, Recipe, Roastery,
+    Bean, CuppingNote, DbSnapshotCounts, EquipmentItem, HealthStatus, NoteFilter, Recipe, Roastery,
 };
 use leptos::prelude::*;
 use uuid::Uuid;
 
-use crate::api::ApiClient;
+use crate::api::{ApiClient, read_default_score_system};
 use crate::components::brew_timer::BrewTimerView;
+use crate::components::coffee_varieties::CoffeeVarietiesView;
 use crate::components::cupping_notes::{BrewDraftPrefill, CuppingNotesView};
 use crate::components::flavor_wheel::FlavorWheelView;
 use crate::components::inventory::{BeansView, EquipmentView};
@@ -20,11 +21,12 @@ enum Tab {
     Equipment,
     Beans,
     FlavorWheel,
+    Varieties,
     Settings,
 }
 
 impl Tab {
-    const fn mobile_all() -> [Self; 7] {
+    const fn mobile_all() -> [Self; 8] {
         [
             Self::Recipes,
             Self::Timer,
@@ -32,6 +34,7 @@ impl Tab {
             Self::Equipment,
             Self::Beans,
             Self::FlavorWheel,
+            Self::Varieties,
             Self::Settings,
         ]
     }
@@ -40,10 +43,11 @@ impl Tab {
         match self {
             Self::Recipes => "레시피",
             Self::Timer => "타이머",
-            Self::Notes => "커피 노트",
+            Self::Notes => "브루잉 노트",
             Self::Equipment => "기물 관리",
             Self::Beans => "원두 관리",
             Self::FlavorWheel => "플레이버 휠",
+            Self::Varieties => "커피 품종",
             Self::Settings => "설정",
         }
     }
@@ -56,6 +60,7 @@ impl Tab {
             Self::Equipment => "기물",
             Self::Beans => "원두",
             Self::FlavorWheel => "휠",
+            Self::Varieties => "품종",
             Self::Settings => "설정",
         }
     }
@@ -68,20 +73,32 @@ impl Tab {
             Self::Equipment => "⚙",
             Self::Beans => "☕",
             Self::FlavorWheel => "◔",
+            Self::Varieties => "❖",
             Self::Settings => "☰",
         }
     }
 
-    const fn is_inventory(self) -> bool {
+    const fn is_brewing(self) -> bool {
+        matches!(self, Self::Recipes | Self::Timer | Self::Notes)
+    }
+
+    const fn is_manage(self) -> bool {
         matches!(self, Self::Equipment | Self::Beans)
+    }
+
+    const fn is_util(self) -> bool {
+        matches!(self, Self::FlavorWheel | Self::Varieties)
     }
 }
 
 #[component]
 pub fn App() -> impl IntoView {
     let active_tab = RwSignal::new(Tab::Recipes);
-    let inventory_expanded = RwSignal::new(true);
+    let brewing_expanded = RwSignal::new(true);
+    let manage_expanded = RwSignal::new(true);
+    let util_expanded = RwSignal::new(true);
     let api = RwSignal::new(ApiClient::from_stored_config());
+    let default_score_system = RwSignal::new(read_default_score_system());
     let recipes = RwSignal::new(Vec::<Recipe>::new());
     let notes = RwSignal::new(Vec::<CuppingNote>::new());
     let equipment = RwSignal::new(Vec::<EquipmentItem>::new());
@@ -90,6 +107,14 @@ pub fn App() -> impl IntoView {
     let health = RwSignal::new(Option::<HealthStatus>::None);
     let selected_timer_recipe = RwSignal::new(Option::<Uuid>::None);
     let note_prefill = RwSignal::new(Option::<BrewDraftPrefill>::None);
+    let db_counts = Signal::derive(move || DbSnapshotCounts {
+        recipes: recipes.get().len(),
+        cupping_notes: notes.get().len(),
+        equipment: equipment.get().len(),
+        beans: beans.get().len(),
+        roasteries: roasteries.get().len(),
+        tombstones: 0,
+    });
 
     let status = RwSignal::new(Option::<(String, bool)>::None);
     let status_seq = RwSignal::new(0u64);
@@ -128,8 +153,14 @@ pub fn App() -> impl IntoView {
     let switch_tab = move |tab: Tab| {
         if active_tab.get_untracked() != tab {
             clear_notify.run(());
-            if tab.is_inventory() {
-                inventory_expanded.set(true);
+            if tab.is_brewing() {
+                brewing_expanded.set(true);
+            }
+            if tab.is_manage() {
+                manage_expanded.set(true);
+            }
+            if tab.is_util() {
+                util_expanded.set(true);
             }
             active_tab.set(tab);
         }
@@ -179,6 +210,7 @@ pub fn App() -> impl IntoView {
 
     let on_start_brew = Callback::new(move |recipe_id: Uuid| {
         clear_notify.run(());
+        brewing_expanded.set(true);
         selected_timer_recipe.set(Some(recipe_id));
         active_tab.set(Tab::Timer);
     });
@@ -186,12 +218,32 @@ pub fn App() -> impl IntoView {
     let on_create_note_from_brew =
         Callback::new(move |(recipe_id, total_time_sec): (Uuid, u32)| {
             clear_notify.run(());
+            brewing_expanded.set(true);
             note_prefill.set(Some(BrewDraftPrefill {
                 recipe_id,
                 total_time_sec,
             }));
             active_tab.set(Tab::Notes);
         });
+
+    let chevron = move |open_sig: RwSignal<bool>| {
+        view! {
+            <svg
+                class=move || if open_sig.get() { "combobox-chevron open" } else { "combobox-chevron" }
+                viewBox="0 0 16 16"
+                width="14"
+                height="14"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+            >
+                <polyline points="4 6 8 10 12 6"></polyline>
+            </svg>
+        }
+    };
 
     view! {
         <div class="app-shell">
@@ -209,53 +261,59 @@ pub fn App() -> impl IntoView {
 
                 <nav aria-label="페이지 이동">
                     <ul class="nav-list">
-                        {[Tab::Recipes, Tab::Timer, Tab::Notes]
-                            .into_iter()
-                            .map(|tab| {
-                                view! {
-                                    <li>
-                                        <button
-                                            type="button"
-                                            class=move || if active_tab.get() == tab { "nav-btn active" } else { "nav-btn" }
-                                            aria-current=move || if active_tab.get() == tab { Some("page") } else { None }
-                                            on:click=move |_| switch_tab(tab)
-                                        >
-                                            <span aria-hidden="true">{tab.short_icon()}</span>
-                                            <span>{tab.label()}</span>
-                                        </button>
-                                    </li>
+                        <li class="nav-group">
+                            <button
+                                type="button"
+                                class=move || if active_tab.get().is_brewing() { "nav-btn nav-parent-btn has-active" } else { "nav-btn nav-parent-btn" }
+                                aria-expanded=move || if brewing_expanded.get() { "true" } else { "false" }
+                                aria-controls="nav-group-brewing"
+                                on:click=move |_| {
+                                    brewing_expanded.update(|open| *open = !*open);
                                 }
-                            })
-                            .collect_view()}
+                            >
+                                <span aria-hidden="true">"▤"</span>
+                                <span class="nav-parent-label">"브루잉"</span>
+                                {chevron(brewing_expanded)}
+                            </button>
+                            <Show when=move || brewing_expanded.get()>
+                                <ul id="nav-group-brewing" class="nav-sublist">
+                                    {[Tab::Recipes, Tab::Timer, Tab::Notes]
+                                        .into_iter()
+                                        .map(|tab| {
+                                            view! {
+                                                <li>
+                                                    <button
+                                                        type="button"
+                                                        class=move || if active_tab.get() == tab { "nav-btn nav-sub-btn active" } else { "nav-btn nav-sub-btn" }
+                                                        aria-current=move || if active_tab.get() == tab { Some("page") } else { None }
+                                                        on:click=move |_| switch_tab(tab)
+                                                    >
+                                                        <span>{tab.label()}</span>
+                                                    </button>
+                                                </li>
+                                            }
+                                        })
+                                        .collect_view()}
+                                </ul>
+                            </Show>
+                        </li>
 
                         <li class="nav-group">
                             <button
                                 type="button"
-                                class=move || if active_tab.get().is_inventory() { "nav-btn nav-parent-btn has-active" } else { "nav-btn nav-parent-btn" }
-                                aria-expanded=move || if inventory_expanded.get() { "true" } else { "false" }
+                                class=move || if active_tab.get().is_manage() { "nav-btn nav-parent-btn has-active" } else { "nav-btn nav-parent-btn" }
+                                aria-expanded=move || if manage_expanded.get() { "true" } else { "false" }
+                                aria-controls="nav-group-manage"
                                 on:click=move |_| {
-                                    inventory_expanded.update(|open| *open = !*open);
+                                    manage_expanded.update(|open| *open = !*open);
                                 }
                             >
                                 <span aria-hidden="true">"☕"</span>
-                                <span class="nav-parent-label">"기물/원두"</span>
-                                <svg
-                                    class=move || if inventory_expanded.get() { "combobox-chevron open" } else { "combobox-chevron" }
-                                    viewBox="0 0 16 16"
-                                    width="14"
-                                    height="14"
-                                    fill="none"
-                                    stroke="currentColor"
-                                    stroke-width="2"
-                                    stroke-linecap="round"
-                                    stroke-linejoin="round"
-                                    aria-hidden="true"
-                                >
-                                    <polyline points="4 6 8 10 12 6"></polyline>
-                                </svg>
+                                <span class="nav-parent-label">"관리"</span>
+                                {chevron(manage_expanded)}
                             </button>
-                            <Show when=move || inventory_expanded.get()>
-                                <ul class="nav-sublist">
+                            <Show when=move || manage_expanded.get()>
+                                <ul id="nav-group-manage" class="nav-sublist">
                                     <li>
                                         <button
                                             type="button"
@@ -283,24 +341,54 @@ pub fn App() -> impl IntoView {
                             </Show>
                         </li>
 
-                        {[Tab::FlavorWheel, Tab::Settings]
-                            .into_iter()
-                            .map(|tab| {
-                                view! {
-                                    <li>
-                                        <button
-                                            type="button"
-                                            class=move || if active_tab.get() == tab { "nav-btn active" } else { "nav-btn" }
-                                            aria-current=move || if active_tab.get() == tab { Some("page") } else { None }
-                                            on:click=move |_| switch_tab(tab)
-                                        >
-                                            <span aria-hidden="true">{tab.short_icon()}</span>
-                                            <span>{tab.label()}</span>
-                                        </button>
-                                    </li>
+                        <li class="nav-group">
+                            <button
+                                type="button"
+                                class=move || if active_tab.get().is_util() { "nav-btn nav-parent-btn has-active" } else { "nav-btn nav-parent-btn" }
+                                aria-expanded=move || if util_expanded.get() { "true" } else { "false" }
+                                aria-controls="nav-group-util"
+                                on:click=move |_| {
+                                    util_expanded.update(|open| *open = !*open);
                                 }
-                            })
-                            .collect_view()}
+                            >
+                                <span aria-hidden="true">"◔"</span>
+                                <span class="nav-parent-label">"유틸"</span>
+                                {chevron(util_expanded)}
+                            </button>
+                            <Show when=move || util_expanded.get()>
+                                <ul id="nav-group-util" class="nav-sublist">
+                                    {[Tab::FlavorWheel, Tab::Varieties]
+                                        .into_iter()
+                                        .map(|tab| {
+                                            view! {
+                                                <li>
+                                                    <button
+                                                        type="button"
+                                                        class=move || if active_tab.get() == tab { "nav-btn nav-sub-btn active" } else { "nav-btn nav-sub-btn" }
+                                                        aria-current=move || if active_tab.get() == tab { Some("page") } else { None }
+                                                        on:click=move |_| switch_tab(tab)
+                                                    >
+                                                        <span>{tab.label()}</span>
+                                                    </button>
+                                                </li>
+                                            }
+                                        })
+                                        .collect_view()}
+                                </ul>
+                            </Show>
+                        </li>
+
+                        <li>
+                            <button
+                                type="button"
+                                class=move || if active_tab.get() == Tab::Settings { "nav-btn active" } else { "nav-btn" }
+                                aria-current=move || if active_tab.get() == Tab::Settings { Some("page") } else { None }
+                                on:click=move |_| switch_tab(Tab::Settings)
+                            >
+                                <span aria-hidden="true">{Tab::Settings.short_icon()}</span>
+                                <span>{Tab::Settings.label()}</span>
+                            </button>
+                        </li>
                     </ul>
                 </nav>
 
@@ -364,6 +452,7 @@ pub fn App() -> impl IntoView {
                             equipment=equipment
                             beans=beans
                             prefill=note_prefill
+                            default_score_system=default_score_system
                             on_reload=reload_all
                             on_notify=on_notify
                             on_clear_notify=clear_notify
@@ -391,10 +480,15 @@ pub fn App() -> impl IntoView {
                     Tab::FlavorWheel => view! {
                         <FlavorWheelView on_notify=on_notify />
                     }.into_any(),
+                    Tab::Varieties => view! {
+                        <CoffeeVarietiesView on_notify=on_notify />
+                    }.into_any(),
                     Tab::Settings => view! {
                         <SettingsView
                             api=api
                             health=health
+                            db_counts=db_counts
+                            default_score_system=default_score_system
                             on_mode_changed=reload_all
                             on_notify=on_notify
                         />

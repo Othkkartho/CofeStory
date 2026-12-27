@@ -1,7 +1,8 @@
 use chrono::{DateTime, Utc};
 use cofestory_core::{
-    Bean, CreateCuppingNoteRequest, CuppingNote, CuppingScores, EquipmentItem, EquipmentKind,
-    NoteSortBy, Recipe, RoastLevel, UpdateCuppingNoteRequest, format_duration_mmss,
+    Bean, CoeScores, CreateCuppingNoteRequest, CuppingNote, CuppingScores, EquipmentItem,
+    EquipmentKind, NoteSortBy, Recipe, RoastLevel, ScoreSystem, UpdateCuppingNoteRequest,
+    calculate_extraction_yield, format_duration_mmss, format_extraction_yield,
     format_signed_diff_g,
 };
 use leptos::prelude::*;
@@ -11,6 +12,7 @@ use crate::api::ApiClient;
 use crate::components::combobox::{ComboBox, ComboOption, SearchableSelect, SelectOption};
 use crate::components::confirm_dialog::ConfirmDialog;
 use crate::components::date_input::DateInput;
+use crate::components::decimal_input::{DecimalInput, has_valid_decimal_places};
 use crate::components::inventory::{format_roast_elapsed, today_local_date};
 use crate::components::radar_chart::RadarChart;
 
@@ -57,6 +59,7 @@ pub fn CuppingNotesView(
     equipment: RwSignal<Vec<EquipmentItem>>,
     beans: RwSignal<Vec<Bean>>,
     prefill: RwSignal<Option<BrewDraftPrefill>>,
+    default_score_system: RwSignal<ScoreSystem>,
     on_reload: Callback<()>,
     on_notify: Callback<(String, bool)>,
     on_clear_notify: Callback<()>,
@@ -95,13 +98,24 @@ pub fn CuppingNotesView(
     let coffee_g = RwSignal::new("16".to_string());
     let water_g = RwSignal::new("240".to_string());
     let yield_g = RwSignal::new(String::new());
+    let tds_percent_str = RwSignal::new(String::new());
 
+    let score_system = RwSignal::new(default_score_system.get_untracked());
     let overall_score_str = RwSignal::new("85".to_string());
     let aroma_str = RwSignal::new("3".to_string());
     let acidity_str = RwSignal::new("3".to_string());
     let sweetness_str = RwSignal::new("3".to_string());
     let bitterness_str = RwSignal::new("3".to_string());
     let body_str = RwSignal::new("3".to_string());
+
+    let coe_clean_cup_str = RwSignal::new("6".to_string());
+    let coe_sweetness_str = RwSignal::new("6".to_string());
+    let coe_acidity_str = RwSignal::new("6".to_string());
+    let coe_mouthfeel_str = RwSignal::new("6".to_string());
+    let coe_flavor_str = RwSignal::new("6".to_string());
+    let coe_aftertaste_str = RwSignal::new("6".to_string());
+    let coe_balance_str = RwSignal::new("6".to_string());
+    let coe_overall_str = RwSignal::new("6".to_string());
 
     let tasting_notes = RwSignal::new(String::new());
     let cupping_memo = RwSignal::new(String::new());
@@ -339,43 +353,62 @@ pub fn CuppingNotesView(
             .collect::<Vec<_>>()
     });
 
-    let parsed_scores = Memo::new(move |_| CuppingScores {
-        aroma: aroma_str
-            .get()
-            .trim()
-            .parse::<f64>()
-            .unwrap_or(3.0)
-            .clamp(1.0, 5.0),
-        acidity: acidity_str
-            .get()
-            .trim()
-            .parse::<f64>()
-            .unwrap_or(3.0)
-            .clamp(1.0, 5.0),
-        sweetness: sweetness_str
-            .get()
-            .trim()
-            .parse::<f64>()
-            .unwrap_or(3.0)
-            .clamp(1.0, 5.0),
-        bitterness: bitterness_str
-            .get()
-            .trim()
-            .parse::<f64>()
-            .unwrap_or(3.0)
-            .clamp(1.0, 5.0),
-        body: body_str
-            .get()
-            .trim()
-            .parse::<f64>()
-            .unwrap_or(3.0)
-            .clamp(1.0, 5.0),
-        overall_score: overall_score_str
-            .get()
-            .trim()
-            .parse::<f64>()
-            .unwrap_or(85.0)
-            .clamp(0.0, 100.0),
+    let parsed_coe = Memo::new(move |_| {
+        let p = |s: &RwSignal<String>| s.get().trim().parse::<f64>().unwrap_or(6.0).clamp(0.0, 8.0);
+        CoeScores {
+            clean_cup: p(&coe_clean_cup_str),
+            sweetness: p(&coe_sweetness_str),
+            acidity: p(&coe_acidity_str),
+            mouthfeel: p(&coe_mouthfeel_str),
+            flavor: p(&coe_flavor_str),
+            aftertaste: p(&coe_aftertaste_str),
+            balance: p(&coe_balance_str),
+            overall: p(&coe_overall_str),
+        }
+    });
+
+    let parsed_scores = Memo::new(move |_| match score_system.get() {
+        ScoreSystem::Coe => CuppingScores::from_coe(parsed_coe.get()),
+        ScoreSystem::Standard => CuppingScores {
+            system: ScoreSystem::Standard,
+            aroma: aroma_str
+                .get()
+                .trim()
+                .parse::<f64>()
+                .unwrap_or(3.0)
+                .clamp(1.0, 5.0),
+            acidity: acidity_str
+                .get()
+                .trim()
+                .parse::<f64>()
+                .unwrap_or(3.0)
+                .clamp(1.0, 5.0),
+            sweetness: sweetness_str
+                .get()
+                .trim()
+                .parse::<f64>()
+                .unwrap_or(3.0)
+                .clamp(1.0, 5.0),
+            bitterness: bitterness_str
+                .get()
+                .trim()
+                .parse::<f64>()
+                .unwrap_or(3.0)
+                .clamp(1.0, 5.0),
+            body: body_str
+                .get()
+                .trim()
+                .parse::<f64>()
+                .unwrap_or(3.0)
+                .clamp(1.0, 5.0),
+            overall_score: overall_score_str
+                .get()
+                .trim()
+                .parse::<f64>()
+                .unwrap_or(85.0)
+                .clamp(0.0, 100.0),
+            coe: None,
+        },
     });
 
     let selected_bean_info = Memo::new(move |_| {
@@ -444,14 +477,28 @@ pub fn CuppingNotesView(
             grinder_setting.set(String::new());
             micron.set(String::new());
             yield_g.set(String::new());
+            tds_percent_str.set(String::new());
             set_time_from_secs((draft.total_time_sec > 0).then_some(draft.total_time_sec));
             apply_recipe_defaults(draft.recipe_id, true);
+            score_system.set(default_score_system.get_untracked());
             overall_score_str.set("85".to_string());
             aroma_str.set("3".to_string());
             acidity_str.set("3".to_string());
             sweetness_str.set("3".to_string());
             bitterness_str.set("3".to_string());
             body_str.set("3".to_string());
+            for sig in [
+                coe_clean_cup_str,
+                coe_sweetness_str,
+                coe_acidity_str,
+                coe_mouthfeel_str,
+                coe_flavor_str,
+                coe_aftertaste_str,
+                coe_balance_str,
+                coe_overall_str,
+            ] {
+                sig.set("6".to_string());
+            }
             tasting_notes.set(String::new());
             cupping_memo.set(String::new());
             show_form.set(true);
@@ -481,12 +528,26 @@ pub fn CuppingNotesView(
         micron.set(String::new());
         set_time_from_secs(None);
         yield_g.set(String::new());
+        tds_percent_str.set(String::new());
+        score_system.set(default_score_system.get_untracked());
         overall_score_str.set("85".to_string());
         aroma_str.set("3".to_string());
         acidity_str.set("3".to_string());
         sweetness_str.set("3".to_string());
         bitterness_str.set("3".to_string());
         body_str.set("3".to_string());
+        for sig in [
+            coe_clean_cup_str,
+            coe_sweetness_str,
+            coe_acidity_str,
+            coe_mouthfeel_str,
+            coe_flavor_str,
+            coe_aftertaste_str,
+            coe_balance_str,
+            coe_overall_str,
+        ] {
+            sig.set("6".to_string());
+        }
         tasting_notes.set(String::new());
         cupping_memo.set(String::new());
         show_form.set(true);
@@ -568,16 +629,53 @@ pub fn CuppingNotesView(
         coffee_g.set(format_num(note.actual_coffee_g));
         water_g.set(format_num(note.actual_water_g));
         yield_g.set(note.actual_yield_g.map(format_num).unwrap_or_default());
+        tds_percent_str.set(note.tds_percent.map(format_tds).unwrap_or_default());
+        score_system.set(note.scores.system);
         overall_score_str.set(format_num(note.scores.overall_score));
         aroma_str.set(format_num(note.scores.aroma));
         acidity_str.set(format_num(note.scores.acidity));
         sweetness_str.set(format_num(note.scores.sweetness));
         bitterness_str.set(format_num(note.scores.bitterness));
         body_str.set(format_num(note.scores.body));
+        let coe = note.scores.coe.unwrap_or_default();
+        coe_clean_cup_str.set(format_num(coe.clean_cup));
+        coe_sweetness_str.set(format_num(coe.sweetness));
+        coe_acidity_str.set(format_num(coe.acidity));
+        coe_mouthfeel_str.set(format_num(coe.mouthfeel));
+        coe_flavor_str.set(format_num(coe.flavor));
+        coe_aftertaste_str.set(format_num(coe.aftertaste));
+        coe_balance_str.set(format_num(coe.balance));
+        coe_overall_str.set(format_num(coe.overall));
         tasting_notes.set(note.tasting_notes.unwrap_or_default());
         cupping_memo.set(note.cupping_memo.unwrap_or_default());
         show_form.set(true);
     };
+
+    let live_tds_ey = Memo::new(move |_| {
+        let raw_tds = tds_percent_str.get();
+        let tds_opt = raw_tds
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|&v| v.is_finite() && v > 0.0 && v <= 100.0);
+        let ac_opt = coffee_g
+            .get()
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|&v| v.is_finite() && v > 0.0);
+        let ay_opt = yield_g
+            .get()
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|&v| v.is_finite() && v > 0.0);
+        let ey_opt = match (ay_opt, tds_opt, ac_opt) {
+            (Some(ay), Some(tds), Some(ac)) => calculate_extraction_yield(ay, tds, ac),
+            _ => None,
+        };
+        (tds_opt, ay_opt.is_some(), ey_opt)
+    });
 
     let live_comparison = Memo::new(move |_| {
         let base = selected_recipe.get()?;
@@ -683,14 +781,30 @@ pub fn CuppingNotesView(
                 return;
             }
         };
-        let ac = match coffee_g.get_untracked().trim().parse::<f64>() {
+        let coffee_raw = coffee_g.get_untracked();
+        if !has_valid_decimal_places(&coffee_raw, 1) {
+            on_notify.run((
+                "커피 양은 소수점 1째 자리까지 입력할 수 있습니다.".to_string(),
+                true,
+            ));
+            return;
+        }
+        let ac = match coffee_raw.trim().parse::<f64>() {
             Ok(v) if v > 0.0 && v.is_finite() => v,
             _ => {
                 on_notify.run(("커피 양은 0보다 큰 숫자여야 합니다.".to_string(), true));
                 return;
             }
         };
-        let aw = match water_g.get_untracked().trim().parse::<f64>() {
+        let water_raw = water_g.get_untracked();
+        if !has_valid_decimal_places(&water_raw, 1) {
+            on_notify.run((
+                "물량은 소수점 1째 자리까지 입력할 수 있습니다.".to_string(),
+                true,
+            ));
+            return;
+        }
+        let aw = match water_raw.trim().parse::<f64>() {
             Ok(v) if v > 0.0 && v.is_finite() => v,
             _ => {
                 on_notify.run(("물량은 0보다 큰 숫자여야 합니다.".to_string(), true));
@@ -701,12 +815,41 @@ pub fn CuppingNotesView(
             let raw = yield_g.get_untracked();
             if raw.trim().is_empty() {
                 None
+            } else if !has_valid_decimal_places(&raw, 1) {
+                on_notify.run((
+                    "최종 추출량은 소수점 1째 자리까지 입력할 수 있습니다.".to_string(),
+                    true,
+                ));
+                return;
             } else {
                 match raw.trim().parse::<f64>() {
                     Ok(v) if v > 0.0 && v.is_finite() => Some(v),
                     _ => {
                         on_notify
                             .run(("최종 추출량은 0보다 큰 숫자여야 합니다.".to_string(), true));
+                        return;
+                    }
+                }
+            }
+        };
+        let tds_opt = {
+            let raw = tds_percent_str.get_untracked();
+            if raw.trim().is_empty() {
+                None
+            } else if !has_valid_decimal_places(&raw, 2) {
+                on_notify.run((
+                    "농도(TDS)는 소수점 2째 자리까지 입력할 수 있습니다.".to_string(),
+                    true,
+                ));
+                return;
+            } else {
+                match raw.trim().parse::<f64>() {
+                    Ok(v) if v.is_finite() && v > 0.0 && v <= 100.0 => Some(v),
+                    _ => {
+                        on_notify.run((
+                            "농도(TDS)는 0보다 크고 100 이하인 숫자여야 합니다.".to_string(),
+                            true,
+                        ));
                         return;
                     }
                 }
@@ -773,32 +916,94 @@ pub fn CuppingNotesView(
                 }
             }
         };
-        let Some(ov) = parse_score(&overall_score_str.get_untracked(), "종합", 0.0, 100.0) else {
-            return;
-        };
-        let Some(ar_sc) = parse_score(&aroma_str.get_untracked(), "아로마", 1.0, 5.0) else {
-            return;
-        };
-        let Some(ac_sc) = parse_score(&acidity_str.get_untracked(), "산미", 1.0, 5.0) else {
-            return;
-        };
-        let Some(sw_sc) = parse_score(&sweetness_str.get_untracked(), "단맛", 1.0, 5.0) else {
-            return;
-        };
-        let Some(bi_sc) = parse_score(&bitterness_str.get_untracked(), "쓴맛", 1.0, 5.0) else {
-            return;
-        };
-        let Some(bo_sc) = parse_score(&body_str.get_untracked(), "바디감(무게감)", 1.0, 5.0)
-        else {
-            return;
-        };
-        let sc = CuppingScores {
-            aroma: ar_sc,
-            acidity: ac_sc,
-            sweetness: sw_sc,
-            bitterness: bi_sc,
-            body: bo_sc,
-            overall_score: ov,
+        let sc = match score_system.get_untracked() {
+            ScoreSystem::Standard => {
+                let Some(ov) = parse_score(&overall_score_str.get_untracked(), "종합", 0.0, 100.0)
+                else {
+                    return;
+                };
+                let Some(ar_sc) = parse_score(&aroma_str.get_untracked(), "아로마", 1.0, 5.0)
+                else {
+                    return;
+                };
+                let Some(ac_sc) = parse_score(&acidity_str.get_untracked(), "산미", 1.0, 5.0)
+                else {
+                    return;
+                };
+                let Some(sw_sc) = parse_score(&sweetness_str.get_untracked(), "단맛", 1.0, 5.0)
+                else {
+                    return;
+                };
+                let Some(bi_sc) = parse_score(&bitterness_str.get_untracked(), "쓴맛", 1.0, 5.0)
+                else {
+                    return;
+                };
+                let Some(bo_sc) =
+                    parse_score(&body_str.get_untracked(), "바디감(무게감)", 1.0, 5.0)
+                else {
+                    return;
+                };
+                CuppingScores {
+                    system: ScoreSystem::Standard,
+                    aroma: ar_sc,
+                    acidity: ac_sc,
+                    sweetness: sw_sc,
+                    bitterness: bi_sc,
+                    body: bo_sc,
+                    overall_score: ov,
+                    coe: None,
+                }
+            }
+            ScoreSystem::Coe => {
+                let Some(clean_cup) =
+                    parse_score(&coe_clean_cup_str.get_untracked(), "깨끗함", 0.0, 8.0)
+                else {
+                    return;
+                };
+                let Some(sweetness) =
+                    parse_score(&coe_sweetness_str.get_untracked(), "단맛", 0.0, 8.0)
+                else {
+                    return;
+                };
+                let Some(acidity) = parse_score(&coe_acidity_str.get_untracked(), "산미", 0.0, 8.0)
+                else {
+                    return;
+                };
+                let Some(mouthfeel) =
+                    parse_score(&coe_mouthfeel_str.get_untracked(), "바디·질감", 0.0, 8.0)
+                else {
+                    return;
+                };
+                let Some(flavor) = parse_score(&coe_flavor_str.get_untracked(), "풍미", 0.0, 8.0)
+                else {
+                    return;
+                };
+                let Some(aftertaste) =
+                    parse_score(&coe_aftertaste_str.get_untracked(), "후미", 0.0, 8.0)
+                else {
+                    return;
+                };
+                let Some(balance) =
+                    parse_score(&coe_balance_str.get_untracked(), "밸런스", 0.0, 8.0)
+                else {
+                    return;
+                };
+                let Some(overall) =
+                    parse_score(&coe_overall_str.get_untracked(), "종합평가", 0.0, 8.0)
+                else {
+                    return;
+                };
+                CuppingScores::from_coe(CoeScores {
+                    clean_cup,
+                    sweetness,
+                    acidity,
+                    mouthfeel,
+                    flavor,
+                    aftertaste,
+                    balance,
+                    overall,
+                })
+            }
         };
 
         let target_id = editing_id.get_untracked();
@@ -831,12 +1036,13 @@ pub fn CuppingNotesView(
                         actual_coffee_g: ac,
                         actual_water_g: aw,
                         actual_yield_g: yield_opt,
+                        tds_percent: tds_opt,
                         scores: sc,
                         tasting_notes: tasting_opt,
                         cupping_memo: memo_opt,
                     })
                     .await
-                    .map(|_| "커피 노트를 저장했습니다."),
+                    .map(|_| "브루잉 노트를 저장했습니다."),
                 Some(id) => client
                     .update_note(
                         id,
@@ -858,13 +1064,14 @@ pub fn CuppingNotesView(
                             actual_coffee_g: ac,
                             actual_water_g: aw,
                             actual_yield_g: yield_opt,
+                            tds_percent: tds_opt,
                             scores: sc,
                             tasting_notes: tasting_opt,
                             cupping_memo: memo_opt,
                         },
                     )
                     .await
-                    .map(|_| "커피 노트를 수정했습니다."),
+                    .map(|_| "브루잉 노트를 수정했습니다."),
             };
             saving.set(false);
             match result {
@@ -884,8 +1091,10 @@ pub fn CuppingNotesView(
             leptos::task::spawn_local(async move {
                 match client.delete_note(id).await {
                     Ok(()) => {
-                        on_notify
-                            .run(("커피 노트를 삭제(소프트 삭제)했습니다.".to_string(), false));
+                        on_notify.run((
+                            "브루잉 노트를 삭제(소프트 삭제)했습니다.".to_string(),
+                            false,
+                        ));
                         on_reload.run(());
                     }
                     Err(err) => on_notify.run((err, true)),
@@ -913,11 +1122,11 @@ pub fn CuppingNotesView(
                 fallback=move || view! {
                     <div class="page-header">
                         <div>
-                            <h1>"커피 노트"</h1>
-                            <p>"보유 중인 원두와 레시피를 선택해 추출 변수와 아로마·맛·바디감 평가를 간결하게 기록합니다."</p>
+                            <h1>"브루잉 노트"</h1>
+                            <p>"보유 중인 원두와 레시피를 선택해 추출 변수, 농도(TDS)·수율, 맛 평가를 기록합니다."</p>
                         </div>
                         <button type="button" class="btn btn-primary" on:click=open_create>
-                            "+ 새 커피 노트"
+                            "+ 새 브루잉 노트"
                         </button>
                     </div>
 
@@ -1048,9 +1257,9 @@ pub fn CuppingNotesView(
                             view! {
                                 <div class="empty-state">
                                     <p>{if notes.get().is_empty() {
-                                        "기록된 커피 노트가 없습니다. 추출 후 첫 노트를 남겨 보세요."
+                                        "기록된 브루잉 노트가 없습니다. 추출 후 첫 노트를 남겨 보세요."
                                     } else {
-                                        "검색/필터 조건에 일치하는 커피 노트가 없습니다."
+                                        "검색/필터 조건에 일치하는 브루잉 노트가 없습니다."
                                     }}</p>
                                 </div>
                             }
@@ -1073,6 +1282,8 @@ pub fn CuppingNotesView(
                                             let eff_consumed_title = eff_consumed.clone();
                                             let bean_title = note.bean_name.clone();
                                             let scores = note.scores;
+                                            let note_tds = note.tds_percent;
+                                            let note_ey = note.effective_extraction_yield();
 
                                             view! {
                                                 <article class="card note-layout">
@@ -1093,15 +1304,34 @@ pub fn CuppingNotesView(
                                                             {note.roastery.map(|r| view! {
                                                                 <span class="metric-chip">{format!("로스터리 {r}")}</span>
                                                             })}
+                                                            {note_tds.map(|t| view! {
+                                                                <span class="metric-chip">{format!("TDS {}%", format_tds(t))}</span>
+                                                            })}
+                                                            {note_ey.map(|ey| view! {
+                                                                <span class="metric-chip positive">{format!("수율 {}", format_extraction_yield(ey))}</span>
+                                                            })}
                                                         </div>
 
                                                         <div class="metric-strip">
-                                                            <span class="metric-chip positive">{format!("종합 {}", format_num(scores.overall_score))}</span>
-                                                            <span class="metric-chip">{format!("아로마 {}", format_num(scores.aroma))}</span>
-                                                            <span class="metric-chip">{format!("산미 {}", format_num(scores.acidity))}</span>
-                                                            <span class="metric-chip">{format!("단맛 {}", format_num(scores.sweetness))}</span>
-                                                            <span class="metric-chip">{format!("쓴맛 {}", format_num(scores.bitterness))}</span>
-                                                            <span class="metric-chip">{format!("바디감(무게감) {}", format_num(scores.body))}</span>
+                                                            {match scores.system {
+                                                                ScoreSystem::Coe => {
+                                                                    let coe = scores.coe.unwrap_or_default();
+                                                                    view! {
+                                                                        <span class="metric-chip positive">{format!("CoE 종합 {}", format_num(coe.total_score()))}</span>
+                                                                        {coe.as_axes().into_iter().map(|(lbl, v)| view! {
+                                                                            <span class="metric-chip">{format!("{lbl} {}", format_num(v))}</span>
+                                                                        }).collect_view()}
+                                                                    }.into_any()
+                                                                }
+                                                                ScoreSystem::Standard => view! {
+                                                                    <span class="metric-chip positive">{format!("종합 {}", format_num(scores.overall_score))}</span>
+                                                                    <span class="metric-chip">{format!("아로마 {}", format_num(scores.aroma))}</span>
+                                                                    <span class="metric-chip">{format!("산미 {}", format_num(scores.acidity))}</span>
+                                                                    <span class="metric-chip">{format!("단맛 {}", format_num(scores.sweetness))}</span>
+                                                                    <span class="metric-chip">{format!("쓴맛 {}", format_num(scores.bitterness))}</span>
+                                                                    <span class="metric-chip">{format!("바디감(무게감) {}", format_num(scores.body))}</span>
+                                                                }.into_any(),
+                                                            }}
                                                         </div>
 
                                                         {note.cupping_memo.map(|m| view! {
@@ -1128,9 +1358,9 @@ pub fn CuppingNotesView(
                                                                 class="btn btn-sm btn-danger"
                                                                 on:click=move |_| {
                                                                     delete_target.set(Some(note_id));
-                                                                    set_confirm_title.set("커피 노트 삭제".to_string());
+                                                                    set_confirm_title.set("브루잉 노트 삭제".to_string());
                                                                     set_confirm_message.set(format!(
-                                                                        "'{bean_for_del}' 커피 노트를 삭제하시겠습니까?"
+                                                                        "'{bean_for_del}' 브루잉 노트를 삭제하시겠습니까?"
                                                                     ));
                                                                     set_confirm_open.set(true);
                                                                 }
@@ -1153,8 +1383,8 @@ pub fn CuppingNotesView(
             >
                 <div class="editor-header">
                     <div>
-                        <h1>{move || if editing_id.get().is_some() { "커피 노트 수정" } else { "새 커피 노트 작성" }}</h1>
-                        <p>"보유 중인 원두와 레시피를 선택해 실제 추출 변수와 아로마·맛·바디감 평가를 기록합니다."</p>
+                        <h1>{move || if editing_id.get().is_some() { "브루잉 노트 수정" } else { "새 브루잉 노트 작성" }}</h1>
+                        <p>"보유 중인 원두와 레시피를 선택해 실제 추출 변수, 농도(TDS)·수율 및 맛 평가를 기록합니다."</p>
                     </div>
                     <button type="button" class="btn" on:click=close_editor>
                         "← 목록으로"
@@ -1337,155 +1567,258 @@ pub fn CuppingNotesView(
                         </div>
                     </div>
 
-                    // Group 4: Weights & Live Ratios/Diffs
-                    <div class="form-grid-3">
+                    // Group 4: Weights, TDS & Live Ratios/Diffs/EY
+                    <div class="form-grid-2">
                         <div class="field">
                             <label for="note-coffee">"커피 양 (g) *"</label>
-                            <input
+                            <DecimalInput
                                 id="note-coffee"
-                                type="number"
-                                autocomplete="off"
-                                step="0.1"
-                                min="0.1"
-                                required
-                                prop:value=move || coffee_g.get()
-                                on:input=move |ev| coffee_g.set(event_target_value(&ev))
+                                value=coffee_g
+                                decimals=1
+                                min=0.1
+                                required=true
+                                placeholder="예: 16.0"
                             />
                         </div>
                         <div class="field">
                             <label for="note-water">"물량 (g) *"</label>
-                            <input
+                            <DecimalInput
                                 id="note-water"
-                                type="number"
-                                autocomplete="off"
-                                step="0.1"
-                                min="0.1"
-                                required
-                                prop:value=move || water_g.get()
-                                on:input=move |ev| water_g.set(event_target_value(&ev))
+                                value=water_g
+                                decimals=1
+                                min=0.1
+                                required=true
+                                placeholder="예: 240.0"
                             />
                         </div>
                         <div class="field">
                             <label for="note-yield">"최종 추출량 (g)"</label>
-                            <input
+                            <DecimalInput
                                 id="note-yield"
-                                type="number"
-                                autocomplete="off"
-                                step="0.1"
-                                min="0.1"
-                                placeholder="예: 210"
-                                prop:value=move || yield_g.get()
-                                on:input=move |ev| yield_g.set(event_target_value(&ev))
+                                value=yield_g
+                                decimals=1
+                                min=0.1
+                                placeholder="예: 210.0"
+                            />
+                        </div>
+                        <div class="field">
+                            <label for="note-tds">"농도 · TDS (%) (선택)"</label>
+                            <DecimalInput
+                                id="note-tds"
+                                value=tds_percent_str
+                                decimals=2
+                                min=0.01
+                                max=100.0
+                                placeholder="예: 1.38"
                             />
                         </div>
                     </div>
 
-                    {move || live_comparison.get().map(|(ratio, ref_r, yield_r, c_diff, w_diff, y_diff, ref_yield)| view! {
-                        <div class="metric-strip">
-                            <span class="metric-chip">{format!("레시피 비율 {ref_r}")}</span>
-                            <span class="metric-chip positive">{format!("추출 비율 {ratio}")}</span>
-                            {yield_r.map(|yr| view! { <span class="metric-chip positive">{format!("최종 수율비 {yr}")}</span> })}
-                            <span class="metric-chip warn">{format!("커피 오차 {}", format_signed_diff_g(c_diff))}</span>
-                            <span class="metric-chip warn">{format!("물량 오차 {}", format_signed_diff_g(w_diff))}</span>
-                            {y_diff.map(|yd| view! {
-                                <span class="metric-chip warn">{format!("추출량 오차 {}", format_signed_diff_g(yd))}</span>
-                            })}
-                            {ref_yield.filter(|_| y_diff.is_none()).map(|ry| view! {
-                                <span class="metric-chip">{format!("레시피 추출량 {ry}")}</span>
-                            })}
-                        </div>
-                    })}
+                    {move || {
+                        let cmp = live_comparison.get();
+                        let (tds_opt, has_yield, ey_opt) = live_tds_ey.get();
+                        if cmp.is_none() && tds_opt.is_none() {
+                            return None;
+                        }
+                        Some(view! {
+                            <div class="metric-strip">
+                                {cmp.map(|(ratio, ref_r, yield_r, c_diff, w_diff, y_diff, ref_yield)| view! {
+                                    <span class="metric-chip">{format!("레시피 비율 {ref_r}")}</span>
+                                    <span class="metric-chip positive">{format!("추출 비율 {ratio}")}</span>
+                                    {yield_r.map(|yr| view! { <span class="metric-chip positive">{format!("최종 수율비 {yr}")}</span> })}
+                                    <span class="metric-chip warn">{format!("커피 오차 {}", format_signed_diff_g(c_diff))}</span>
+                                    <span class="metric-chip warn">{format!("물량 오차 {}", format_signed_diff_g(w_diff))}</span>
+                                    {y_diff.map(|yd| view! {
+                                        <span class="metric-chip warn">{format!("추출량 오차 {}", format_signed_diff_g(yd))}</span>
+                                    })}
+                                    {ref_yield.filter(|_| y_diff.is_none()).map(|ry| view! {
+                                        <span class="metric-chip">{format!("레시피 추출량 {ry}")}</span>
+                                    })}
+                                })}
+                                {tds_opt.map(|tds| view! {
+                                    <span class="metric-chip">{format!("TDS {}%", format_tds(tds))}</span>
+                                })}
+                                {ey_opt.map(|ey| view! {
+                                    <span class="metric-chip positive">{format!("수율 {} (자동 저장)", format_extraction_yield(ey))}</span>
+                                })}
+                                {(tds_opt.is_some() && !has_yield).then(|| view! {
+                                    <span class="metric-chip warn">"수율 계산을 위해 최종 추출량(g)을 입력해 주세요."</span>
+                                })}
+                            </div>
+                        })
+                    }}
 
-                    // Group 5: Numeric Scores (Overall + 5 axes: 아로마, 산미, 단맛, 쓴맛, 바디감(무게감)) + Live 5-Axis Radar Chart
-                    <div class="note-layout">
-                        <div class="form-grid-2">
-                            <div class="field">
-                                <label for="note-overall-score">"종합 점수 (0 ~ 100)"</label>
-                                <input
-                                    id="note-overall-score"
-                                    type="number"
-                                    autocomplete="off"
-                                    min="0"
-                                    max="100"
-                                    step="0.1"
-                                    required
-                                    placeholder="예: 88.5"
-                                    prop:value=move || overall_score_str.get()
-                                    on:input=move |ev| overall_score_str.set(event_target_value(&ev))
-                                />
-                            </div>
-                            <div class="field">
-                                <label for="note-score-aroma">"아로마 (1 ~ 5)"</label>
-                                <input
-                                    id="note-score-aroma"
-                                    type="number"
-                                    autocomplete="off"
-                                    min="1"
-                                    max="5"
-                                    step="0.5"
-                                    required
-                                    prop:value=move || aroma_str.get()
-                                    on:input=move |ev| aroma_str.set(event_target_value(&ev))
-                                />
-                            </div>
-                            <div class="field">
-                                <label for="note-score-acidity">"산미 (1 ~ 5)"</label>
-                                <input
-                                    id="note-score-acidity"
-                                    type="number"
-                                    autocomplete="off"
-                                    min="1"
-                                    max="5"
-                                    step="0.5"
-                                    required
-                                    prop:value=move || acidity_str.get()
-                                    on:input=move |ev| acidity_str.set(event_target_value(&ev))
-                                />
-                            </div>
-                            <div class="field">
-                                <label for="note-score-sweetness">"단맛 (1 ~ 5)"</label>
-                                <input
-                                    id="note-score-sweetness"
-                                    type="number"
-                                    autocomplete="off"
-                                    min="1"
-                                    max="5"
-                                    step="0.5"
-                                    required
-                                    prop:value=move || sweetness_str.get()
-                                    on:input=move |ev| sweetness_str.set(event_target_value(&ev))
-                                />
-                            </div>
-                            <div class="field">
-                                <label for="note-score-bitterness">"쓴맛 (1 ~ 5)"</label>
-                                <input
-                                    id="note-score-bitterness"
-                                    type="number"
-                                    autocomplete="off"
-                                    min="1"
-                                    max="5"
-                                    step="0.5"
-                                    required
-                                    prop:value=move || bitterness_str.get()
-                                    on:input=move |ev| bitterness_str.set(event_target_value(&ev))
-                                />
-                            </div>
-                            <div class="field">
-                                <label for="note-score-body">"바디감(무게감) (1 ~ 5)"</label>
-                                <input
-                                    id="note-score-body"
-                                    type="number"
-                                    autocomplete="off"
-                                    min="1"
-                                    max="5"
-                                    step="0.5"
-                                    required
-                                    prop:value=move || body_str.get()
-                                    on:input=move |ev| body_str.set(event_target_value(&ev))
-                                />
+                    // Group 5: Selectable Evaluation System (Standard 5-axis vs CoE 8-axis) + Live Radar Chart
+                    <div class="sub-panel stack" style="gap: 0.9rem;">
+                        <div class="row-between" style="flex-wrap: wrap; gap: 0.5rem;">
+                            <strong>"맛 평가 기준"</strong>
+                            <div class="time-mode-toggle" role="group" aria-label="맛 평가 기준 선택">
+                                {ScoreSystem::all().into_iter().map(|sys| {
+                                    view! {
+                                        <button
+                                            type="button"
+                                            class=move || if score_system.get() == sys { "time-mode-btn active" } else { "time-mode-btn" }
+                                            aria-pressed=move || if score_system.get() == sys { "true" } else { "false" }
+                                            on:click=move |_| score_system.set(sys)
+                                        >
+                                            {sys.label_ko()}
+                                        </button>
+                                    }
+                                }).collect_view()}
                             </div>
                         </div>
-                        {move || view! { <RadarChart scores=parsed_scores.get() /> }}
+
+                        <Show when=move || score_system.get() == ScoreSystem::Coe>
+                            <div class="metric-strip">
+                                {move || {
+                                    let coe = parsed_coe.get();
+                                    view! {
+                                        <span class="metric-chip">
+                                            {format!(
+                                                "8항목 합계 {} + 기본 36점",
+                                                format_num(coe.sum())
+                                            )}
+                                        </span>
+                                        <span class="metric-chip positive">
+                                            {format!("CoE 종합 점수 {} / 100", format_num(coe.total_score()))}
+                                        </span>
+                                    }
+                                }}
+                            </div>
+                        </Show>
+
+                        <div class="note-layout">
+                            {move || match score_system.get() {
+                                ScoreSystem::Standard => view! {
+                                    <div class="form-grid-2">
+                                        <div class="field">
+                                            <label for="note-overall-score">"종합 점수 (0 ~ 100)"</label>
+                                            <input
+                                                id="note-overall-score"
+                                                type="number"
+                                                autocomplete="off"
+                                                min="0"
+                                                max="100"
+                                                step="0.1"
+                                                required
+                                                placeholder="예: 88.5"
+                                                prop:value=move || overall_score_str.get()
+                                                on:input=move |ev| overall_score_str.set(event_target_value(&ev))
+                                            />
+                                        </div>
+                                        <div class="field">
+                                            <label for="note-score-aroma">"아로마 (1 ~ 5)"</label>
+                                            <input
+                                                id="note-score-aroma"
+                                                type="number"
+                                                autocomplete="off"
+                                                min="1"
+                                                max="5"
+                                                step="0.5"
+                                                required
+                                                prop:value=move || aroma_str.get()
+                                                on:input=move |ev| aroma_str.set(event_target_value(&ev))
+                                            />
+                                        </div>
+                                        <div class="field">
+                                            <label for="note-score-acidity">"산미 (1 ~ 5)"</label>
+                                            <input
+                                                id="note-score-acidity"
+                                                type="number"
+                                                autocomplete="off"
+                                                min="1"
+                                                max="5"
+                                                step="0.5"
+                                                required
+                                                prop:value=move || acidity_str.get()
+                                                on:input=move |ev| acidity_str.set(event_target_value(&ev))
+                                            />
+                                        </div>
+                                        <div class="field">
+                                            <label for="note-score-sweetness">"단맛 (1 ~ 5)"</label>
+                                            <input
+                                                id="note-score-sweetness"
+                                                type="number"
+                                                autocomplete="off"
+                                                min="1"
+                                                max="5"
+                                                step="0.5"
+                                                required
+                                                prop:value=move || sweetness_str.get()
+                                                on:input=move |ev| sweetness_str.set(event_target_value(&ev))
+                                            />
+                                        </div>
+                                        <div class="field">
+                                            <label for="note-score-bitterness">"쓴맛 (1 ~ 5)"</label>
+                                            <input
+                                                id="note-score-bitterness"
+                                                type="number"
+                                                autocomplete="off"
+                                                min="1"
+                                                max="5"
+                                                step="0.5"
+                                                required
+                                                prop:value=move || bitterness_str.get()
+                                                on:input=move |ev| bitterness_str.set(event_target_value(&ev))
+                                            />
+                                        </div>
+                                        <div class="field">
+                                            <label for="note-score-body">"바디감(무게감) (1 ~ 5)"</label>
+                                            <input
+                                                id="note-score-body"
+                                                type="number"
+                                                autocomplete="off"
+                                                min="1"
+                                                max="5"
+                                                step="0.5"
+                                                required
+                                                prop:value=move || body_str.get()
+                                                on:input=move |ev| body_str.set(event_target_value(&ev))
+                                            />
+                                        </div>
+                                    </div>
+                                }.into_any(),
+                                ScoreSystem::Coe => {
+                                    let items = [
+                                        ("clean_cup", "깨끗함", "잡미와 결점 없이 투명한 맛", coe_clean_cup_str),
+                                        ("sweetness", "단맛", "잘 익은 과일에서 오는 단맛", coe_sweetness_str),
+                                        ("acidity", "산미", "밝고 상큼한 정도와 질", coe_acidity_str),
+                                        ("mouthfeel", "바디·질감", "입안에서 느끼는 무게와 촉감", coe_mouthfeel_str),
+                                        ("flavor", "풍미", "맛과 향의 종합적인 인상", coe_flavor_str),
+                                        ("aftertaste", "후미", "삼킨 뒤 남는 풍미의 질과 길이", coe_aftertaste_str),
+                                        ("balance", "밸런스", "각 요소의 어우러짐", coe_balance_str),
+                                        ("overall", "종합평가", "전반적인 커피의 평가", coe_overall_str),
+                                    ];
+                                    view! {
+                                        <div class="form-grid-2">
+                                            {items.into_iter().map(|(key, label, desc, sig)| {
+                                                let input_id = format!("note-coe-{key}");
+                                                let help_id = format!("note-coe-help-{key}");
+                                                view! {
+                                                    <div class="field">
+                                                        <label for=input_id.clone()>{format!("{label} (0 ~ 8)")}</label>
+                                                        <input
+                                                            id=input_id
+                                                            type="number"
+                                                            autocomplete="off"
+                                                            min="0"
+                                                            max="8"
+                                                            step="0.5"
+                                                            required
+                                                            aria-describedby=help_id.clone()
+                                                            prop:value=move || sig.get()
+                                                            on:input=move |ev| sig.set(event_target_value(&ev))
+                                                        />
+                                                        <span id=help_id class="hint">{desc}</span>
+                                                    </div>
+                                                }
+                                            }).collect_view()}
+                                        </div>
+                                    }.into_any()
+                                }
+                            }}
+                            {move || view! { <RadarChart scores=parsed_scores.get() /> }}
+                        </div>
                     </div>
 
                     // Group 6: Notes (flavor notes stacked above coffee memo)
@@ -1649,16 +1982,37 @@ pub fn CuppingNotesView(
                                     }}
                                 </dd>
                             </div>
+                            <div>
+                                <dt>"농도 (TDS)"</dt>
+                                <dd>{n.tds_percent.map(|t| format!("{}%", format_tds(t))).unwrap_or_else(|| "-".to_string())}</dd>
+                            </div>
+                            <div>
+                                <dt>"수율 (EY)"</dt>
+                                <dd>{n.effective_extraction_yield().map(format_extraction_yield).unwrap_or_else(|| "-".to_string())}</dd>
+                            </div>
                         </dl>
 
                         <div class="note-layout">
                             <div class="metric-strip">
-                                <span class="metric-chip positive">{format!("종합 {}", format_num(scores.overall_score))}</span>
-                                <span class="metric-chip">{format!("아로마 {}", format_num(scores.aroma))}</span>
-                                <span class="metric-chip">{format!("산미 {}", format_num(scores.acidity))}</span>
-                                <span class="metric-chip">{format!("단맛 {}", format_num(scores.sweetness))}</span>
-                                <span class="metric-chip">{format!("쓴맛 {}", format_num(scores.bitterness))}</span>
-                                <span class="metric-chip">{format!("바디감(무게감) {}", format_num(scores.body))}</span>
+                                {match scores.system {
+                                    ScoreSystem::Coe => {
+                                        let coe = scores.coe.unwrap_or_default();
+                                        view! {
+                                            <span class="metric-chip positive">{format!("CoE 종합 {}", format_num(coe.total_score()))}</span>
+                                            {coe.as_axes().into_iter().map(|(lbl, v)| view! {
+                                                <span class="metric-chip">{format!("{lbl} {}", format_num(v))}</span>
+                                            }).collect_view()}
+                                        }.into_any()
+                                    }
+                                    ScoreSystem::Standard => view! {
+                                        <span class="metric-chip positive">{format!("종합 {}", format_num(scores.overall_score))}</span>
+                                        <span class="metric-chip">{format!("아로마 {}", format_num(scores.aroma))}</span>
+                                        <span class="metric-chip">{format!("산미 {}", format_num(scores.acidity))}</span>
+                                        <span class="metric-chip">{format!("단맛 {}", format_num(scores.sweetness))}</span>
+                                        <span class="metric-chip">{format!("쓴맛 {}", format_num(scores.bitterness))}</span>
+                                        <span class="metric-chip">{format!("바디감(무게감) {}", format_num(scores.body))}</span>
+                                    }.into_any(),
+                                }}
                             </div>
                             <RadarChart scores=scores />
                         </div>
@@ -1716,6 +2070,19 @@ fn format_num(value: f64) -> String {
         format!("{:.0}", value.round())
     } else {
         format!("{value:.1}")
+    }
+}
+
+fn format_tds(value: f64) -> String {
+    let s = format!("{value:.2}");
+    if let Some(stripped) = s.strip_suffix('0') {
+        if let Some(int_part) = stripped.strip_suffix(".0") {
+            int_part.to_string()
+        } else {
+            stripped.to_string()
+        }
+    } else {
+        s
     }
 }
 

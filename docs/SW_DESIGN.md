@@ -205,12 +205,16 @@ CofeStoryProject/
 | `POST` | `/api/roasteries` | 로스팅 업체 생성 (대소문자 무관 중복 재사용) |
 | `PUT` | `/api/roasteries/{id}` | 로스팅 업체명 수정 (활성 원두 `roastery` 연동 갱신) |
 | `DELETE` | `/api/roasteries/{id}` | 로스팅 업체 소프트 삭제 |
+| `GET` | `/api/db/export` | 현재 DB 전체(레시피·노트·기물·원두·로스터리·Tombstone) JSON 내보내기 (`sync_settings` 제외) |
+| `POST` | `/api/db/import` | JSON 백업 가져오기 (`merge` LWW 병합 / `replace` 트랜잭션 전체 덮어쓰기, 최대 `64 MiB`) |
 | `GET` | `/api/sync/export` | 동기화 스냅샷(JSON, Tombstone 포함) 내보내기 |
 | `POST` | `/api/sync/run` | 지정된 `CloudBackendConfig`로 OpenDAL 양방향 LWW 동기화 실행 |
 
+> 참고: 무손실 원본 원두 이미지가 포함된 백업 JSON(`2.8 MiB+`) 및 대용량 요청을 수용하기 위해 HTTP 본문 제한(`DefaultBodyLimit`)을 **`64 MiB`**로 설정합니다.
+
 ### 4.2 Tauri v2 IPC 커맨드 (`cofestory-app`)
 
-`health_check`, `list_recipes`, `get_recipe`, `create_recipe`, `update_recipe`, `delete_recipe`, `list_cupping_notes`, `get_cupping_note`, `create_cupping_note`, `update_cupping_note`, `delete_cupping_note`, `list_equipment`, `create_equipment`, `update_equipment`, `delete_equipment`, `list_beans`, `create_bean`, `update_bean`, `delete_bean`, `list_roasteries`, `create_roastery`, `update_roastery`, `delete_roastery`, `export_sync_snapshot`, `run_cloud_sync`.
+`health_check`, `list_recipes`, `get_recipe`, `create_recipe`, `update_recipe`, `delete_recipe`, `list_cupping_notes`, `get_cupping_note`, `create_cupping_note`, `update_cupping_note`, `delete_cupping_note`, `list_equipment`, `create_equipment`, `update_equipment`, `delete_equipment`, `list_beans`, `create_bean`, `update_bean`, `delete_bean`, `list_roasteries`, `create_roastery`, `update_roastery`, `delete_roastery`, `export_sync_snapshot`, `export_database`, `import_database`, `run_cloud_sync`, `run_configured_sync`, `get_sync_overview`, `update_sync_settings`, `save_google_credentials`, `delete_google_credentials`, `connect_google_drive`, `disconnect_google_drive`, `approve_quota_override`, `open_external_url`.
 
 ---
 
@@ -221,7 +225,7 @@ CofeStoryProject/
 오프라인 환경(모바일, 데스크톱)에서도 즉각적인 응답성을 보장하기 위해 **Local-First** 방식을 채택합니다.
 
 * **로컬 저장소**: `SQLite` (`sqlx` 런타임 쿼리 + 마이그레이션 자동 실행, `PRAGMA foreign_keys = ON`).
-* **테이블**: `recipes`, `cupping_notes`, `app_settings` (`is_deleted` 및 `updated_at` 인덱스 포함).
+* **테이블**: `recipes`, `cupping_notes` (`0011`에서 `tds_percent`, `extraction_yield_percent` 추가), `equipment`, `beans`, `roasteries`, `sync_settings` (`is_deleted` 및 `updated_at` 인덱스 포함).
 * **클라우드 동기화**: **Apache OpenDAL** (`opendal`)을 활용하여 단일 인터페이스로 스토리지 백엔드를 추상화합니다.
   * 지원 대상: `LocalFs`, `WebDav` (NAS 연동용), `GoogleDrive`, `OneDrive`, `Dropbox`.
 
@@ -237,10 +241,15 @@ CofeStoryProject/
 
 * **프레임워크**: Leptos CSR (Rust WASM + Trunk) + 자체 완결형 Modern CSS (Node/외부 CDN 빌드 의존성 없음).
 * **테마**: 스페셜티 커피 감성의 라이트/다크 컬러 토큰 (`color-scheme: light dark`, `light-dark()` + `prefers-color-scheme` 폴백), 설정 화면에서 3상태 테마 전환(`시스템`, `라이트`, `다크`).
-* **플레이버 휠**: 공식 [SCA Taster's Flavor Wheel v2 PDF](https://atlanticspecialtycoffee.com/wp-content/uploads/SCA_TasterWheel_English_8.5x11.pdf) 기준 9대 카테고리, Tier-2 리프 노드, 개별 색상/명도 대비 텍스트, 외부 방사형 라벨이 적용된 인터랙티브 선버스트 SVG.
-* **반응형 레이아웃 & 내비게이션**: 데스크톱 좌측 사이드바(`기물/원두` 하위에 `기물 관리`, `원두 관리` 접이식 분리) + 메인 워크스페이스, 모바일(`<= 820px`) 하단 7개 탭 내비게이션. 레시피·커피 노트·기물 관리·원두 관리는 기본 **목록/검색 뷰**만 표시하고, 추가/수정/복제 시 전용 **편집 뷰**(`← 목록으로`)로 전환됩니다.
+* **플레이버 휠 & Sensory Lexicon**: SCA/WCR 플레이버 휠 9대 카테고리·85개 향미를 인터랙티브 선버스트 SVG로 탐색하며, 향미 클릭 시 공식 [World Coffee Research Sensory Lexicon v2.0](https://worldcoffeeresearch.org/resources/sensory-lexicon) 정의와 `Reference` / `Intensity` / `Preparation` 반응형 기준표(`@container`) 및 출처를 표시합니다. 외부 링크는 `open_external_url` IPC(Tauri) / `window.open`(Web)을 통해 기본 브라우저로 엽니다.
+* **커피 품종 카탈로그 (`커피 품종`)**: [World Coffee Research Coffee Varieties Catalog](https://varieties.worldcoffeeresearch.org/) 계통도를 기반으로 아라비카·로부스타 13개 유전 그룹 SVG 맵과 검색/필터 카드를 제공하며, 각 품종 클릭 시 공식 WCR 상세 페이지로 이동합니다.
+* **반응형 레이아웃 & 내비게이션**: 데스크톱 좌측 사이드바는 접이식 3대 그룹(**`브루잉`**: `레시피`, `타이머`, `브루잉 노트` / **`관리`**: `기물 관리`, `원두 관리` / **`유틸`**: `플레이버 휠`, `커피 품종`) + **`설정`**으로 구성되며, 모바일(`<= 820px`)은 4×2 8탭 하단 내비게이션을 제공합니다.
+* **브루잉 노트 TDS·수율 및 듀얼 평가 기준**:
+  * 선택적 `농도(TDS, %)` 입력 시 `수율(%) = 최종 추출량(g) × 농도(%) / 원두(g)`로 자동 계산·저장하며 소수점 2째 자리(끝자리 `0` 생략)로 표시합니다.
+  * 설정에서 기본값을 지정할 수 있는 **기존 점수 체계**(5축 `1~5` + 수동 `100`점)와 **CoE 맛 평가 기준**(8항목 `0~8` + 기본 `36`점 자동 합산)을 지원하며 `RadarChart`는 5축/8축을 모두 렌더링합니다.
+* **레시피 카드 & 타임라인**: 카드에는 축약 추출 흐름 스트립(`RecipeMiniFlow`: `45g ─ 45s ▸ 60g (105g) ...`)을 표시하고, 상세 모달·미리보기 타임라인의 `분:초` 열은 `추출 타임라인` 제목과 좌측 정렬됩니다.
 * **입력·알림 UX**: 분할형 `DateInput`(`YYYY-MM-DD`, 년→월→일 자동 이동 및 `Tab` 순차 이동, 달력 선택기 병행), 비비밀번호 입력 전반의 `autocomplete="off"`, 우측 상단 자동 소멸 토스트(성공 4초/오류 6초, hover·focus 시 일시정지, 탭·화면 전환 시 즉시 닫기).
-* **접근성 및 모던 웹 표준**: 네이티브 `<dialog>`(`showModal()`), `<search>` 필터 폼, `<fieldset>`/`<legend>` 라디오 그룹, `:user-invalid` 지연 유효성 검증, 48px 최소 터치 타겟, 4축 SVG 커피 노트 레이더 차트(`향`, `산미`, `단맛`, `쓴맛`).
+* **접근성 및 모던 웹 표준**: 네이티브 `<dialog>`(`showModal()`), `<search>` 필터 폼, `<fieldset>`/`<legend>` 라디오 그룹, `:user-invalid` 지연 유효성 검증, 48px 최소 터치 타겟.
 
 ---
 
@@ -254,7 +263,13 @@ GitHub Actions로 PR 검증(CI) 및 `main` 브랜치 병합 시 릴리즈 빌드
 | **Windows** | `cargo tauri build --target x86_64-pc-windows-msvc` | `.msi`, `.zip` |
 | **Android** | `cargo tauri android build` | `.apk` |
 | **iOS** | `cargo tauri ios build` | `.ipa` (macOS 러너 + 서명 필요) |
-| **NAS / Web** | `docker build -f docker/Dockerfile` (`linux/amd64`, `linux/arm64`) | Docker Image / Server 바이너리 |
+| **NAS / Web** | `docker build -f docker/Dockerfile` (`linux/amd64`, `linux/arm64`) | Docker Image / Server 바이너리 (`COFESTORY_SERVER_MODE=web` 또는 `api`/`app`) |
+
+**서버 실행 모드 환경 변수 (`COFESTORY_SERVER_MODE`):**
+
+* `web` (기본값): 내장 Leptos WASM 웹 UI와 `/api/*` REST API를 함께 서빙합니다 (웹 브라우저 접속 및 앱 원격 연결 모두 지원).
+* `api` (별칭: `app`, `api_only`, `api-only`, `headless`): 네이티브 데스크톱/모바일 앱 전용 API 서버로 동작하며, 웹 UI(`/`, SPA 폴백) 요청에는 `404 Not Found` JSON 안내를 반환합니다.
+* Docker Compose 배포는 `docker/docker-compose.yml`과 `docker/.env.example`을 기본으로 제공하며, `SIGTERM`/`SIGINT` 종료 시 `OnExit` 동기화 플러시를 수행합니다.
 
 ---
 

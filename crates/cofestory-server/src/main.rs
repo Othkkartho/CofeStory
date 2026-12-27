@@ -1,9 +1,10 @@
 use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::Context;
-use cofestory_server::build_router_with_sync;
+use cofestory_server::{ServerMode, build_router_with_options};
 use cofestory_storage::{GoogleOAuthEndpoints, PlatformSecretStore, SqliteRepository, SyncManager};
 use tracing_subscriber::EnvFilter;
 
@@ -16,6 +17,7 @@ async fn main() -> anyhow::Result<()> {
         )
         .init();
 
+    let server_mode = ServerMode::from_env().map_err(anyhow::Error::msg)?;
     let bind_raw = std::env::var("COFESTORY_BIND").unwrap_or_else(|_| "0.0.0.0:3000".to_string());
     let db_path =
         std::env::var("COFESTORY_DB_PATH").unwrap_or_else(|_| "./data/cofestory.db".to_string());
@@ -46,7 +48,7 @@ async fn main() -> anyhow::Result<()> {
         GoogleOAuthEndpoints::default(),
     ));
 
-    let app = build_router_with_sync(repo, sync);
+    let app = build_router_with_options(repo, Arc::clone(&sync), server_mode);
     let addr: SocketAddr = bind_raw
         .parse()
         .with_context(|| format!("invalid COFESTORY_BIND address: {bind_raw}"))?;
@@ -54,7 +56,39 @@ async fn main() -> anyhow::Result<()> {
         .await
         .with_context(|| format!("failed to bind TCP listener on {addr}"))?;
 
-    tracing::info!("CofeStory server listening on http://{addr}");
-    axum::serve(listener, app).await?;
+    tracing::info!(
+        "CofeStory server listening on http://{addr} (mode={}, db={db_url})",
+        server_mode.as_str()
+    );
+    axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown_signal())
+        .await?;
+
+    let _ = tokio::time::timeout(Duration::from_secs(8), sync.sync_on_exit_if_enabled()).await;
     Ok(())
+}
+
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+
+    #[cfg(unix)]
+    let terminate = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut stream) => {
+                let _ = stream.recv().await;
+            }
+            Err(_) => std::future::pending::<()>().await,
+        }
+    };
+
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        () = ctrl_c => {},
+        () = terminate => {},
+    }
+    tracing::info!("Shutdown signal received, stopping CofeStory server gracefully");
 }

@@ -1,15 +1,17 @@
+use std::path::Path;
 use std::sync::Arc;
 
 use cofestory_core::{
     Bean, CloudBackendConfig, CreateBeanRequest, CreateCuppingNoteRequest, CreateEquipmentRequest,
-    CreateRecipeRequest, CreateRoasteryRequest, CuppingNote, EquipmentItem, EquipmentKind,
-    GoogleDriveAuthStatus, HealthStatus, NoteFilter, QuotaOverrideRequest, Recipe, Roastery,
-    SaveGoogleCredentialsRequest, SyncOverviewDto, SyncResultDto, SyncSnapshot, UpdateBeanRequest,
-    UpdateCuppingNoteRequest, UpdateEquipmentRequest, UpdateRecipeRequest, UpdateRoasteryRequest,
-    UpdateSyncSettingsRequest,
+    CreateRecipeRequest, CreateRoasteryRequest, CuppingNote, DbImportRequest, DbImportResultDto,
+    EquipmentItem, EquipmentKind, GoogleDriveAuthStatus, HealthStatus, NoteFilter,
+    QuotaOverrideRequest, Recipe, Roastery, SaveGoogleCredentialsRequest, SyncOverviewDto,
+    SyncResultDto, SyncSnapshot, UpdateBeanRequest, UpdateCuppingNoteRequest,
+    UpdateEquipmentRequest, UpdateRecipeRequest, UpdateRoasteryRequest, UpdateSyncSettingsRequest,
 };
 use cofestory_storage::{SqliteRepository, StorageRepository, SyncManager};
 use tauri::State;
+use tauri_plugin_dialog::DialogExt;
 use uuid::Uuid;
 
 #[derive(Clone)]
@@ -301,6 +303,101 @@ pub async fn export_sync_snapshot(state: State<'_, AppState>) -> Result<SyncSnap
 }
 
 #[tauri::command]
+pub async fn export_database(state: State<'_, AppState>) -> Result<SyncSnapshot, String> {
+    state
+        .repo
+        .export_snapshot()
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Sanitizes a suggested export filename, stripping path components and OS-reserved characters,
+/// and guarantees a `.json` extension.
+pub fn sanitize_export_filename(name: &str) -> String {
+    let trimmed = name.trim();
+    let leaf = trimmed.rsplit(['/', '\\']).next().unwrap_or(trimmed).trim();
+    let cleaned: String = leaf
+        .chars()
+        .filter(|c| {
+            !c.is_control() && !matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*')
+        })
+        .collect();
+    let stripped = cleaned.trim().trim_matches(['.', ' ']);
+    if stripped.is_empty() {
+        return "cofestory-db.json".to_string();
+    }
+    if stripped.to_ascii_lowercase().ends_with(".json") {
+        stripped.to_string()
+    } else {
+        format!("{stripped}.json")
+    }
+}
+
+/// Writes serialized JSON backup contents to the specified filesystem path.
+pub async fn write_export_json_to_path(path: &Path, contents: &str) -> Result<(), String> {
+    tokio::fs::write(path, contents.as_bytes())
+        .await
+        .map_err(|e| format!("백업 파일 저장 실패: {e}"))
+}
+
+#[tauri::command]
+pub async fn save_exported_json(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    default_filename: String,
+    contents: String,
+) -> Result<Option<String>, String> {
+    let safe_name = sanitize_export_filename(&default_filename);
+    let mut builder = app
+        .dialog()
+        .file()
+        .set_title("데이터베이스 백업 파일 저장")
+        .set_file_name(&safe_name)
+        .add_filter("JSON 파일", &["json"]);
+    #[cfg(desktop)]
+    {
+        builder = builder.set_parent(&window);
+    }
+    #[cfg(not(desktop))]
+    {
+        let _ = &window;
+    }
+
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    builder.save_file(move |picked| {
+        let _ = tx.send(picked);
+    });
+
+    let picked = rx
+        .await
+        .map_err(|_| "파일 저장 대화상자 응답을 받지 못했습니다.".to_string())?;
+    let Some(file_path) = picked else {
+        return Ok(None);
+    };
+
+    let path = file_path
+        .simplified()
+        .into_path()
+        .map_err(|e| format!("선택한 저장 경로를 사용할 수 없습니다: {e}"))?;
+    write_export_json_to_path(&path, &contents).await?;
+    Ok(Some(path.display().to_string()))
+}
+
+#[tauri::command]
+pub async fn import_database(
+    state: State<'_, AppState>,
+    req: DbImportRequest,
+) -> Result<DbImportResultDto, String> {
+    let result = state
+        .repo
+        .import_database(&req)
+        .await
+        .map_err(|e| e.to_string())?;
+    state.sync.trigger_on_save_if_enabled();
+    Ok(result)
+}
+
+#[tauri::command]
 pub async fn run_cloud_sync(
     state: State<'_, AppState>,
     config: CloudBackendConfig,
@@ -391,4 +488,23 @@ pub async fn approve_quota_override(
         .approve_quota_override(req)
         .await
         .map_err(|e| e.to_string())
+}
+
+/// Validates that an external URL uses an allowed web scheme (`http://` or `https://`).
+pub fn validate_external_url(url: &str) -> Result<String, String> {
+    let trimmed = url.trim();
+    if trimmed.is_empty() {
+        return Err("외부 URL이 비어 있습니다.".to_string());
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if !lower.starts_with("https://") && !lower.starts_with("http://") {
+        return Err("허용되지 않은 URL 형식입니다. (http/https만 지원)".to_string());
+    }
+    Ok(trimmed.to_string())
+}
+
+#[tauri::command]
+pub fn open_external_url(url: String) -> Result<(), String> {
+    let safe = validate_external_url(&url)?;
+    open::that_detached(&safe).map_err(|e| format!("외부 브라우저 열기 실패: {e}"))
 }

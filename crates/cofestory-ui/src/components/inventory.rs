@@ -1739,7 +1739,7 @@ pub fn BeansView(
                 </Show>
 
                 <details class="detail-disclosure" prop:open=move || details_open.get()>
-                    <summary>"상세 정보 추가 (메모 · 로스터 지표 · 산지 · 링크 · 이미지 — 선택)"</summary>
+                    <summary>"상세 정보 추가 (메모 · 로스터 지표 · 산지 · 제품 링크 · 제품 이미지 — 선택)"</summary>
                     <div class="detail-disclosure-body stack">
                         <div class="field">
                             <label for="bean-memo">"메모"</label>
@@ -1816,7 +1816,7 @@ pub fn BeansView(
                                 />
                             </div>
                             <div class="field">
-                                <label for="bean-url">"링크 (URL)"</label>
+                                <label for="bean-url">"제품 링크 (URL)"</label>
                                 <input
                                     id="bean-url"
                                     type="url"
@@ -1829,7 +1829,7 @@ pub fn BeansView(
                         </div>
 
                         <div class="field">
-                            <label>"원두 이미지 (클립보드 붙여넣기 / 파일 선택)"</label>
+                            <label>"제품 이미지 (클립보드 붙여넣기 / 파일 선택)"</label>
                             <div
                                 class="paste-zone"
                                 tabindex="0"
@@ -1863,7 +1863,7 @@ pub fn BeansView(
                                                 if let Some(src) = image_data_url.get_untracked() {
                                                     let alt = {
                                                         let n = name.get_untracked();
-                                                        if n.trim().is_empty() { "원두 이미지".to_string() } else { n }
+                                                        if n.trim().is_empty() { "제품 이미지".to_string() } else { n }
                                                     };
                                                     open_lightbox(src, alt);
                                                 }
@@ -1872,7 +1872,7 @@ pub fn BeansView(
                                             <img
                                                 class="paste-thumb"
                                                 src=move || image_data_url.get().unwrap_or_default()
-                                                alt="원두 이미지 미리보기"
+                                                alt="제품 이미지 미리보기"
                                             />
                                         </button>
                                         <div class="row">
@@ -1883,7 +1883,7 @@ pub fn BeansView(
                                                     if let Some(src) = image_data_url.get_untracked() {
                                                         let alt = {
                                                             let n = name.get_untracked();
-                                                            if n.trim().is_empty() { "원두 이미지".to_string() } else { n }
+                                                            if n.trim().is_empty() { "제품 이미지".to_string() } else { n }
                                                         };
                                                         open_lightbox(src, alt);
                                                     }
@@ -2057,12 +2057,26 @@ pub fn BeansView(
                             </dl>
                         })}
 
-                        {safe_url.map(|href| view! {
-                            <div>
-                                <a class="btn btn-sm" href=href target="_blank" rel="noreferrer">
-                                    "원두 링크 열기 ↗"
-                                </a>
-                            </div>
+                        {safe_url.map(|href| {
+                            let href_click = href.clone();
+                            view! {
+                                <div>
+                                    <button
+                                        type="button"
+                                        class="btn btn-sm"
+                                        on:click=move |_| {
+                                            let url = href_click.clone();
+                                            leptos::task::spawn_local(async move {
+                                                if let Err(err) = crate::api::open_external_url(&url).await {
+                                                    on_notify.run((err, true));
+                                                }
+                                            });
+                                        }
+                                    >
+                                        "제품 링크 열기 ↗"
+                                    </button>
+                                </div>
+                            }
                         })}
 
                         {(!has_any_detail).then(|| view! {
@@ -2075,7 +2089,7 @@ pub fn BeansView(
             <dialog
                 node_ref=lightbox_dialog_ref
                 class="confirm-dialog image-lightbox-dialog"
-                aria-label="원두 이미지 원본 보기"
+                aria-label="제품 이미지 원본 보기"
                 on:click=move |ev| {
                     #[cfg(target_arch = "wasm32")]
                     {
@@ -2245,7 +2259,7 @@ fn read_image_file(
             && let Some(data_url) = result.as_string()
         {
             target.set(Some(data_url));
-            on_notify.run(("원두 이미지를 추가했습니다.".to_string(), false));
+            on_notify.run(("제품 이미지를 추가했습니다.".to_string(), false));
         }
     }) as Box<dyn FnOnce(web_sys::Event)>);
 

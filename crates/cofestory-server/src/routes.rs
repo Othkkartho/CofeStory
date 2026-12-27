@@ -6,23 +6,25 @@ use axum::http::{HeaderValue, StatusCode, Uri, header};
 use axum::response::{Html, IntoResponse, Response};
 use cofestory_core::{
     Bean, CloudBackendConfig, CreateBeanRequest, CreateCuppingNoteRequest, CreateEquipmentRequest,
-    CreateRecipeRequest, CreateRoasteryRequest, CuppingNote, EquipmentItem, EquipmentKind,
-    GoogleDriveAuthStatus, HealthStatus, NoteFilter, QuotaOverrideRequest, Recipe, RoastLevel,
-    Roastery, SaveGoogleCredentialsRequest, SyncOverviewDto, SyncResultDto, SyncSnapshot,
-    UpdateBeanRequest, UpdateCuppingNoteRequest, UpdateEquipmentRequest, UpdateRecipeRequest,
-    UpdateRoasteryRequest, UpdateSyncSettingsRequest,
+    CreateRecipeRequest, CreateRoasteryRequest, CuppingNote, DbImportRequest, DbImportResultDto,
+    EquipmentItem, EquipmentKind, GoogleDriveAuthStatus, HealthStatus, NoteFilter,
+    QuotaOverrideRequest, Recipe, RoastLevel, Roastery, SaveGoogleCredentialsRequest,
+    SyncOverviewDto, SyncResultDto, SyncSnapshot, UpdateBeanRequest, UpdateCuppingNoteRequest,
+    UpdateEquipmentRequest, UpdateRecipeRequest, UpdateRoasteryRequest, UpdateSyncSettingsRequest,
 };
 use cofestory_storage::{SqliteRepository, StorageRepository, SyncManager};
 use rust_embed::RustEmbed;
 use serde::Deserialize;
 use uuid::Uuid;
 
+use crate::ServerMode;
 use crate::error::ApiError;
 
 #[derive(Clone)]
 pub struct AppState {
     pub repo: Arc<SqliteRepository>,
     pub sync: Arc<SyncManager>,
+    pub server_mode: ServerMode,
 }
 
 #[derive(RustEmbed)]
@@ -49,12 +51,12 @@ pub struct EquipmentQueryParams {
     pub kind: Option<String>,
 }
 
-pub async fn health() -> Json<HealthStatus> {
+pub async fn health(State(state): State<AppState>) -> Json<HealthStatus> {
     Json(HealthStatus {
         status: "ok".to_string(),
         service: "cofestory-server".to_string(),
         version: env!("CARGO_PKG_VERSION").to_string(),
-        mode: "web".to_string(),
+        mode: state.server_mode.as_str().to_string(),
     })
 }
 
@@ -290,6 +292,21 @@ pub async fn export_sync(State(state): State<AppState>) -> Result<Json<SyncSnaps
     Ok(Json(state.repo.export_snapshot().await?))
 }
 
+pub async fn export_database(
+    State(state): State<AppState>,
+) -> Result<Json<SyncSnapshot>, ApiError> {
+    Ok(Json(state.repo.export_snapshot().await?))
+}
+
+pub async fn import_database(
+    State(state): State<AppState>,
+    Json(req): Json<DbImportRequest>,
+) -> Result<Json<DbImportResultDto>, ApiError> {
+    let result = state.repo.import_database(&req).await?;
+    state.sync.trigger_on_save_if_enabled();
+    Ok(Json(result))
+}
+
 pub async fn run_sync(
     State(state): State<AppState>,
     Json(config): Json<CloudBackendConfig>,
@@ -351,6 +368,18 @@ pub async fn approve_quota_override(
     Json(req): Json<QuotaOverrideRequest>,
 ) -> Result<Json<SyncOverviewDto>, ApiError> {
     Ok(Json(state.sync.approve_quota_override(req).await?))
+}
+
+/// Fallback handler used when `COFESTORY_SERVER_MODE=api` (Web UI disabled).
+pub async fn api_only_fallback() -> Response {
+    (
+        StatusCode::NOT_FOUND,
+        Json(serde_json::json!({
+            "error": "Web UI is disabled in API-only mode (COFESTORY_SERVER_MODE=api). Connect using the CofeStory app or set COFESTORY_SERVER_MODE=web.",
+            "mode": "api"
+        })),
+    )
+        .into_response()
 }
 
 /// Serves embedded Trunk WASM UI static assets, falling back to `index.html` for SPA routes.

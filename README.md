@@ -45,12 +45,19 @@ cargo run -p cofestory-server
 환경 변수:
 - `COFESTORY_BIND` (기본값: `0.0.0.0:3000`)
 - `COFESTORY_DB_PATH` (기본값: `./data/cofestory.db`)
+- `COFESTORY_SERVER_MODE` (기본값: `web`)
+  - `web`: 웹 UI + REST API 서버 (브라우저 접속과 앱 원격 연결 모두 지원)
+  - `api` (별칭: `app`, `api_only`, `api-only`, `headless`): 앱 전용 API 서버 (웹 UI 비활성화, 네이티브 앱의 원격 서버로만 운용)
 
-### 3. Docker (NAS 셀프호스팅)
+### 3. Docker (Linux / NAS 셀프호스팅)
 
 ```bash
+cp docker/.env.example docker/.env
+# 필요 시 docker/.env에서 COFESTORY_SERVER_MODE=api (또는 app)로 변경
 docker compose -f docker/docker-compose.yml up --build -d
 ```
+
+> `COFESTORY_SERVER_MODE=api`로 띄운 경우 브라우저에서 `/` 접속 시 웹 UI 대신 안내 JSON(`404`)이 반환되며, 데스크톱/모바일 앱의 **설정 → 실행 모드 / 원격 NAS 서버**에 서버 주소를 입력해 연결합니다.
 
 ### 4. 검증 명령어
 

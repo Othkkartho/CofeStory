@@ -1155,6 +1155,7 @@ pub fn RecipesView(
                                             };
                                             let total_time_summary = recipe.total_time_formatted();
                                             let grind_summary = recipe.grind.summary();
+                                            let card_schedule = recipe.cumulative_water_schedule();
                                             let is_sw = recipe.is_switch_dripper;
                                             view! {
                                                 <article class="card stack">
@@ -1186,6 +1187,8 @@ pub fn RecipesView(
                                                             <span class="metric-chip">{format!("분쇄 {g}")}</span>
                                                         </div>
                                                     })}
+
+                                                    <RecipeMiniFlow schedule=card_schedule />
 
                                                     <div class="row recipe-card-actions" style="margin-block-start: auto;">
                                                         <button
@@ -2187,6 +2190,47 @@ pub fn RecipesView(
 }
 
 #[component]
+fn RecipeMiniFlow(schedule: Vec<PourSchedulePoint>) -> impl IntoView {
+    let total = schedule.len();
+    view! {
+        <ol class="recipe-flow" aria-label="간단 추출 흐름">
+            {schedule
+                .into_iter()
+                .enumerate()
+                .map(|(idx, pt)| {
+                    let is_first = idx == 0;
+                    let is_last = idx + 1 == total;
+                    let water = format!("{}g", format_input_num(pt.water_g));
+                    let cum = format!("({}g)", format_input_num(pt.cumulative_water_g));
+                    let conn_label = (pt.interval_sec > 0 || !is_last)
+                        .then(|| format!("{}s", pt.interval_sec));
+                    view! {
+                        <li class="recipe-flow-item">
+                            <span class="recipe-flow-step">
+                                <span class="recipe-flow-water">{water}</span>
+                                {(!is_first).then(|| view! {
+                                    <span class="recipe-flow-cum">{cum}</span>
+                                })}
+                            </span>
+                            {conn_label.map(|sec| view! {
+                                <span class="recipe-flow-conn" aria-hidden="true">
+                                    <span class="recipe-flow-line"></span>
+                                    <span class="recipe-flow-sec">{sec}</span>
+                                    <span class="recipe-flow-arrow">"▸"</span>
+                                </span>
+                            })}
+                            {(is_last && pt.interval_sec > 0).then(|| view! {
+                                <span class="recipe-flow-finish">"완료"</span>
+                            })}
+                        </li>
+                    }
+                })
+                .collect_view()}
+        </ol>
+    }
+}
+
+#[component]
 fn PourTimeline(
     schedule: Vec<PourSchedulePoint>,
     is_switch: bool,
@@ -2209,9 +2253,15 @@ fn PourTimeline(
         ),
         None => format!("총 물량 {}g", format_input_num(total_water_g)),
     };
+    let is_wide_time = total_time_label.as_deref().is_some_and(|s| s.contains('~'));
+    let timeline_cls = if is_wide_time {
+        "pour-timeline pour-timeline-wide-time"
+    } else {
+        "pour-timeline"
+    };
     let total_steps = schedule.len();
     view! {
-        <ol class="pour-timeline" aria-label="추출 타임라인">
+        <ol class=timeline_cls aria-label="추출 타임라인">
             {active_ice.map(|ice| view! {
                 <li class="pour-timeline-item pour-timeline-prep">
                     <span class="pour-timeline-time">"준비"</span>

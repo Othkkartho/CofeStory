@@ -1,15 +1,66 @@
 pub mod error;
 pub mod routes;
 
+use std::fmt;
+use std::str::FromStr;
 use std::sync::Arc;
 
 use axum::Router;
+use axum::extract::DefaultBodyLimit;
 use axum::routing::{get, post, put};
 use cofestory_storage::{GoogleOAuthEndpoints, MemorySecretStore, SqliteRepository, SyncManager};
 use tower_http::cors::{Any, CorsLayer};
 use tower_http::trace::TraceLayer;
 
 use crate::routes::AppState;
+
+/// Runtime serving mode for `cofestory-server`, selected via `COFESTORY_SERVER_MODE`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum ServerMode {
+    /// Serves both the embedded Leptos WASM Web UI and `/api/*` REST endpoints.
+    #[default]
+    Web,
+    /// API-only headless server for native desktop/mobile apps (disables Web UI routes).
+    Api,
+}
+
+impl ServerMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Web => "web",
+            Self::Api => "api",
+        }
+    }
+
+    /// Reads `COFESTORY_SERVER_MODE` from the environment (defaults to [`Self::Web`]).
+    pub fn from_env() -> Result<Self, String> {
+        match std::env::var("COFESTORY_SERVER_MODE") {
+            Ok(raw) => raw.parse(),
+            Err(std::env::VarError::NotPresent) => Ok(Self::Web),
+            Err(err) => Err(format!("Failed to read COFESTORY_SERVER_MODE: {err}")),
+        }
+    }
+}
+
+impl fmt::Display for ServerMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for ServerMode {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "" | "web" | "web_server" | "webserver" | "full" => Ok(Self::Web),
+            "api" | "app" | "api_only" | "api-only" | "headless" => Ok(Self::Api),
+            other => Err(format!(
+                "Invalid COFESTORY_SERVER_MODE '{other}'. Expected 'web' or 'api' (alias: 'app')."
+            )),
+        }
+    }
+}
 
 /// Constructs the Axum router with an in-memory secret store (for tests and ephemeral use).
 pub fn build_router(repo: Arc<SqliteRepository>) -> Router {
@@ -18,19 +69,32 @@ pub fn build_router(repo: Arc<SqliteRepository>) -> Router {
         Arc::new(MemorySecretStore::new()),
         GoogleOAuthEndpoints::default(),
     ));
-    build_router_with_sync(repo, sync)
+    build_router_with_options(repo, sync, ServerMode::Web)
 }
 
-/// Constructs the Axum router with REST API endpoints, sync manager, and embedded WASM static fallback.
+/// Constructs the Axum router in default [`ServerMode::Web`] mode with REST API and embedded WASM UI.
 pub fn build_router_with_sync(repo: Arc<SqliteRepository>, sync: Arc<SyncManager>) -> Router {
-    let state = AppState { repo, sync };
+    build_router_with_options(repo, sync, ServerMode::Web)
+}
+
+/// Constructs the Axum router with explicit [`ServerMode`] (`web` or `api`).
+pub fn build_router_with_options(
+    repo: Arc<SqliteRepository>,
+    sync: Arc<SyncManager>,
+    server_mode: ServerMode,
+) -> Router {
+    let state = AppState {
+        repo,
+        sync,
+        server_mode,
+    };
 
     let cors = CorsLayer::new()
         .allow_origin(Any)
         .allow_methods(Any)
         .allow_headers(Any);
 
-    Router::new()
+    let router = Router::new()
         .route("/api/health", get(routes::health))
         .route(
             "/api/recipes",
@@ -76,6 +140,8 @@ pub fn build_router_with_sync(repo: Arc<SqliteRepository>, sync: Arc<SyncManager
             "/api/roasteries/{id}",
             put(routes::update_roastery).delete(routes::delete_roastery),
         )
+        .route("/api/db/export", get(routes::export_database))
+        .route("/api/db/import", post(routes::import_database))
         .route("/api/sync/export", get(routes::export_sync))
         .route("/api/sync/run", post(routes::run_sync))
         .route("/api/sync/trigger", post(routes::run_configured_sync))
@@ -96,8 +162,15 @@ pub fn build_router_with_sync(repo: Arc<SqliteRepository>, sync: Arc<SyncManager
         .route(
             "/api/sync/quota/override",
             post(routes::approve_quota_override),
-        )
-        .fallback(routes::static_handler)
+        );
+    let router = match server_mode {
+        ServerMode::Web => router.fallback(routes::static_handler),
+        ServerMode::Api => router.fallback(routes::api_only_fallback),
+    };
+
+    router
+        // Allow up to 64 MiB JSON payloads so DB backups and lossless bean images never hit Axum's 2 MiB default limit.
+        .layer(DefaultBodyLimit::max(64 * 1024 * 1024))
         .layer(cors)
         .layer(TraceLayer::new_for_http())
         .with_state(state)
@@ -255,6 +328,7 @@ mod tests {
             actual_coffee_g: 16.1,
             actual_water_g: 241.0,
             actual_yield_g: Some(208.0),
+            tds_percent: None,
             scores: CuppingScores {
                 aroma: 4.0,
                 acidity: 4.5,
@@ -262,6 +336,7 @@ mod tests {
                 bitterness: 2.0,
                 body: 3.5,
                 overall_score: 89.0,
+                ..CuppingScores::default()
             },
             tasting_notes: Some("Floral".to_string()),
             cupping_memo: Some("Clean cup".to_string()),
@@ -393,5 +468,188 @@ mod tests {
             .unwrap();
         let raw_bytes = res.into_body().collect().await.unwrap().to_bytes();
         assert!(!String::from_utf8_lossy(&raw_bytes).contains(secret));
+    }
+
+    #[tokio::test]
+    async fn api_db_export_and_import_supports_large_payloads_and_both_modes() {
+        let app = test_app().await;
+
+        // Seed a >3 MB lossless bean image to verify the 64 MiB body limit works end-to-end.
+        let large_img = format!("data:image/png;base64,{}", "A".repeat(3_200_000));
+        let bean_req = CreateBeanRequest {
+            name: "Large Image Bean".to_string(),
+            roastery: Some("Test Roaster".to_string()),
+            image_data_url: Some(large_img.clone()),
+            ..CreateBeanRequest::default()
+        };
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/beans")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(serde_json::to_vec(&bean_req).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::CREATED);
+
+        // Export from API
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/db/export")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let exported: cofestory_core::SyncSnapshot = read_json(res).await;
+        assert_eq!(exported.beans.len(), 1);
+        assert_eq!(
+            exported.beans[0].image_data_url.as_deref(),
+            Some(large_img.as_str())
+        );
+
+        // Import into a fresh server app via Merge then Replace
+        let target_app = test_app().await;
+        let merge_req = cofestory_core::DbImportRequest {
+            mode: cofestory_core::DbImportMode::Merge,
+            snapshot: exported.clone(),
+        };
+        let res = target_app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/db/import")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(serde_json::to_vec(&merge_req).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let merged_dto: cofestory_core::DbImportResultDto = read_json(res).await;
+        assert_eq!(merged_dto.mode, cofestory_core::DbImportMode::Merge);
+        assert_eq!(merged_dto.counts.beans, 1);
+
+        // Replace with empty snapshot clears data
+        let replace_req = cofestory_core::DbImportRequest {
+            mode: cofestory_core::DbImportMode::Replace,
+            snapshot: cofestory_core::SyncSnapshot::empty(chrono::Utc::now()),
+        };
+        let res = target_app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/db/import")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(serde_json::to_vec(&replace_req).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let replaced_dto: cofestory_core::DbImportResultDto = read_json(res).await;
+        assert_eq!(replaced_dto.mode, cofestory_core::DbImportMode::Replace);
+        assert_eq!(replaced_dto.counts.beans, 0);
+    }
+
+    #[test]
+    fn server_mode_parsing_accepts_web_and_api_aliases_and_rejects_invalid() {
+        for raw in ["", "web", "WEB", "web_server", "webserver", "full"] {
+            assert_eq!(raw.parse::<ServerMode>().unwrap(), ServerMode::Web);
+        }
+        for raw in ["api", "API", "app", "api_only", "api-only", "headless"] {
+            assert_eq!(raw.parse::<ServerMode>().unwrap(), ServerMode::Api);
+        }
+        assert!("bogus".parse::<ServerMode>().is_err());
+    }
+
+    #[tokio::test]
+    async fn server_web_mode_serves_ui_and_reports_web_health() {
+        let app = test_app().await;
+
+        let res = app
+            .clone()
+            .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let ct = res
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        assert!(ct.starts_with("text/html"), "expected HTML, got {ct}");
+
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/health")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let health: cofestory_core::HealthStatus = read_json(res).await;
+        assert_eq!(health.mode, "web");
+    }
+
+    #[tokio::test]
+    async fn server_api_mode_disables_web_ui_while_serving_app_api() {
+        let repo = Arc::new(SqliteRepository::connect_in_memory().await.unwrap());
+        let sync = Arc::new(SyncManager::new(
+            Arc::clone(&repo),
+            Arc::new(MemorySecretStore::new()),
+            GoogleOAuthEndpoints::default(),
+        ));
+        let app = build_router_with_options(repo, sync, ServerMode::Api);
+
+        for path in ["/", "/recipes"] {
+            let res = app
+                .clone()
+                .oneshot(Request::builder().uri(path).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(res.status(), StatusCode::NOT_FOUND);
+            let body: serde_json::Value = read_json(res).await;
+            assert_eq!(body.get("mode").and_then(|v| v.as_str()), Some("api"));
+        }
+
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/health")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let health: cofestory_core::HealthStatus = read_json(res).await;
+        assert_eq!(health.mode, "api");
+
+        for api_path in ["/api/recipes", "/api/db/export"] {
+            let res = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(api_path)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(res.status(), StatusCode::OK);
+        }
     }
 }

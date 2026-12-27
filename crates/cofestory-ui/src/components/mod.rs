@@ -1,11 +1,14 @@
 pub mod brew_timer;
+pub mod coffee_varieties;
 pub mod combobox;
 pub mod confirm_dialog;
 pub mod cupping_notes;
 pub mod date_input;
+pub mod decimal_input;
 pub mod flavor_wheel;
 pub mod inventory;
 pub mod radar_chart;
 pub mod recipes;
 pub mod roastery_combobox;
+pub mod sensory_lexicon;
 pub mod settings;

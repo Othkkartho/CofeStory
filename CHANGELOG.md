@@ -5,6 +5,56 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.6] - 2026-12-27
+
+### Added
+- **Reorganized navigation (`브루잉` / `관리` / `유틸` / `설정`)**:
+  - Grouped `레시피`, `타이머`, and **`브루잉 노트`** (renamed from `커피 노트`) under a collapsible **`브루잉`** section.
+  - Renamed `기물/원두` to **`관리`** (`기물 관리`, `원두 관리`).
+  - Added a collapsible **`유틸`** section containing **`플레이버 휠`** and the new **`커피 품종`** catalog view.
+  - Updated mobile bottom navigation (`<= 820px`) to a clean 4×2 grid for all 8 leaf tabs without horizontal overflow.
+- **Coffee Varieties catalog (`커피 품종`)**:
+  - Interactive SVG genetic lineage overview modeled on the World Coffee Research (WCR) Coffee Varieties Catalog (`Arabica`, `Robusta`, `C. eugenioides`, `C. congensis` groups).
+  - Search and filter by species and genetic group; clicking a variety opens its verified WCR profile page (`https://varieties.worldcoffeeresearch.org/varieties/<slug>`) or catalog page for chart-only breeding accessions, with explicit WCR source attribution.
+- **WCR Sensory Lexicon v2.0 detail view in Flavor Wheel**:
+  - Embedded all 85 descriptors from the official WCR Sensory Lexicon v2.0 PDF (definition, `Reference`, `Intensity`, `Preparation` rows) inside a responsive container-query table (`@container (width < 520px)` stacked layout) with source attribution.
+- **Native external URL opener (`open_external_url`)**:
+  - Added a validated `http://`/`https://` `open_external_url` Tauri IPC command (using `open`) and web `window.open` fallback so links work reliably inside Tauri WebView2 (Flavor Wheel, Coffee Varieties, and Bean purchase links).
+- **Brewing Note TDS & automatic Extraction Yield (`수율`)**:
+  - Added optional `tds_percent` and auto-computed, persisted `extraction_yield_percent` (`0011_v0_2_6_brewing_note_tds_ey.sql`) using `수율(%) = 최종 추출량(g) × 농도(%) / 원두(g)`.
+  - Added `format_extraction_yield` (up to 2 decimal places, dropping trailing zero on the 2nd decimal place, e.g. `20.27%`, `20.3%`, `20.0%`).
+- **Dual Brewing Note Evaluation Systems (`기존 점수 체계` & `CoE 맛 평가 기준`)**:
+  - Added `ScoreSystem` (`standard` / `coe`) and `CoeScores` (8 criteria `0..=8` with descriptions and auto-calculated `종합점수 = 8항목 합계 + 기본 36점`) to `cofestory-core`, backward-compatible with existing notes.
+  - Extended `RadarChart` to render both 5-axis Standard pentagons and 8-axis CoE octagons with non-clipping label anchors.
+  - Added a default evaluation system selector in Settings (persisted via `localStorage`).
+- **Compact Recipe Card Pour-Flow Strip (`RecipeMiniFlow`)**:
+  - Added a concise, scannable horizontal flow strip on Recipe cards (e.g., `45g ─ 45s ▸ 60g (105g) ─ 45s ▸ ...`).
+
+### Changed
+- **Flavor Wheel UX**: removed the `선택한 향미 노트 (참고용)` panel and updated the external link to [World Coffee Research | Sensory Lexicon](https://worldcoffeeresearch.org/resources/sensory-lexicon).
+- **Brewing Note terminology**: renamed `커피 노트` to `브루잉 노트` across sidebar, headers, buttons, dialogs, timer CTA, and toast messages.
+- **Precision decimal inputs (`DecimalInput`)**: replaced `<input type="number">` for Brewing Note `커피 양`, `물량`, `최종 추출량` (1 decimal place, `±0.1` steppers) and `농도 · TDS (%)` (2 decimal places, `±0.01` steppers) so typing decimals works reliably in WebView2.
+- **Coffee Varieties lineage UX**: made `C. arabica` and `C. canephora` hub circles clickable, auto-scrolled to the search section on selection, and split all bundled series (`ET`, `BP`, `INIFAP`, `TR`, `BRS`, `KR-1~10`, `Roubi 1~10`) into individual variety cards.
+- **Korean Sensory Lexicon**: translated all 85 WCR Sensory Lexicon definitions and reference tables (`기준 시료` / `강도` / `준비 방법`) into Korean with an optional collapsible `"WCR 영문 원문 보기"` section.
+- **Bean management labels**: renamed `원두 이미지` → `제품 이미지` and `링크` → `제품 링크`.
+- **Database export save-location picker**: added destination selection on DB export — native OS Save File dialog (`tauri-plugin-dialog`) in Desktop App mode and File System Access API (`showSaveFilePicker`) in Web mode with `<a download>` fallback.
+
+### Fixed
+- **Recipe Pour Timeline left-edge alignment**: aligned `.pour-timeline-time` (`00:00`, `준비`, `추출 완료`) flush-left beneath the `추출 타임라인` heading (with a wider column automatically applied when total time is a range such as `02:20~02:45`).
+
+## [0.2.5] - 2026-12-27
+
+### Added
+- **Portable database Export / Import across all execution modes (`Standalone App / Local SQLite`, `Web Server`, `Remote NAS`)**:
+  - Added `DbImportMode` (`Merge` LWW / `Replace` atomic restore), `DbSnapshotCounts`, `DbImportRequest`, `DbImportResultDto`, schema version validation (`1..=3`), entity validation, and referential integrity checks (`OrphanCuppingNote`) in `cofestory-core`.
+  - Added `replace_snapshot` and `import_database` to `StorageRepository` / `SqliteRepository`, sharing a single transactional `upsert_snapshot_in_tx` helper and never exporting or overwriting local `sync_settings` or OS keychain secrets.
+  - Added Axum endpoints (`GET /api/db/export`, `POST /api/db/import`) with a **`64 MiB` `DefaultBodyLimit`** (preventing failures on backups containing lossless bean images >2 MiB) and Tauri IPC commands (`export_database`, `import_database`).
+  - Added a dedicated **"데이터베이스 내보내기 / 가져오기 (Import / Export)"** card in Settings displaying the active target mode pill, live record counts, JSON file export download (`cofestory-db-{local|web|remote}-{timestamp}.json`), backup file preview & validation, `Merge`/`Replace` selector, and a `ConfirmDialog` for `Replace` naming the active target mode.
+- **Configurable Linux / Docker server mode (`COFESTORY_SERVER_MODE`)**:
+  - Added `ServerMode` (`web` default / `api` with aliases `app`, `api_only`, `api-only`, `headless`) to `cofestory-server`. In `api` mode, `/api/*` endpoints remain fully active for native desktop/mobile apps while non-API routes return a clear HTTP `404` JSON response.
+  - Added graceful `SIGTERM`/`SIGINT` shutdown (`sync_on_exit_if_enabled` timeout flush) and friendly server mode labels in Settings (`웹 서버 + API (web)` / `앱 전용 API 서버 (api)`).
+  - Updated `docker/Dockerfile` (`rust:1-bookworm`, explicit `--features web` UI build, `HEALTHCHECK`), and added `.dockerignore`, `docker/docker-compose.yml`, and `docker/.env.example`.
+
 ## [0.2.4] - 2026-12-26
 
 ### Added
