@@ -591,10 +591,18 @@ pub fn SettingsView(
                     <h2 class="card-title">"실행 모드 / 원격 NAS 서버"</h2>
                     <span class="mode-pill">{move || api.get().mode().label()}</span>
                 </div>
-                {move || health.get().map(|h| view! {
-                    <p class="card-meta" style="margin: 0;">
-                        {format!("연결됨: {} v{} ({})", h.service, h.version, h.mode)}
-                    </p>
+                {move || health.get().map(|h| {
+                    let mode_label = match h.mode.as_str() {
+                        "tauri" => "로컬 앱 (Tauri)",
+                        "web" => "웹 서버 + API (web)",
+                        "api" => "앱 전용 API 서버 (api)",
+                        other => other,
+                    };
+                    view! {
+                        <p class="card-meta" style="margin: 0;">
+                            {format!("연결됨: {} v{} ({mode_label})", h.service, h.version)}
+                        </p>
+                    }
                 })}
                 <div class="field">
                     <label for="remote-nas-url">"원격 CofeStory 서버 주소 (선택)"</label>

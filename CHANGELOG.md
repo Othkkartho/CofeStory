@@ -13,6 +13,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Added `replace_snapshot` and `import_database` to `StorageRepository` / `SqliteRepository`, sharing a single transactional `upsert_snapshot_in_tx` helper and never exporting or overwriting local `sync_settings` or OS keychain secrets.
   - Added Axum endpoints (`GET /api/db/export`, `POST /api/db/import`) with a **`64 MiB` `DefaultBodyLimit`** (preventing failures on backups containing lossless bean images >2 MiB) and Tauri IPC commands (`export_database`, `import_database`).
   - Added a dedicated **"데이터베이스 내보내기 / 가져오기 (Import / Export)"** card in Settings displaying the active target mode pill, live record counts, JSON file export download (`cofestory-db-{local|web|remote}-{timestamp}.json`), backup file preview & validation, `Merge`/`Replace` selector, and a `ConfirmDialog` for `Replace` naming the active target mode.
+- **Configurable Linux / Docker server mode (`COFESTORY_SERVER_MODE`)**:
+  - Added `ServerMode` (`web` default / `api` with aliases `app`, `api_only`, `api-only`, `headless`) to `cofestory-server`. In `api` mode, `/api/*` endpoints remain fully active for native desktop/mobile apps while non-API routes return a clear HTTP `404` JSON response.
+  - Added graceful `SIGTERM`/`SIGINT` shutdown (`sync_on_exit_if_enabled` timeout flush) and friendly server mode labels in Settings (`웹 서버 + API (web)` / `앱 전용 API 서버 (api)`).
+  - Updated `docker/Dockerfile` (`rust:1-bookworm`, explicit `--features web` UI build, `HEALTHCHECK`), and added `.dockerignore`, `docker/docker-compose.yml`, and `docker/.env.example`.
 
 ## [0.2.4] - 2026-12-26
 

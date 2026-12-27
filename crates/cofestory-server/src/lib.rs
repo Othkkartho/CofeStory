@@ -1,6 +1,8 @@
 pub mod error;
 pub mod routes;
 
+use std::fmt;
+use std::str::FromStr;
 use std::sync::Arc;
 
 use axum::Router;
@@ -12,6 +14,54 @@ use tower_http::trace::TraceLayer;
 
 use crate::routes::AppState;
 
+/// Runtime serving mode for `cofestory-server`, selected via `COFESTORY_SERVER_MODE`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum ServerMode {
+    /// Serves both the embedded Leptos WASM Web UI and `/api/*` REST endpoints.
+    #[default]
+    Web,
+    /// API-only headless server for native desktop/mobile apps (disables Web UI routes).
+    Api,
+}
+
+impl ServerMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Web => "web",
+            Self::Api => "api",
+        }
+    }
+
+    /// Reads `COFESTORY_SERVER_MODE` from the environment (defaults to [`Self::Web`]).
+    pub fn from_env() -> Result<Self, String> {
+        match std::env::var("COFESTORY_SERVER_MODE") {
+            Ok(raw) => raw.parse(),
+            Err(std::env::VarError::NotPresent) => Ok(Self::Web),
+            Err(err) => Err(format!("Failed to read COFESTORY_SERVER_MODE: {err}")),
+        }
+    }
+}
+
+impl fmt::Display for ServerMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for ServerMode {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "" | "web" | "web_server" | "webserver" | "full" => Ok(Self::Web),
+            "api" | "app" | "api_only" | "api-only" | "headless" => Ok(Self::Api),
+            other => Err(format!(
+                "Invalid COFESTORY_SERVER_MODE '{other}'. Expected 'web' or 'api' (alias: 'app')."
+            )),
+        }
+    }
+}
+
 /// Constructs the Axum router with an in-memory secret store (for tests and ephemeral use).
 pub fn build_router(repo: Arc<SqliteRepository>) -> Router {
     let sync = Arc::new(SyncManager::new(
@@ -19,19 +69,32 @@ pub fn build_router(repo: Arc<SqliteRepository>) -> Router {
         Arc::new(MemorySecretStore::new()),
         GoogleOAuthEndpoints::default(),
     ));
-    build_router_with_sync(repo, sync)
+    build_router_with_options(repo, sync, ServerMode::Web)
 }
 
-/// Constructs the Axum router with REST API endpoints, sync manager, and embedded WASM static fallback.
+/// Constructs the Axum router in default [`ServerMode::Web`] mode with REST API and embedded WASM UI.
 pub fn build_router_with_sync(repo: Arc<SqliteRepository>, sync: Arc<SyncManager>) -> Router {
-    let state = AppState { repo, sync };
+    build_router_with_options(repo, sync, ServerMode::Web)
+}
+
+/// Constructs the Axum router with explicit [`ServerMode`] (`web` or `api`).
+pub fn build_router_with_options(
+    repo: Arc<SqliteRepository>,
+    sync: Arc<SyncManager>,
+    server_mode: ServerMode,
+) -> Router {
+    let state = AppState {
+        repo,
+        sync,
+        server_mode,
+    };
 
     let cors = CorsLayer::new()
         .allow_origin(Any)
         .allow_methods(Any)
         .allow_headers(Any);
 
-    Router::new()
+    let router = Router::new()
         .route("/api/health", get(routes::health))
         .route(
             "/api/recipes",
@@ -99,8 +162,13 @@ pub fn build_router_with_sync(repo: Arc<SqliteRepository>, sync: Arc<SyncManager
         .route(
             "/api/sync/quota/override",
             post(routes::approve_quota_override),
-        )
-        .fallback(routes::static_handler)
+        );
+    let router = match server_mode {
+        ServerMode::Web => router.fallback(routes::static_handler),
+        ServerMode::Api => router.fallback(routes::api_only_fallback),
+    };
+
+    router
         // Allow up to 64 MiB JSON payloads so DB backups and lossless bean images never hit Axum's 2 MiB default limit.
         .layer(DefaultBodyLimit::max(64 * 1024 * 1024))
         .layer(cors)
@@ -489,5 +557,97 @@ mod tests {
         let replaced_dto: cofestory_core::DbImportResultDto = read_json(res).await;
         assert_eq!(replaced_dto.mode, cofestory_core::DbImportMode::Replace);
         assert_eq!(replaced_dto.counts.beans, 0);
+    }
+
+    #[test]
+    fn server_mode_parsing_accepts_web_and_api_aliases_and_rejects_invalid() {
+        for raw in ["", "web", "WEB", "web_server", "webserver", "full"] {
+            assert_eq!(raw.parse::<ServerMode>().unwrap(), ServerMode::Web);
+        }
+        for raw in ["api", "API", "app", "api_only", "api-only", "headless"] {
+            assert_eq!(raw.parse::<ServerMode>().unwrap(), ServerMode::Api);
+        }
+        assert!("bogus".parse::<ServerMode>().is_err());
+    }
+
+    #[tokio::test]
+    async fn server_web_mode_serves_ui_and_reports_web_health() {
+        let app = test_app().await;
+
+        let res = app
+            .clone()
+            .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let ct = res
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        assert!(ct.starts_with("text/html"), "expected HTML, got {ct}");
+
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/health")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let health: cofestory_core::HealthStatus = read_json(res).await;
+        assert_eq!(health.mode, "web");
+    }
+
+    #[tokio::test]
+    async fn server_api_mode_disables_web_ui_while_serving_app_api() {
+        let repo = Arc::new(SqliteRepository::connect_in_memory().await.unwrap());
+        let sync = Arc::new(SyncManager::new(
+            Arc::clone(&repo),
+            Arc::new(MemorySecretStore::new()),
+            GoogleOAuthEndpoints::default(),
+        ));
+        let app = build_router_with_options(repo, sync, ServerMode::Api);
+
+        for path in ["/", "/recipes"] {
+            let res = app
+                .clone()
+                .oneshot(Request::builder().uri(path).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(res.status(), StatusCode::NOT_FOUND);
+            let body: serde_json::Value = read_json(res).await;
+            assert_eq!(body.get("mode").and_then(|v| v.as_str()), Some("api"));
+        }
+
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/health")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let health: cofestory_core::HealthStatus = read_json(res).await;
+        assert_eq!(health.mode, "api");
+
+        for api_path in ["/api/recipes", "/api/db/export"] {
+            let res = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(api_path)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(res.status(), StatusCode::OK);
+        }
     }
 }

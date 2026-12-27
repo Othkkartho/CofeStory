@@ -258,7 +258,13 @@ GitHub Actions로 PR 검증(CI) 및 `main` 브랜치 병합 시 릴리즈 빌드
 | **Windows** | `cargo tauri build --target x86_64-pc-windows-msvc` | `.msi`, `.zip` |
 | **Android** | `cargo tauri android build` | `.apk` |
 | **iOS** | `cargo tauri ios build` | `.ipa` (macOS 러너 + 서명 필요) |
-| **NAS / Web** | `docker build -f docker/Dockerfile` (`linux/amd64`, `linux/arm64`) | Docker Image / Server 바이너리 |
+| **NAS / Web** | `docker build -f docker/Dockerfile` (`linux/amd64`, `linux/arm64`) | Docker Image / Server 바이너리 (`COFESTORY_SERVER_MODE=web` 또는 `api`/`app`) |
+
+**서버 실행 모드 환경 변수 (`COFESTORY_SERVER_MODE`):**
+
+* `web` (기본값): 내장 Leptos WASM 웹 UI와 `/api/*` REST API를 함께 서빙합니다 (웹 브라우저 접속 및 앱 원격 연결 모두 지원).
+* `api` (별칭: `app`, `api_only`, `api-only`, `headless`): 네이티브 데스크톱/모바일 앱 전용 API 서버로 동작하며, 웹 UI(`/`, SPA 폴백) 요청에는 `404 Not Found` JSON 안내를 반환합니다.
+* Docker Compose 배포는 `docker/docker-compose.yml`과 `docker/.env.example`을 기본으로 제공하며, `SIGTERM`/`SIGINT` 종료 시 `OnExit` 동기화 플러시를 수행합니다.
 
 ---
 

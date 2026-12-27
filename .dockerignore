@@ -1,0 +1,11 @@
+.git
+.github
+.agents
+target
+data
+crates/cofestory-ui/dist
+*.db
+*.db-wal
+*.db-shm
+*.log
+docker/.env

@@ -6,9 +6,16 @@ services:
     container_name: cofestory-server
     restart: unless-stopped
     ports:
-      - "3000:3000"
-    environment:
-      COFESTORY_BIND: "0.0.0.0:3000"
-      COFESTORY_DB_PATH: "/data/cofestory.db"
+      - "${COFESTORY_PORT:-3000}:3000"
     volumes:
-      - ./data:/data
+      - "${COFESTORY_DATA_DIR:-./data}:/data"
+    environment:
+      COFESTORY_BIND: 0.0.0.0:3000
+      COFESTORY_DB_PATH: /data/cofestory.db
+      # web: 웹 UI + API 서버 (브라우저 접속 + 앱 연동 모두 가능)
+      # api (별칭: app): 앱 전용 API 서버 (웹 UI 비활성화, 데스크톱/모바일 앱에서 원격 연결)
+      COFESTORY_SERVER_MODE: "${COFESTORY_SERVER_MODE:-web}"
+      RUST_LOG: "${RUST_LOG:-cofestory_server=info,tower_http=info}"
+      # 선택: Google Drive (drive.appdata) 환경변수 자격 증명 사용 시 주석 해제
+      # COFESTORY_GOOGLE_CLIENT_ID: ""
+      # COFESTORY_GOOGLE_CLIENT_SECRET: ""
