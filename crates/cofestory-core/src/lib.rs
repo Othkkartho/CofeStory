@@ -24,9 +24,10 @@ pub use recipe::{
 };
 pub use roastery::{CreateRoasteryRequest, Roastery, UpdateRoasteryRequest};
 pub use sync::{
-    CloudBackendConfig, GoogleDriveAuthStatus, HealthStatus, QuotaOverrideRequest,
-    SaveGoogleCredentialsRequest, SyncMergeReport, SyncOverviewDto, SyncQuotaState, SyncResultDto,
-    SyncSettings, SyncSnapshot, SyncTriggerMode, UpdateSyncSettingsRequest, merge_lww,
+    CloudBackendConfig, DbImportMode, DbImportRequest, DbImportResultDto, DbSnapshotCounts,
+    GoogleDriveAuthStatus, HealthStatus, QuotaOverrideRequest, SaveGoogleCredentialsRequest,
+    SyncMergeReport, SyncOverviewDto, SyncQuotaState, SyncResultDto, SyncSettings, SyncSnapshot,
+    SyncTriggerMode, UpdateSyncSettingsRequest, merge_lww,
 };
 
 #[cfg(test)]
@@ -1104,5 +1105,94 @@ mod tests {
         assert_eq!(unset.total_time_min_sec, None);
         assert_eq!(unset.intervals_total_sec(), None);
         assert_eq!(unset.pour_summary(), "3차 | 물: 90-80-80g | 간격: 40-40초");
+    }
+
+    #[test]
+    fn db_import_mode_counts_and_snapshot_validation() {
+        for mode in DbImportMode::all() {
+            assert_eq!(mode.as_str().parse::<DbImportMode>().unwrap(), mode);
+        }
+        assert!(matches!(
+            "unknown".parse::<DbImportMode>(),
+            Err(CoreError::InvalidImportMode { .. })
+        ));
+
+        let now = sample_time();
+        let recipe = sample_recipe(now);
+        let mut deleted_recipe = sample_recipe(now);
+        deleted_recipe.soft_delete(now);
+
+        let note = CuppingNote::from_create_request(
+            CreateCuppingNoteRequest {
+                recipe_id: recipe.id,
+                brewed_at: Some(now),
+                consumed_date: None,
+                bean_id: None,
+                bean_name: "Kenya AA".to_string(),
+                roastery: None,
+                roast_date: None,
+                roast_level: RoastLevel::Light,
+                actual_grinder: None,
+                actual_filter: None,
+                grinder_setting: "24 clicks".to_string(),
+                actual_micron: None,
+                water_temp_c: 93.0,
+                total_time_sec: None,
+                actual_coffee_g: 16.0,
+                actual_water_g: 240.0,
+                actual_yield_g: None,
+                scores: CuppingScores::default(),
+                tasting_notes: None,
+                cupping_memo: None,
+            },
+            now,
+        )
+        .unwrap();
+
+        let mut snap = SyncSnapshot::empty(now);
+        snap.recipes.push(recipe.clone());
+        snap.recipes.push(deleted_recipe);
+        snap.cupping_notes.push(note.clone());
+
+        let counts = snap.counts();
+        assert_eq!(counts.recipes, 1);
+        assert_eq!(counts.cupping_notes, 1);
+        assert_eq!(counts.tombstones, 1);
+        assert!(snap.validate_schema_and_entities().is_ok());
+        assert!(snap.validate_referential_integrity().is_ok());
+
+        // Unsupported schema versions
+        let mut bad_zero = snap.clone();
+        bad_zero.schema_version = 0;
+        assert!(matches!(
+            bad_zero.validate_schema_and_entities(),
+            Err(CoreError::UnsupportedSnapshotSchema { version: 0, .. })
+        ));
+
+        let mut bad_future = snap.clone();
+        bad_future.schema_version = 99;
+        assert!(matches!(
+            bad_future.validate_schema_and_entities(),
+            Err(CoreError::UnsupportedSnapshotSchema { version: 99, .. })
+        ));
+
+        // Invalid active entity rejected
+        let mut bad_entity = snap.clone();
+        bad_entity.recipes[0].ref_coffee_g = -5.0;
+        assert!(matches!(
+            bad_entity.validate_schema_and_entities(),
+            Err(CoreError::NonPositiveValue {
+                field: "ref_coffee_g",
+                ..
+            })
+        ));
+
+        // Orphan cupping note rejected
+        let mut orphan_snap = SyncSnapshot::empty(now);
+        orphan_snap.cupping_notes.push(note);
+        assert!(matches!(
+            orphan_snap.validate_referential_integrity(),
+            Err(CoreError::OrphanCuppingNote { .. })
+        ));
     }
 }

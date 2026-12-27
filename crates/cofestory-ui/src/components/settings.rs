@@ -1,22 +1,38 @@
 use cofestory_core::{
-    CloudBackendConfig, HealthStatus, QuotaOverrideRequest, SaveGoogleCredentialsRequest,
-    SyncOverviewDto, SyncResultDto, SyncTriggerMode, UpdateSyncSettingsRequest,
+    CloudBackendConfig, DbImportMode, DbImportRequest, DbImportResultDto, DbSnapshotCounts,
+    HealthStatus, QuotaOverrideRequest, SaveGoogleCredentialsRequest, SyncOverviewDto,
+    SyncResultDto, SyncSnapshot, SyncTriggerMode, UpdateSyncSettingsRequest,
 };
 use leptos::prelude::*;
 
 use crate::api::{
-    ApiClient, apply_theme_preference, read_remote_url, read_theme_preference, write_remote_url,
+    ApiClient, apply_theme_preference, read_remote_url, read_theme_preference,
+    trigger_json_download, write_remote_url,
 };
+use crate::components::confirm_dialog::ConfirmDialog;
 
 #[component]
 pub fn SettingsView(
     api: RwSignal<ApiClient>,
     health: RwSignal<Option<HealthStatus>>,
+    db_counts: Signal<DbSnapshotCounts>,
     on_mode_changed: Callback<()>,
     on_notify: Callback<(String, bool)>,
 ) -> impl IntoView {
     let theme = RwSignal::new(read_theme_preference());
     let remote_url = RwSignal::new(read_remote_url().unwrap_or_default());
+
+    let db_exporting = RwSignal::new(false);
+    let db_importing = RwSignal::new(false);
+    let import_mode = RwSignal::new(DbImportMode::Merge);
+    let import_file_ref = NodeRef::<leptos::html::Input>::new();
+    let import_filename = RwSignal::new(Option::<String>::None);
+    let pending_import = RwSignal::new(Option::<SyncSnapshot>::None);
+    let import_error = RwSignal::new(Option::<String>::None);
+    let last_import = RwSignal::new(Option::<DbImportResultDto>::None);
+    let (replace_confirm_open, set_replace_confirm_open) = signal(false);
+    let (replace_confirm_title, set_replace_confirm_title) = signal(String::new());
+    let (replace_confirm_message, set_replace_confirm_message) = signal(String::new());
 
     let sync_overview = RwSignal::new(Option::<SyncOverviewDto>::None);
     let trigger_mode = RwSignal::new(SyncTriggerMode::Manual);
@@ -53,7 +69,191 @@ pub fn SettingsView(
 
     Effect::new(move |_| {
         let _ = api.get();
+        let _ = last_import.try_set(None);
         load_overview();
+    });
+
+    let clear_import_selection = move || {
+        let _ = import_filename.try_set(None);
+        let _ = pending_import.try_set(None);
+        let _ = import_error.try_set(None);
+        if let Some(el) = import_file_ref.get() {
+            let input: &web_sys::HtmlInputElement = &el;
+            input.set_value("");
+        }
+    };
+
+    let on_export_db = move |_| {
+        if db_exporting.get_untracked() {
+            return;
+        }
+        let client = api.get_untracked();
+        let mode_slug = client.mode().file_slug();
+        let mode_label = client.mode().label();
+        db_exporting.set(true);
+        leptos::task::spawn_local(async move {
+            let res = client.export_database().await;
+            let _ = db_exporting.try_set(false);
+            match res {
+                Ok(snapshot) => {
+                    let counts = snapshot.counts();
+                    match serde_json::to_string_pretty(&snapshot) {
+                        Ok(json) => {
+                            let filename = format!(
+                                "cofestory-db-{mode_slug}-{}.json",
+                                chrono::Utc::now().format("%Y%m%d-%H%M%S")
+                            );
+                            match trigger_json_download(&filename, &json) {
+                                Ok(()) => {
+                                    on_notify.run((
+                                        format!(
+                                            "[{mode_label}] 내보내기 완료 ({filename}): 레시피 {} · 노트 {} · 기물 {} · 원두 {} · 로스터리 {}",
+                                            counts.recipes,
+                                            counts.cupping_notes,
+                                            counts.equipment,
+                                            counts.beans,
+                                            counts.roasteries
+                                        ),
+                                        false,
+                                    ));
+                                }
+                                Err(err) => on_notify.run((err, true)),
+                            }
+                        }
+                        Err(err) => on_notify.run((format!("JSON 직렬화 실패: {err}"), true)),
+                    }
+                }
+                Err(err) => on_notify.run((err, true)),
+            }
+        });
+    };
+
+    let on_import_file_change = move |_ev: leptos::ev::Event| {
+        #[cfg(target_arch = "wasm32")]
+        {
+            use wasm_bindgen::JsCast;
+            use wasm_bindgen::closure::Closure;
+
+            let _ = import_error.try_set(None);
+            let _ = pending_import.try_set(None);
+            let _ = import_filename.try_set(None);
+
+            let Some(input) = import_file_ref.get() else {
+                return;
+            };
+            let Some(files) = input.files() else {
+                return;
+            };
+            let Some(file) = files.get(0) else {
+                return;
+            };
+            let fname = file.name();
+            let _ = import_filename.try_set(Some(fname));
+
+            let Ok(reader) = web_sys::FileReader::new() else {
+                let _ =
+                    import_error.try_set(Some("FileReader를 초기화할 수 없습니다.".to_string()));
+                return;
+            };
+            let reader_for_load = reader.clone();
+            let on_load = Closure::once_into_js(move |_: web_sys::Event| {
+                let text = reader_for_load
+                    .result()
+                    .ok()
+                    .and_then(|v| v.as_string())
+                    .unwrap_or_default();
+                match serde_json::from_str::<SyncSnapshot>(&text) {
+                    Ok(snapshot) => match snapshot.validate_schema_and_entities() {
+                        Ok(()) => {
+                            let _ = pending_import.try_set(Some(snapshot));
+                            let _ = import_error.try_set(None);
+                        }
+                        Err(err) => {
+                            let _ = pending_import.try_set(None);
+                            let _ =
+                                import_error.try_set(Some(format!("백업 파일 검증 실패: {err}")));
+                        }
+                    },
+                    Err(err) => {
+                        let _ = pending_import.try_set(None);
+                        let _ = import_error.try_set(Some(format!(
+                            "올바른 CofeStory JSON 백업이 아닙니다: {err}"
+                        )));
+                    }
+                }
+            });
+            reader.set_onload(Some(on_load.as_ref().unchecked_ref()));
+            if let Err(err) = reader.read_as_text(&file) {
+                let _ = import_error.try_set(Some(format!("파일 읽기 실패: {err:?}")));
+            }
+        }
+    };
+
+    let execute_import = move |mode: DbImportMode| {
+        if db_importing.get_untracked() {
+            return;
+        }
+        let Some(snapshot) = pending_import.get_untracked() else {
+            on_notify.run((
+                "먼저 유효한 백업 JSON 파일을 선택해 주세요.".to_string(),
+                true,
+            ));
+            return;
+        };
+        let client = api.get_untracked();
+        let target_label = client.mode().label();
+        db_importing.set(true);
+        leptos::task::spawn_local(async move {
+            let res = client
+                .import_database(&DbImportRequest { mode, snapshot })
+                .await;
+            let _ = db_importing.try_set(false);
+            match res {
+                Ok(dto) => {
+                    let msg = format!(
+                        "[{target_label}] {} 완료: 레시피 {} · 노트 {} · 기물 {} · 원두 {} · 로스터리 {}",
+                        dto.mode.label_ko(),
+                        dto.counts.recipes,
+                        dto.counts.cupping_notes,
+                        dto.counts.equipment,
+                        dto.counts.beans,
+                        dto.counts.roasteries
+                    );
+                    let _ = last_import.try_set(Some(dto));
+                    clear_import_selection();
+                    load_overview();
+                    on_mode_changed.run(());
+                    on_notify.run((msg, false));
+                }
+                Err(err) => on_notify.run((err, true)),
+            }
+        });
+    };
+
+    let on_click_import = move |_| {
+        if pending_import.get_untracked().is_none() || db_importing.get_untracked() {
+            return;
+        }
+        let mode = import_mode.get_untracked();
+        if mode == DbImportMode::Replace {
+            let target_label = api.get_untracked().mode().label();
+            set_replace_confirm_title.set("데이터베이스 전체 덮어쓰기".to_string());
+            set_replace_confirm_message.set(format!(
+                "현재 연결된 대상 [{target_label}]의 기존 데이터(레시피·커피 노트·기물·원두·로스터리)를 모두 삭제하고 선택한 백업 파일로 복원합니다. (로컬 동기화 설정과 보안 자격 증명은 유지됩니다.) 계속하시겠습니까?"
+            ));
+            set_replace_confirm_open.set(true);
+        } else {
+            execute_import(DbImportMode::Merge);
+        }
+    };
+
+    let on_confirm_replace = Callback::new(move |()| {
+        set_replace_confirm_open.set(false);
+        execute_import(DbImportMode::Replace);
+    });
+
+    let on_cancel_replace = Callback::new(move |()| {
+        set_replace_confirm_open.set(false);
     });
 
     let open_override_dialog = move |_| {
@@ -425,6 +625,154 @@ pub fn SettingsView(
                     </button>
                 </div>
             </form>
+
+            // Portable Database Export / Import (follows active execution mode)
+            <div class="card stack">
+                <div class="row-between" style="flex-wrap: wrap; gap: 0.5rem;">
+                    <h2 class="card-title">"데이터베이스 내보내기 / 가져오기 (Import / Export)"</h2>
+                    <span id="db-target-mode-pill" class="mode-pill">
+                        {move || format!("현재 대상: {}", api.get().mode().label())}
+                    </span>
+                </div>
+
+                <p class="card-meta" style="margin: 0;">
+                    "현재 실행 모드(로컬 앱 / 웹 서버 / 원격 NAS)의 전체 데이터(레시피, 커피 노트, 기물, 원두·원본 이미지, 로스터리, 삭제 이력)를 JSON 백업 파일로 내보내거나 가져옵니다. 동기화 설정 및 보안 자격 증명은 파일에 포함되거나 덮어쓰이지 않습니다."
+                </p>
+
+                <div class="metric-strip" aria-label="현재 연결된 데이터베이스 현황">
+                    {move || {
+                        let c = db_counts.get();
+                        view! {
+                            <span class="metric-chip">{format!("레시피 {}", c.recipes)}</span>
+                            <span class="metric-chip">{format!("커피 노트 {}", c.cupping_notes)}</span>
+                            <span class="metric-chip">{format!("기물 {}", c.equipment)}</span>
+                            <span class="metric-chip">{format!("원두 {}", c.beans)}</span>
+                            <span class="metric-chip">{format!("로스터리 {}", c.roasteries)}</span>
+                        }
+                    }}
+                </div>
+
+                <div class="row" style="flex-wrap: wrap;">
+                    <button
+                        id="btn-db-export"
+                        type="button"
+                        class="btn btn-primary"
+                        disabled=move || db_exporting.get()
+                        on:click=on_export_db
+                    >
+                        {move || if db_exporting.get() { "내보내는 중..." } else { "현재 DB 내보내기 (JSON)" }}
+                    </button>
+                </div>
+
+                <div class="sub-panel stack" style="gap: 0.75rem;">
+                    <strong>"백업 파일 가져오기"</strong>
+                    <fieldset class="roast-fieldset">
+                        <legend>"가져오기 방식"</legend>
+                        <div class="radio-group">
+                            {DbImportMode::all()
+                                .into_iter()
+                                .map(|mode| {
+                                    let id = format!("db-import-mode-{}", mode.as_str());
+                                    view! {
+                                        <label class="radio-option" for=id.clone()>
+                                            <input
+                                                id=id.clone()
+                                                type="radio"
+                                                name="db_import_mode"
+                                                value=mode.as_str()
+                                                prop:checked=move || import_mode.get() == mode
+                                                on:change=move |_| import_mode.set(mode)
+                                            />
+                                            <span>{mode.label_ko()}</span>
+                                        </label>
+                                    }
+                                })
+                                .collect_view()}
+                        </div>
+                    </fieldset>
+
+                    <div class="field">
+                        <label for="db-import-file">"JSON 백업 파일 선택"</label>
+                        <div class="file-input-row">
+                            <input
+                                node_ref=import_file_ref
+                                id="db-import-file"
+                                type="file"
+                                accept=".json,application/json"
+                                on:change=on_import_file_change
+                            />
+                        </div>
+                    </div>
+
+                    {move || import_error.get().map(|err| view! {
+                        <div class="status-banner error" role="alert">
+                            <span>{err}</span>
+                        </div>
+                    })}
+
+                    {move || pending_import.get().map(|snap| {
+                        let counts = snap.counts();
+                        let fname = import_filename.get().unwrap_or_else(|| "backup.json".to_string());
+                        view! {
+                            <div id="db-import-preview" class="db-import-preview stack" style="gap: 0.45rem;">
+                                <div class="row-between" style="flex-wrap: wrap; gap: 0.4rem;">
+                                    <strong>{format!("미리보기: {fname}")}</strong>
+                                    <span class="hint">{format!("내보낸 시각 {} (스키마 v{})", snap.exported_at.format("%Y-%m-%d %H:%M UTC"), snap.schema_version)}</span>
+                                </div>
+                                <div class="metric-strip">
+                                    <span class="metric-chip positive">{format!("레시피 {}", counts.recipes)}</span>
+                                    <span class="metric-chip positive">{format!("커피 노트 {}", counts.cupping_notes)}</span>
+                                    <span class="metric-chip">{format!("기물 {}", counts.equipment)}</span>
+                                    <span class="metric-chip">{format!("원두 {}", counts.beans)}</span>
+                                    <span class="metric-chip">{format!("로스터리 {}", counts.roasteries)}</span>
+                                    {(counts.tombstones > 0).then(|| view! {
+                                        <span class="metric-chip warn">{format!("삭제 이력 {}", counts.tombstones)}</span>
+                                    })}
+                                </div>
+                            </div>
+                        }
+                    })}
+
+                    <div class="row" style="flex-wrap: wrap;">
+                        <button
+                            id="btn-db-import"
+                            type="button"
+                            class=move || if import_mode.get() == DbImportMode::Replace { "btn btn-danger" } else { "btn btn-primary" }
+                            disabled=move || pending_import.get().is_none() || db_importing.get()
+                            on:click=on_click_import
+                        >
+                            {move || if db_importing.get() { "가져오는 중..." } else { "가져오기 실행" }}
+                        </button>
+                        <Show when=move || import_filename.get().is_some() || pending_import.get().is_some() || import_error.get().is_some()>
+                            <button
+                                type="button"
+                                class="btn btn-sm"
+                                disabled=move || db_importing.get()
+                                on:click=move |_| clear_import_selection()
+                            >
+                                "선택 해제"
+                            </button>
+                        </Show>
+                    </div>
+
+                    {move || last_import.get().map(|dto| view! {
+                        <div role="status" class="status-banner success">
+                            <span>
+                                {format!(
+                                    "최근 가져오기 ({}, {}) · 레시피 {} · 노트 {} · 기물 {} · 원두 {} · 로스터리 {}",
+                                    dto.mode.label_ko(),
+                                    dto.imported_at.format("%Y-%m-%d %H:%M:%S UTC"),
+                                    dto.counts.recipes,
+                                    dto.counts.cupping_notes,
+                                    dto.counts.equipment,
+                                    dto.counts.beans,
+                                    dto.counts.roasteries
+                                )}
+                            </span>
+                        </div>
+                    })}
+                </div>
+            </div>
 
             // Sync Trigger Mode & Quota Guard
             <div class="card stack">
@@ -807,6 +1155,15 @@ pub fn SettingsView(
                     </button>
                 </div>
             </dialog>
+
+            <ConfirmDialog
+                open=replace_confirm_open
+                title=replace_confirm_title
+                message=replace_confirm_message
+                confirm_label="전체 덮어쓰기 실행"
+                on_confirm=on_confirm_replace
+                on_cancel=on_cancel_replace
+            />
         </section>
     }
 }

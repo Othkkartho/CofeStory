@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.5] - 2026-12-27
+
+### Added
+- **Portable database Export / Import across all execution modes (`Standalone App / Local SQLite`, `Web Server`, `Remote NAS`)**:
+  - Added `DbImportMode` (`Merge` LWW / `Replace` atomic restore), `DbSnapshotCounts`, `DbImportRequest`, `DbImportResultDto`, schema version validation (`1..=3`), entity validation, and referential integrity checks (`OrphanCuppingNote`) in `cofestory-core`.
+  - Added `replace_snapshot` and `import_database` to `StorageRepository` / `SqliteRepository`, sharing a single transactional `upsert_snapshot_in_tx` helper and never exporting or overwriting local `sync_settings` or OS keychain secrets.
+  - Added Axum endpoints (`GET /api/db/export`, `POST /api/db/import`) with a **`64 MiB` `DefaultBodyLimit`** (preventing failures on backups containing lossless bean images >2 MiB) and Tauri IPC commands (`export_database`, `import_database`).
+  - Added a dedicated **"데이터베이스 내보내기 / 가져오기 (Import / Export)"** card in Settings displaying the active target mode pill, live record counts, JSON file export download (`cofestory-db-{local|web|remote}-{timestamp}.json`), backup file preview & validation, `Merge`/`Replace` selector, and a `ConfirmDialog` for `Replace` naming the active target mode.
+
 ## [0.2.4] - 2026-12-26
 
 ### Added

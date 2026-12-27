@@ -1,9 +1,10 @@
 use cofestory_core::{
     Bean, CloudBackendConfig, CreateBeanRequest, CreateCuppingNoteRequest, CreateEquipmentRequest,
-    CreateRecipeRequest, CuppingNote, EquipmentItem, EquipmentKind, GoogleDriveAuthStatus,
-    HealthStatus, NoteFilter, QuotaOverrideRequest, Recipe, Roastery, SaveGoogleCredentialsRequest,
-    SyncOverviewDto, SyncResultDto, UpdateBeanRequest, UpdateCuppingNoteRequest,
-    UpdateEquipmentRequest, UpdateRecipeRequest, UpdateRoasteryRequest, UpdateSyncSettingsRequest,
+    CreateRecipeRequest, CuppingNote, DbImportRequest, DbImportResultDto, EquipmentItem,
+    EquipmentKind, GoogleDriveAuthStatus, HealthStatus, NoteFilter, QuotaOverrideRequest, Recipe,
+    Roastery, SaveGoogleCredentialsRequest, SyncOverviewDto, SyncResultDto, SyncSnapshot,
+    UpdateBeanRequest, UpdateCuppingNoteRequest, UpdateEquipmentRequest, UpdateRecipeRequest,
+    UpdateRoasteryRequest, UpdateSyncSettingsRequest,
 };
 use serde::Serialize;
 use uuid::Uuid;
@@ -33,6 +34,16 @@ impl ApiMode {
             Self::RemoteHttp(url) => format!("Remote NAS ({url})"),
             #[cfg(feature = "tauri")]
             Self::TauriLocal => "Standalone App (Tauri IPC)".to_string(),
+        }
+    }
+
+    pub fn file_slug(&self) -> &'static str {
+        match self {
+            #[cfg(not(feature = "tauri"))]
+            Self::WebRelative => "web",
+            Self::RemoteHttp(_) => "remote",
+            #[cfg(feature = "tauri")]
+            Self::TauriLocal => "local",
         }
     }
 }
@@ -410,6 +421,35 @@ impl ApiClient {
                     id: Uuid,
                 }
                 tauri_invoke("delete_roastery", &Args { id }).await
+            }
+        }
+    }
+
+    pub async fn export_database(&self) -> Result<SyncSnapshot, String> {
+        match &self.mode {
+            #[cfg(not(feature = "tauri"))]
+            ApiMode::WebRelative => http_get("/api/db/export").await,
+            ApiMode::RemoteHttp(base) => http_get(&join_url(base, "/api/db/export")).await,
+            #[cfg(feature = "tauri")]
+            ApiMode::TauriLocal => tauri_invoke("export_database", &EmptyArgs {}).await,
+        }
+    }
+
+    pub async fn import_database(
+        &self,
+        req: &DbImportRequest,
+    ) -> Result<DbImportResultDto, String> {
+        match &self.mode {
+            #[cfg(not(feature = "tauri"))]
+            ApiMode::WebRelative => http_post("/api/db/import", req).await,
+            ApiMode::RemoteHttp(base) => http_post(&join_url(base, "/api/db/import"), req).await,
+            #[cfg(feature = "tauri")]
+            ApiMode::TauriLocal => {
+                #[derive(Serialize)]
+                struct Args<'a> {
+                    req: &'a DbImportRequest,
+                }
+                tauri_invoke("import_database", &Args { req }).await
             }
         }
     }
@@ -841,6 +881,53 @@ async fn tauri_invoke<A: Serialize, T: serde::de::DeserializeOwned>(
         .as_string()
         .unwrap_or_else(|| "null".to_string());
     serde_json::from_str::<T>(&json_str).map_err(|e| format!("Tauri IPC 응답 파싱 실패: {e}"))
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn trigger_json_download(filename: &str, json_text: &str) -> Result<(), String> {
+    use wasm_bindgen::JsCast;
+    use wasm_bindgen::JsValue;
+
+    let window = web_sys::window().ok_or_else(|| "Window 객체를 찾을 수 없습니다.".to_string())?;
+    let document = window
+        .document()
+        .ok_or_else(|| "Document 객체를 찾을 수 없습니다.".to_string())?;
+    let body = document
+        .body()
+        .ok_or_else(|| "Document body를 찾을 수 없습니다.".to_string())?;
+
+    let parts = js_sys::Array::of1(&JsValue::from_str(json_text));
+    let bag = web_sys::BlobPropertyBag::new();
+    bag.set_type("application/json;charset=utf-8");
+    let blob = web_sys::Blob::new_with_str_sequence_and_options(&parts, &bag)
+        .map_err(|e| format!("백업 파일 생성 실패: {e:?}"))?;
+    let url = web_sys::Url::create_object_url_with_blob(&blob)
+        .map_err(|e| format!("다운로드 URL 생성 실패: {e:?}"))?;
+
+    let el = document
+        .create_element("a")
+        .map_err(|e| format!("다운로드 링크 생성 실패: {e:?}"))?;
+    let anchor = el
+        .dyn_into::<web_sys::HtmlAnchorElement>()
+        .map_err(|_| "다운로드 링크 변환 실패".to_string())?;
+    anchor.set_href(&url);
+    anchor.set_download(filename);
+    let _ = anchor.style().set_property("display", "none");
+    let _ = body.append_child(&anchor);
+    anchor.click();
+    let _ = body.remove_child(&anchor);
+
+    let url_for_revoke = url;
+    leptos::task::spawn_local(async move {
+        gloo_timers::future::TimeoutFuture::new(10_000).await;
+        let _ = web_sys::Url::revoke_object_url(&url_for_revoke);
+    });
+    Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn trigger_json_download(_filename: &str, _json_text: &str) -> Result<(), String> {
+    Err("File download is only available on wasm32 targets.".to_string())
 }
 
 #[cfg(all(feature = "tauri", not(target_arch = "wasm32")))]

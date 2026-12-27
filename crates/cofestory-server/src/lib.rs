@@ -4,6 +4,7 @@ pub mod routes;
 use std::sync::Arc;
 
 use axum::Router;
+use axum::extract::DefaultBodyLimit;
 use axum::routing::{get, post, put};
 use cofestory_storage::{GoogleOAuthEndpoints, MemorySecretStore, SqliteRepository, SyncManager};
 use tower_http::cors::{Any, CorsLayer};
@@ -76,6 +77,8 @@ pub fn build_router_with_sync(repo: Arc<SqliteRepository>, sync: Arc<SyncManager
             "/api/roasteries/{id}",
             put(routes::update_roastery).delete(routes::delete_roastery),
         )
+        .route("/api/db/export", get(routes::export_database))
+        .route("/api/db/import", post(routes::import_database))
         .route("/api/sync/export", get(routes::export_sync))
         .route("/api/sync/run", post(routes::run_sync))
         .route("/api/sync/trigger", post(routes::run_configured_sync))
@@ -98,6 +101,8 @@ pub fn build_router_with_sync(repo: Arc<SqliteRepository>, sync: Arc<SyncManager
             post(routes::approve_quota_override),
         )
         .fallback(routes::static_handler)
+        // Allow up to 64 MiB JSON payloads so DB backups and lossless bean images never hit Axum's 2 MiB default limit.
+        .layer(DefaultBodyLimit::max(64 * 1024 * 1024))
         .layer(cors)
         .layer(TraceLayer::new_for_http())
         .with_state(state)
@@ -393,5 +398,96 @@ mod tests {
             .unwrap();
         let raw_bytes = res.into_body().collect().await.unwrap().to_bytes();
         assert!(!String::from_utf8_lossy(&raw_bytes).contains(secret));
+    }
+
+    #[tokio::test]
+    async fn api_db_export_and_import_supports_large_payloads_and_both_modes() {
+        let app = test_app().await;
+
+        // Seed a >3 MB lossless bean image to verify the 64 MiB body limit works end-to-end.
+        let large_img = format!("data:image/png;base64,{}", "A".repeat(3_200_000));
+        let bean_req = CreateBeanRequest {
+            name: "Large Image Bean".to_string(),
+            roastery: Some("Test Roaster".to_string()),
+            image_data_url: Some(large_img.clone()),
+            ..CreateBeanRequest::default()
+        };
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/beans")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(serde_json::to_vec(&bean_req).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::CREATED);
+
+        // Export from API
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/db/export")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let exported: cofestory_core::SyncSnapshot = read_json(res).await;
+        assert_eq!(exported.beans.len(), 1);
+        assert_eq!(
+            exported.beans[0].image_data_url.as_deref(),
+            Some(large_img.as_str())
+        );
+
+        // Import into a fresh server app via Merge then Replace
+        let target_app = test_app().await;
+        let merge_req = cofestory_core::DbImportRequest {
+            mode: cofestory_core::DbImportMode::Merge,
+            snapshot: exported.clone(),
+        };
+        let res = target_app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/db/import")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(serde_json::to_vec(&merge_req).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let merged_dto: cofestory_core::DbImportResultDto = read_json(res).await;
+        assert_eq!(merged_dto.mode, cofestory_core::DbImportMode::Merge);
+        assert_eq!(merged_dto.counts.beans, 1);
+
+        // Replace with empty snapshot clears data
+        let replace_req = cofestory_core::DbImportRequest {
+            mode: cofestory_core::DbImportMode::Replace,
+            snapshot: cofestory_core::SyncSnapshot::empty(chrono::Utc::now()),
+        };
+        let res = target_app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/db/import")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(serde_json::to_vec(&replace_req).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let replaced_dto: cofestory_core::DbImportResultDto = read_json(res).await;
+        assert_eq!(replaced_dto.mode, cofestory_core::DbImportMode::Replace);
+        assert_eq!(replaced_dto.counts.beans, 0);
     }
 }

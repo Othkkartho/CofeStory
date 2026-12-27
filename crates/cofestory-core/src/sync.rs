@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use std::str::FromStr;
 
@@ -203,6 +203,85 @@ pub struct QuotaOverrideRequest {
     pub acknowledged_cost_warning: bool,
 }
 
+/// How a portable database JSON backup should be imported into local storage.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DbImportMode {
+    #[default]
+    Merge,
+    Replace,
+}
+
+impl DbImportMode {
+    pub const fn all() -> [Self; 2] {
+        [Self::Merge, Self::Replace]
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Merge => "merge",
+            Self::Replace => "replace",
+        }
+    }
+
+    pub const fn label_ko(self) -> &'static str {
+        match self {
+            Self::Merge => "병합 (LWW, 권장)",
+            Self::Replace => "전체 덮어쓰기 (복원)",
+        }
+    }
+}
+
+impl fmt::Display for DbImportMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for DbImportMode {
+    type Err = CoreError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "merge" => Ok(Self::Merge),
+            "replace" => Ok(Self::Replace),
+            other => Err(CoreError::InvalidImportMode {
+                value: other.to_string(),
+            }),
+        }
+    }
+}
+
+/// Active entity counts (plus total tombstone count) for a [`SyncSnapshot`] or live database.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DbSnapshotCounts {
+    pub recipes: usize,
+    pub cupping_notes: usize,
+    pub equipment: usize,
+    pub beans: usize,
+    pub roasteries: usize,
+    #[serde(default)]
+    pub tombstones: usize,
+}
+
+/// Request payload for importing a portable database JSON backup.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DbImportRequest {
+    #[serde(default)]
+    pub mode: DbImportMode,
+    pub snapshot: SyncSnapshot,
+}
+
+/// Result DTO returned after importing a portable database JSON backup.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DbImportResultDto {
+    pub mode: DbImportMode,
+    pub imported_at: DateTime<Utc>,
+    pub counts: DbSnapshotCounts,
+    #[serde(default)]
+    pub merge_report: Option<SyncMergeReport>,
+}
+
 /// Serializable full snapshot of all synced entities (including tombstones).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SyncSnapshot {
@@ -232,6 +311,69 @@ impl SyncSnapshot {
             beans: Vec::new(),
             roasteries: Vec::new(),
         }
+    }
+
+    /// Counts active (`is_deleted == false`) records per entity and total tombstones.
+    pub fn counts(&self) -> DbSnapshotCounts {
+        let recipes = self.recipes.iter().filter(|r| !r.is_deleted).count();
+        let cupping_notes = self.cupping_notes.iter().filter(|n| !n.is_deleted).count();
+        let equipment = self.equipment.iter().filter(|e| !e.is_deleted).count();
+        let beans = self.beans.iter().filter(|b| !b.is_deleted).count();
+        let roasteries = self.roasteries.iter().filter(|r| !r.is_deleted).count();
+        let total_all = self.recipes.len()
+            + self.cupping_notes.len()
+            + self.equipment.len()
+            + self.beans.len()
+            + self.roasteries.len();
+        let total_active = recipes + cupping_notes + equipment + beans + roasteries;
+        DbSnapshotCounts {
+            recipes,
+            cupping_notes,
+            equipment,
+            beans,
+            roasteries,
+            tombstones: total_all.saturating_sub(total_active),
+        }
+    }
+
+    /// Validates snapshot schema version bounds and all non-deleted entity invariants.
+    pub fn validate_schema_and_entities(&self) -> Result<(), CoreError> {
+        if self.schema_version == 0 || self.schema_version > Self::CURRENT_SCHEMA_VERSION {
+            return Err(CoreError::UnsupportedSnapshotSchema {
+                version: self.schema_version,
+                max_supported: Self::CURRENT_SCHEMA_VERSION,
+            });
+        }
+        for roastery in self.roasteries.iter().filter(|r| !r.is_deleted) {
+            roastery.validate()?;
+        }
+        for item in self.equipment.iter().filter(|e| !e.is_deleted) {
+            item.validate()?;
+        }
+        for bean in self.beans.iter().filter(|b| !b.is_deleted) {
+            bean.validate()?;
+        }
+        for recipe in self.recipes.iter().filter(|r| !r.is_deleted) {
+            recipe.validate()?;
+        }
+        for note in self.cupping_notes.iter().filter(|n| !n.is_deleted) {
+            note.validate()?;
+        }
+        Ok(())
+    }
+
+    /// Ensures every cupping note's `recipe_id` exists in `self.recipes` (including tombstones).
+    pub fn validate_referential_integrity(&self) -> Result<(), CoreError> {
+        let recipe_ids: HashSet<Uuid> = self.recipes.iter().map(|r| r.id).collect();
+        for note in &self.cupping_notes {
+            if !recipe_ids.contains(&note.recipe_id) {
+                return Err(CoreError::OrphanCuppingNote {
+                    note_id: note.id,
+                    recipe_id: note.recipe_id,
+                });
+            }
+        }
+        Ok(())
     }
 }
 

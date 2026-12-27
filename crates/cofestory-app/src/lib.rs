@@ -95,6 +95,8 @@ pub fn run() {
             commands::update_roastery,
             commands::delete_roastery,
             commands::export_sync_snapshot,
+            commands::export_database,
+            commands::import_database,
             commands::run_cloud_sync,
             commands::run_configured_sync,
             commands::get_sync_overview,
@@ -168,5 +170,15 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(state.repo.list_recipes().await.unwrap(), vec![recipe]);
+        let exported = state.repo.export_snapshot().await.unwrap();
+        let imported = state
+            .repo
+            .import_database(&cofestory_core::DbImportRequest {
+                mode: cofestory_core::DbImportMode::Merge,
+                snapshot: exported,
+            })
+            .await
+            .unwrap();
+        assert_eq!(imported.counts.recipes, 1);
     }
 }

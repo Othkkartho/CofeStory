@@ -59,6 +59,20 @@ pub enum CoreError {
     #[error("Invalid sync trigger mode value: '{value}'.")]
     InvalidSyncTriggerMode { value: String },
 
+    #[error("Invalid database import mode value: '{value}'.")]
+    InvalidImportMode { value: String },
+
+    #[error(
+        "Unsupported backup snapshot schema version: {version} (supported: 1..={max_supported})."
+    )]
+    UnsupportedSnapshotSchema { version: u32, max_supported: u32 },
+
+    #[error("Cupping note '{note_id}' references missing recipe '{recipe_id}'.")]
+    OrphanCuppingNote {
+        note_id: uuid::Uuid,
+        recipe_id: uuid::Uuid,
+    },
+
     #[error("Bean rating '{field}' must be between 0.5 and 5.0 in 0.5 steps (got {value}).")]
     InvalidBeanRating { field: &'static str, value: f64 },
 

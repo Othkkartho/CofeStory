@@ -205,12 +205,16 @@ CofeStoryProject/
 | `POST` | `/api/roasteries` | 로스팅 업체 생성 (대소문자 무관 중복 재사용) |
 | `PUT` | `/api/roasteries/{id}` | 로스팅 업체명 수정 (활성 원두 `roastery` 연동 갱신) |
 | `DELETE` | `/api/roasteries/{id}` | 로스팅 업체 소프트 삭제 |
+| `GET` | `/api/db/export` | 현재 DB 전체(레시피·노트·기물·원두·로스터리·Tombstone) JSON 내보내기 (`sync_settings` 제외) |
+| `POST` | `/api/db/import` | JSON 백업 가져오기 (`merge` LWW 병합 / `replace` 트랜잭션 전체 덮어쓰기, 최대 `64 MiB`) |
 | `GET` | `/api/sync/export` | 동기화 스냅샷(JSON, Tombstone 포함) 내보내기 |
 | `POST` | `/api/sync/run` | 지정된 `CloudBackendConfig`로 OpenDAL 양방향 LWW 동기화 실행 |
 
+> 참고: 무손실 원본 원두 이미지가 포함된 백업 JSON(`2.8 MiB+`) 및 대용량 요청을 수용하기 위해 HTTP 본문 제한(`DefaultBodyLimit`)을 **`64 MiB`**로 설정합니다.
+
 ### 4.2 Tauri v2 IPC 커맨드 (`cofestory-app`)
 
-`health_check`, `list_recipes`, `get_recipe`, `create_recipe`, `update_recipe`, `delete_recipe`, `list_cupping_notes`, `get_cupping_note`, `create_cupping_note`, `update_cupping_note`, `delete_cupping_note`, `list_equipment`, `create_equipment`, `update_equipment`, `delete_equipment`, `list_beans`, `create_bean`, `update_bean`, `delete_bean`, `list_roasteries`, `create_roastery`, `update_roastery`, `delete_roastery`, `export_sync_snapshot`, `run_cloud_sync`.
+`health_check`, `list_recipes`, `get_recipe`, `create_recipe`, `update_recipe`, `delete_recipe`, `list_cupping_notes`, `get_cupping_note`, `create_cupping_note`, `update_cupping_note`, `delete_cupping_note`, `list_equipment`, `create_equipment`, `update_equipment`, `delete_equipment`, `list_beans`, `create_bean`, `update_bean`, `delete_bean`, `list_roasteries`, `create_roastery`, `update_roastery`, `delete_roastery`, `export_sync_snapshot`, `export_database`, `import_database`, `run_cloud_sync`, `run_configured_sync`, `get_sync_overview`, `update_sync_settings`, `save_google_credentials`, `delete_google_credentials`, `connect_google_drive`, `disconnect_google_drive`, `approve_quota_override`.
 
 ---
 

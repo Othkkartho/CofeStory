@@ -1,5 +1,5 @@
 use cofestory_core::{
-    Bean, CuppingNote, EquipmentItem, HealthStatus, NoteFilter, Recipe, Roastery,
+    Bean, CuppingNote, DbSnapshotCounts, EquipmentItem, HealthStatus, NoteFilter, Recipe, Roastery,
 };
 use leptos::prelude::*;
 use uuid::Uuid;
@@ -90,6 +90,14 @@ pub fn App() -> impl IntoView {
     let health = RwSignal::new(Option::<HealthStatus>::None);
     let selected_timer_recipe = RwSignal::new(Option::<Uuid>::None);
     let note_prefill = RwSignal::new(Option::<BrewDraftPrefill>::None);
+    let db_counts = Signal::derive(move || DbSnapshotCounts {
+        recipes: recipes.get().len(),
+        cupping_notes: notes.get().len(),
+        equipment: equipment.get().len(),
+        beans: beans.get().len(),
+        roasteries: roasteries.get().len(),
+        tombstones: 0,
+    });
 
     let status = RwSignal::new(Option::<(String, bool)>::None);
     let status_seq = RwSignal::new(0u64);
@@ -395,6 +403,7 @@ pub fn App() -> impl IntoView {
                         <SettingsView
                             api=api
                             health=health
+                            db_counts=db_counts
                             on_mode_changed=reload_all
                             on_notify=on_notify
                         />

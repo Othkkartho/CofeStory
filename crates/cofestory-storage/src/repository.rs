@@ -1,9 +1,9 @@
 use async_trait::async_trait;
 use cofestory_core::{
     Bean, CreateBeanRequest, CreateCuppingNoteRequest, CreateEquipmentRequest, CreateRecipeRequest,
-    CreateRoasteryRequest, CuppingNote, EquipmentItem, EquipmentKind, NoteFilter, Recipe, Roastery,
-    SyncSettings, SyncSnapshot, UpdateBeanRequest, UpdateCuppingNoteRequest,
-    UpdateEquipmentRequest, UpdateRecipeRequest, UpdateRoasteryRequest,
+    CreateRoasteryRequest, CuppingNote, DbImportRequest, DbImportResultDto, EquipmentItem,
+    EquipmentKind, NoteFilter, Recipe, Roastery, SyncSettings, SyncSnapshot, UpdateBeanRequest,
+    UpdateCuppingNoteRequest, UpdateEquipmentRequest, UpdateRecipeRequest, UpdateRoasteryRequest,
 };
 use uuid::Uuid;
 
@@ -77,6 +77,15 @@ pub trait StorageRepository: Send + Sync {
 
     /// Upserts all entities from a merged snapshot transactionally.
     async fn apply_snapshot(&self, snapshot: &SyncSnapshot) -> Result<(), StorageError>;
+
+    /// Atomically replaces all data tables (excluding local `sync_settings`) with `snapshot`.
+    async fn replace_snapshot(&self, snapshot: &SyncSnapshot) -> Result<(), StorageError>;
+
+    /// Imports a portable database backup using either LWW `Merge` or atomic `Replace`.
+    async fn import_database(
+        &self,
+        req: &DbImportRequest,
+    ) -> Result<DbImportResultDto, StorageError>;
 
     /// Loads non-secret local sync settings (never exported to cloud snapshots).
     async fn load_sync_settings(&self) -> Result<SyncSettings, StorageError>;

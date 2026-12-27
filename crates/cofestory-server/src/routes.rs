@@ -6,11 +6,11 @@ use axum::http::{HeaderValue, StatusCode, Uri, header};
 use axum::response::{Html, IntoResponse, Response};
 use cofestory_core::{
     Bean, CloudBackendConfig, CreateBeanRequest, CreateCuppingNoteRequest, CreateEquipmentRequest,
-    CreateRecipeRequest, CreateRoasteryRequest, CuppingNote, EquipmentItem, EquipmentKind,
-    GoogleDriveAuthStatus, HealthStatus, NoteFilter, QuotaOverrideRequest, Recipe, RoastLevel,
-    Roastery, SaveGoogleCredentialsRequest, SyncOverviewDto, SyncResultDto, SyncSnapshot,
-    UpdateBeanRequest, UpdateCuppingNoteRequest, UpdateEquipmentRequest, UpdateRecipeRequest,
-    UpdateRoasteryRequest, UpdateSyncSettingsRequest,
+    CreateRecipeRequest, CreateRoasteryRequest, CuppingNote, DbImportRequest, DbImportResultDto,
+    EquipmentItem, EquipmentKind, GoogleDriveAuthStatus, HealthStatus, NoteFilter,
+    QuotaOverrideRequest, Recipe, RoastLevel, Roastery, SaveGoogleCredentialsRequest,
+    SyncOverviewDto, SyncResultDto, SyncSnapshot, UpdateBeanRequest, UpdateCuppingNoteRequest,
+    UpdateEquipmentRequest, UpdateRecipeRequest, UpdateRoasteryRequest, UpdateSyncSettingsRequest,
 };
 use cofestory_storage::{SqliteRepository, StorageRepository, SyncManager};
 use rust_embed::RustEmbed;
@@ -288,6 +288,21 @@ pub async fn delete_roastery(
 
 pub async fn export_sync(State(state): State<AppState>) -> Result<Json<SyncSnapshot>, ApiError> {
     Ok(Json(state.repo.export_snapshot().await?))
+}
+
+pub async fn export_database(
+    State(state): State<AppState>,
+) -> Result<Json<SyncSnapshot>, ApiError> {
+    Ok(Json(state.repo.export_snapshot().await?))
+}
+
+pub async fn import_database(
+    State(state): State<AppState>,
+    Json(req): Json<DbImportRequest>,
+) -> Result<Json<DbImportResultDto>, ApiError> {
+    let result = state.repo.import_database(&req).await?;
+    state.sync.trigger_on_save_if_enabled();
+    Ok(Json(result))
 }
 
 pub async fn run_sync(

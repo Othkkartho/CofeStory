@@ -2,11 +2,11 @@ use std::sync::Arc;
 
 use cofestory_core::{
     Bean, CloudBackendConfig, CreateBeanRequest, CreateCuppingNoteRequest, CreateEquipmentRequest,
-    CreateRecipeRequest, CreateRoasteryRequest, CuppingNote, EquipmentItem, EquipmentKind,
-    GoogleDriveAuthStatus, HealthStatus, NoteFilter, QuotaOverrideRequest, Recipe, Roastery,
-    SaveGoogleCredentialsRequest, SyncOverviewDto, SyncResultDto, SyncSnapshot, UpdateBeanRequest,
-    UpdateCuppingNoteRequest, UpdateEquipmentRequest, UpdateRecipeRequest, UpdateRoasteryRequest,
-    UpdateSyncSettingsRequest,
+    CreateRecipeRequest, CreateRoasteryRequest, CuppingNote, DbImportRequest, DbImportResultDto,
+    EquipmentItem, EquipmentKind, GoogleDriveAuthStatus, HealthStatus, NoteFilter,
+    QuotaOverrideRequest, Recipe, Roastery, SaveGoogleCredentialsRequest, SyncOverviewDto,
+    SyncResultDto, SyncSnapshot, UpdateBeanRequest, UpdateCuppingNoteRequest,
+    UpdateEquipmentRequest, UpdateRecipeRequest, UpdateRoasteryRequest, UpdateSyncSettingsRequest,
 };
 use cofestory_storage::{SqliteRepository, StorageRepository, SyncManager};
 use tauri::State;
@@ -298,6 +298,29 @@ pub async fn export_sync_snapshot(state: State<'_, AppState>) -> Result<SyncSnap
         .export_snapshot()
         .await
         .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn export_database(state: State<'_, AppState>) -> Result<SyncSnapshot, String> {
+    state
+        .repo
+        .export_snapshot()
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn import_database(
+    state: State<'_, AppState>,
+    req: DbImportRequest,
+) -> Result<DbImportResultDto, String> {
+    let result = state
+        .repo
+        .import_database(&req)
+        .await
+        .map_err(|e| e.to_string())?;
+    state.sync.trigger_on_save_if_enabled();
+    Ok(result)
 }
 
 #[tauri::command]

@@ -7,10 +7,11 @@ use chrono::{DateTime, Utc};
 use cofestory_core::{
     Bean, BeanType, BlendComponent, BrewStyle, CreateBeanRequest, CreateCuppingNoteRequest,
     CreateEquipmentRequest, CreateRecipeRequest, CreateRoasteryRequest, CuppingNote, CuppingScores,
-    DripperShape, EquipmentItem, EquipmentKind, FilterShape, GrindSpec, NoteFilter, NoteSortBy,
-    PourStep, Recipe, RoastLevel, Roastery, SyncQuotaState, SyncSettings, SyncSnapshot,
-    SyncTriggerMode, UpdateBeanRequest, UpdateCuppingNoteRequest, UpdateEquipmentRequest,
-    UpdateRecipeRequest, UpdateRoasteryRequest,
+    DbImportMode, DbImportRequest, DbImportResultDto, DripperShape, EquipmentItem, EquipmentKind,
+    FilterShape, GrindSpec, NoteFilter, NoteSortBy, PourStep, Recipe, RoastLevel, Roastery,
+    SyncQuotaState, SyncSettings, SyncSnapshot, SyncTriggerMode, UpdateBeanRequest,
+    UpdateCuppingNoteRequest, UpdateEquipmentRequest, UpdateRecipeRequest, UpdateRoasteryRequest,
+    merge_lww,
 };
 use sqlx::Row;
 use sqlx::migrate::{Migration, Migrator};
@@ -1113,242 +1114,65 @@ impl StorageRepository for SqliteRepository {
 
     async fn apply_snapshot(&self, snapshot: &SyncSnapshot) -> Result<(), StorageError> {
         let mut tx = self.pool.begin().await?;
-
-        for roastery in &snapshot.roasteries {
-            sqlx::query(
-                "INSERT INTO roasteries (id, name, created_at, updated_at, is_deleted) \
-                 VALUES (?1, ?2, ?3, ?4, ?5) \
-                 ON CONFLICT(id) DO UPDATE SET \
-                   name = excluded.name, \
-                   created_at = excluded.created_at, \
-                   updated_at = excluded.updated_at, \
-                   is_deleted = excluded.is_deleted",
-            )
-            .bind(roastery.id.to_string())
-            .bind(&roastery.name)
-            .bind(roastery.created_at.to_rfc3339())
-            .bind(roastery.updated_at.to_rfc3339())
-            .bind(i64::from(roastery.is_deleted))
-            .execute(&mut *tx)
-            .await?;
-        }
-
-        for item in &snapshot.equipment {
-            sqlx::query(
-                "INSERT INTO equipment \
-                 (id, kind, name, is_switch, dripper_shape, filter_shape, memo, \
-                  created_at, updated_at, is_deleted) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) \
-                 ON CONFLICT(id) DO UPDATE SET \
-                   kind = excluded.kind, \
-                   name = excluded.name, \
-                   is_switch = excluded.is_switch, \
-                   dripper_shape = excluded.dripper_shape, \
-                   filter_shape = excluded.filter_shape, \
-                   memo = excluded.memo, \
-                   created_at = excluded.created_at, \
-                   updated_at = excluded.updated_at, \
-                   is_deleted = excluded.is_deleted",
-            )
-            .bind(item.id.to_string())
-            .bind(item.kind.as_str())
-            .bind(&item.name)
-            .bind(i64::from(item.is_switch))
-            .bind(item.dripper_shape.map(|s| s.as_str()))
-            .bind(item.filter_shape.map(|s| s.as_str()))
-            .bind(&item.memo)
-            .bind(item.created_at.to_rfc3339())
-            .bind(item.updated_at.to_rfc3339())
-            .bind(i64::from(item.is_deleted))
-            .execute(&mut *tx)
-            .await?;
-        }
-
-        for bean in &snapshot.beans {
-            let blend_json = serde_json::to_string(&bean.blend_components)?;
-            sqlx::query(
-                "INSERT INTO beans \
-                 (id, name, bean_type, blend_components_json, roastery, roast_date, roast_level, flavor_notes, memo, \
-                  acidity, body, fermentation, recommended_degassing_date, is_archived, \
-                  image_data_url, purchase_url, region, farm, washing_station, producer, \
-                  altitude, created_at, updated_at, is_deleted) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24) \
-                 ON CONFLICT(id) DO UPDATE SET \
-                   name = excluded.name, \
-                   bean_type = excluded.bean_type, \
-                   blend_components_json = excluded.blend_components_json, \
-                   roastery = excluded.roastery, \
-                   roast_date = excluded.roast_date, \
-                   roast_level = excluded.roast_level, \
-                   flavor_notes = excluded.flavor_notes, \
-                   memo = excluded.memo, \
-                   acidity = excluded.acidity, \
-                   body = excluded.body, \
-                   fermentation = excluded.fermentation, \
-                   recommended_degassing_date = excluded.recommended_degassing_date, \
-                   is_archived = excluded.is_archived, \
-                   image_data_url = excluded.image_data_url, \
-                   purchase_url = excluded.purchase_url, \
-                   region = excluded.region, \
-                   farm = excluded.farm, \
-                   washing_station = excluded.washing_station, \
-                   producer = excluded.producer, \
-                   altitude = excluded.altitude, \
-                   created_at = excluded.created_at, \
-                   updated_at = excluded.updated_at, \
-                   is_deleted = excluded.is_deleted",
-            )
-            .bind(bean.id.to_string())
-            .bind(&bean.name)
-            .bind(bean.bean_type.as_str())
-            .bind(blend_json)
-            .bind(&bean.roastery)
-            .bind(&bean.roast_date)
-            .bind(bean.roast_level.map(|rl| rl.as_str()))
-            .bind(&bean.flavor_notes)
-            .bind(&bean.memo)
-            .bind(bean.acidity)
-            .bind(bean.body)
-            .bind(bean.fermentation)
-            .bind(&bean.recommended_degassing_date)
-            .bind(i64::from(bean.is_archived))
-            .bind(&bean.image_data_url)
-            .bind(&bean.purchase_url)
-            .bind(&bean.region)
-            .bind(&bean.farm)
-            .bind(&bean.washing_station)
-            .bind(&bean.producer)
-            .bind(&bean.altitude)
-            .bind(bean.created_at.to_rfc3339())
-            .bind(bean.updated_at.to_rfc3339())
-            .bind(i64::from(bean.is_deleted))
-            .execute(&mut *tx)
-            .await?;
-        }
-
-        // Upsert recipes before cupping_notes so FK constraints always hold.
-        for recipe in &snapshot.recipes {
-            let pours_json = serde_json::to_string(&recipe.pours)?;
-            let grind_json = serde_json::to_string(&recipe.grind)?;
-            sqlx::query(
-                "INSERT INTO recipes \
-                 (id, name, grinder, dripper, filter, brew_style, ice_g, is_switch_dripper, grind_json, \
-                  water_temp_min_c, water_temp_max_c, ref_coffee_g, ref_yield_g, ref_yield_max_g, \
-                  total_time_min_sec, total_time_max_sec, pours_json, pour_interval_v2, memo, \
-                  created_at, updated_at, is_deleted) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, 1, ?18, ?19, ?20, ?21) \
-                 ON CONFLICT(id) DO UPDATE SET \
-                   name = excluded.name, \
-                   grinder = excluded.grinder, \
-                   dripper = excluded.dripper, \
-                   filter = excluded.filter, \
-                   brew_style = excluded.brew_style, \
-                   ice_g = excluded.ice_g, \
-                   is_switch_dripper = excluded.is_switch_dripper, \
-                   grind_json = excluded.grind_json, \
-                   water_temp_min_c = excluded.water_temp_min_c, \
-                   water_temp_max_c = excluded.water_temp_max_c, \
-                   ref_coffee_g = excluded.ref_coffee_g, \
-                   ref_yield_g = excluded.ref_yield_g, \
-                   ref_yield_max_g = excluded.ref_yield_max_g, \
-                   total_time_min_sec = excluded.total_time_min_sec, \
-                   total_time_max_sec = excluded.total_time_max_sec, \
-                   pours_json = excluded.pours_json, \
-                   pour_interval_v2 = 1, \
-                   memo = excluded.memo, \
-                   created_at = excluded.created_at, \
-                   updated_at = excluded.updated_at, \
-                   is_deleted = excluded.is_deleted",
-            )
-            .bind(recipe.id.to_string())
-            .bind(&recipe.name)
-            .bind(recipe.grinder.as_deref().unwrap_or(""))
-            .bind(&recipe.dripper)
-            .bind(&recipe.filter)
-            .bind(recipe.brew_style.as_str())
-            .bind(recipe.ice_g)
-            .bind(i64::from(recipe.is_switch_dripper))
-            .bind(grind_json)
-            .bind(recipe.water_temp_min_c)
-            .bind(recipe.water_temp_max_c)
-            .bind(recipe.ref_coffee_g)
-            .bind(recipe.ref_yield_g)
-            .bind(recipe.ref_yield_max_g)
-            .bind(recipe.total_time_min_sec.map(i64::from))
-            .bind(recipe.total_time_max_sec.map(i64::from))
-            .bind(pours_json)
-            .bind(&recipe.memo)
-            .bind(recipe.created_at.to_rfc3339())
-            .bind(recipe.updated_at.to_rfc3339())
-            .bind(i64::from(recipe.is_deleted))
-            .execute(&mut *tx)
-            .await?;
-        }
-
-        for note in &snapshot.cupping_notes {
-            let scores_json = serde_json::to_string(&note.scores)?;
-            sqlx::query(
-                "INSERT INTO cupping_notes \
-                 (id, recipe_id, brewed_at, consumed_date, bean_id, bean_name, roastery, roast_date, roast_level, \
-                  actual_grinder, actual_filter, grinder_setting, actual_micron, water_temp_c, \
-                  total_time_sec, actual_coffee_g, actual_water_g, actual_yield_g, scores_json, \
-                  tasting_notes, next_adjustment, created_at, updated_at, is_deleted) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24) \
-                 ON CONFLICT(id) DO UPDATE SET \
-                   recipe_id = excluded.recipe_id, \
-                   brewed_at = excluded.brewed_at, \
-                   consumed_date = excluded.consumed_date, \
-                   bean_id = excluded.bean_id, \
-                   bean_name = excluded.bean_name, \
-                   roastery = excluded.roastery, \
-                   roast_date = excluded.roast_date, \
-                   roast_level = excluded.roast_level, \
-                   actual_grinder = excluded.actual_grinder, \
-                   actual_filter = excluded.actual_filter, \
-                   grinder_setting = excluded.grinder_setting, \
-                   actual_micron = excluded.actual_micron, \
-                   water_temp_c = excluded.water_temp_c, \
-                   total_time_sec = excluded.total_time_sec, \
-                   actual_coffee_g = excluded.actual_coffee_g, \
-                   actual_water_g = excluded.actual_water_g, \
-                   actual_yield_g = excluded.actual_yield_g, \
-                   scores_json = excluded.scores_json, \
-                   tasting_notes = excluded.tasting_notes, \
-                   next_adjustment = excluded.next_adjustment, \
-                   created_at = excluded.created_at, \
-                   updated_at = excluded.updated_at, \
-                   is_deleted = excluded.is_deleted",
-            )
-            .bind(note.id.to_string())
-            .bind(note.recipe_id.to_string())
-            .bind(note.brewed_at.to_rfc3339())
-            .bind(&note.consumed_date)
-            .bind(note.bean_id.map(|id| id.to_string()))
-            .bind(&note.bean_name)
-            .bind(&note.roastery)
-            .bind(&note.roast_date)
-            .bind(note.roast_level.as_str())
-            .bind(&note.actual_grinder)
-            .bind(&note.actual_filter)
-            .bind(&note.grinder_setting)
-            .bind(note.actual_micron.map(i64::from))
-            .bind(note.water_temp_c)
-            .bind(note.total_time_sec.map(i64::from))
-            .bind(note.actual_coffee_g)
-            .bind(note.actual_water_g)
-            .bind(note.actual_yield_g)
-            .bind(scores_json)
-            .bind(&note.tasting_notes)
-            .bind(&note.cupping_memo)
-            .bind(note.created_at.to_rfc3339())
-            .bind(note.updated_at.to_rfc3339())
-            .bind(i64::from(note.is_deleted))
-            .execute(&mut *tx)
-            .await?;
-        }
-
+        upsert_snapshot_in_tx(&mut tx, snapshot).await?;
         tx.commit().await?;
         Ok(())
+    }
+
+    async fn replace_snapshot(&self, snapshot: &SyncSnapshot) -> Result<(), StorageError> {
+        snapshot.validate_schema_and_entities()?;
+        snapshot.validate_referential_integrity()?;
+        let mut tx = self.pool.begin().await?;
+        // Wipe only data tables in FK-safe order; never touch local `sync_settings`.
+        sqlx::query("DELETE FROM cupping_notes")
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("DELETE FROM recipes").execute(&mut *tx).await?;
+        sqlx::query("DELETE FROM beans").execute(&mut *tx).await?;
+        sqlx::query("DELETE FROM equipment")
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("DELETE FROM roasteries")
+            .execute(&mut *tx)
+            .await?;
+        upsert_snapshot_in_tx(&mut tx, snapshot).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    async fn import_database(
+        &self,
+        req: &DbImportRequest,
+    ) -> Result<DbImportResultDto, StorageError> {
+        req.snapshot.validate_schema_and_entities()?;
+        match req.mode {
+            DbImportMode::Merge => {
+                let local = self.export_snapshot().await?;
+                let (merged, report) = merge_lww(&local, &req.snapshot);
+                merged.validate_referential_integrity()?;
+                self.apply_snapshot(&merged).await?;
+                self.backfill_roasteries_from_beans().await?;
+                let final_snap = self.export_snapshot().await?;
+                Ok(DbImportResultDto {
+                    mode: DbImportMode::Merge,
+                    imported_at: Utc::now(),
+                    counts: final_snap.counts(),
+                    merge_report: Some(report),
+                })
+            }
+            DbImportMode::Replace => {
+                req.snapshot.validate_referential_integrity()?;
+                self.replace_snapshot(&req.snapshot).await?;
+                self.backfill_roasteries_from_beans().await?;
+                let final_snap = self.export_snapshot().await?;
+                Ok(DbImportResultDto {
+                    mode: DbImportMode::Replace,
+                    imported_at: Utc::now(),
+                    counts: final_snap.counts(),
+                    merge_report: None,
+                })
+            }
+        }
     }
 
     async fn load_sync_settings(&self) -> Result<SyncSettings, StorageError> {
@@ -1791,6 +1615,246 @@ fn row_to_roastery(row: SqliteRow) -> Result<Roastery, StorageError> {
         updated_at: parse_datetime("roasteries.updated_at", &updated_str)?,
         is_deleted: is_deleted_int != 0,
     })
+}
+
+async fn upsert_snapshot_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    snapshot: &SyncSnapshot,
+) -> Result<(), StorageError> {
+    for roastery in &snapshot.roasteries {
+        sqlx::query(
+            "INSERT INTO roasteries (id, name, created_at, updated_at, is_deleted) \
+             VALUES (?1, ?2, ?3, ?4, ?5) \
+             ON CONFLICT(id) DO UPDATE SET \
+               name = excluded.name, \
+               created_at = excluded.created_at, \
+               updated_at = excluded.updated_at, \
+               is_deleted = excluded.is_deleted",
+        )
+        .bind(roastery.id.to_string())
+        .bind(&roastery.name)
+        .bind(roastery.created_at.to_rfc3339())
+        .bind(roastery.updated_at.to_rfc3339())
+        .bind(i64::from(roastery.is_deleted))
+        .execute(&mut **tx)
+        .await?;
+    }
+
+    for item in &snapshot.equipment {
+        sqlx::query(
+            "INSERT INTO equipment \
+             (id, kind, name, is_switch, dripper_shape, filter_shape, memo, \
+              created_at, updated_at, is_deleted) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) \
+             ON CONFLICT(id) DO UPDATE SET \
+               kind = excluded.kind, \
+               name = excluded.name, \
+               is_switch = excluded.is_switch, \
+               dripper_shape = excluded.dripper_shape, \
+               filter_shape = excluded.filter_shape, \
+               memo = excluded.memo, \
+               created_at = excluded.created_at, \
+               updated_at = excluded.updated_at, \
+               is_deleted = excluded.is_deleted",
+        )
+        .bind(item.id.to_string())
+        .bind(item.kind.as_str())
+        .bind(&item.name)
+        .bind(i64::from(item.is_switch))
+        .bind(item.dripper_shape.map(|s| s.as_str()))
+        .bind(item.filter_shape.map(|s| s.as_str()))
+        .bind(&item.memo)
+        .bind(item.created_at.to_rfc3339())
+        .bind(item.updated_at.to_rfc3339())
+        .bind(i64::from(item.is_deleted))
+        .execute(&mut **tx)
+        .await?;
+    }
+
+    for bean in &snapshot.beans {
+        let blend_json = serde_json::to_string(&bean.blend_components)?;
+        sqlx::query(
+            "INSERT INTO beans \
+             (id, name, bean_type, blend_components_json, roastery, roast_date, roast_level, flavor_notes, memo, \
+              acidity, body, fermentation, recommended_degassing_date, is_archived, \
+              image_data_url, purchase_url, region, farm, washing_station, producer, \
+              altitude, created_at, updated_at, is_deleted) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24) \
+             ON CONFLICT(id) DO UPDATE SET \
+               name = excluded.name, \
+               bean_type = excluded.bean_type, \
+               blend_components_json = excluded.blend_components_json, \
+               roastery = excluded.roastery, \
+               roast_date = excluded.roast_date, \
+               roast_level = excluded.roast_level, \
+               flavor_notes = excluded.flavor_notes, \
+               memo = excluded.memo, \
+               acidity = excluded.acidity, \
+               body = excluded.body, \
+               fermentation = excluded.fermentation, \
+               recommended_degassing_date = excluded.recommended_degassing_date, \
+               is_archived = excluded.is_archived, \
+               image_data_url = excluded.image_data_url, \
+               purchase_url = excluded.purchase_url, \
+               region = excluded.region, \
+               farm = excluded.farm, \
+               washing_station = excluded.washing_station, \
+               producer = excluded.producer, \
+               altitude = excluded.altitude, \
+               created_at = excluded.created_at, \
+               updated_at = excluded.updated_at, \
+               is_deleted = excluded.is_deleted",
+        )
+        .bind(bean.id.to_string())
+        .bind(&bean.name)
+        .bind(bean.bean_type.as_str())
+        .bind(blend_json)
+        .bind(&bean.roastery)
+        .bind(&bean.roast_date)
+        .bind(bean.roast_level.map(|rl| rl.as_str()))
+        .bind(&bean.flavor_notes)
+        .bind(&bean.memo)
+        .bind(bean.acidity)
+        .bind(bean.body)
+        .bind(bean.fermentation)
+        .bind(&bean.recommended_degassing_date)
+        .bind(i64::from(bean.is_archived))
+        .bind(&bean.image_data_url)
+        .bind(&bean.purchase_url)
+        .bind(&bean.region)
+        .bind(&bean.farm)
+        .bind(&bean.washing_station)
+        .bind(&bean.producer)
+        .bind(&bean.altitude)
+        .bind(bean.created_at.to_rfc3339())
+        .bind(bean.updated_at.to_rfc3339())
+        .bind(i64::from(bean.is_deleted))
+        .execute(&mut **tx)
+        .await?;
+    }
+
+    // Upsert recipes before cupping_notes so FK constraints always hold.
+    for recipe in &snapshot.recipes {
+        let pours_json = serde_json::to_string(&recipe.pours)?;
+        let grind_json = serde_json::to_string(&recipe.grind)?;
+        sqlx::query(
+            "INSERT INTO recipes \
+             (id, name, grinder, dripper, filter, brew_style, ice_g, is_switch_dripper, grind_json, \
+              water_temp_min_c, water_temp_max_c, ref_coffee_g, ref_yield_g, ref_yield_max_g, \
+              total_time_min_sec, total_time_max_sec, pours_json, pour_interval_v2, memo, \
+              created_at, updated_at, is_deleted) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, 1, ?18, ?19, ?20, ?21) \
+             ON CONFLICT(id) DO UPDATE SET \
+               name = excluded.name, \
+               grinder = excluded.grinder, \
+               dripper = excluded.dripper, \
+               filter = excluded.filter, \
+               brew_style = excluded.brew_style, \
+               ice_g = excluded.ice_g, \
+               is_switch_dripper = excluded.is_switch_dripper, \
+               grind_json = excluded.grind_json, \
+               water_temp_min_c = excluded.water_temp_min_c, \
+               water_temp_max_c = excluded.water_temp_max_c, \
+               ref_coffee_g = excluded.ref_coffee_g, \
+               ref_yield_g = excluded.ref_yield_g, \
+               ref_yield_max_g = excluded.ref_yield_max_g, \
+               total_time_min_sec = excluded.total_time_min_sec, \
+               total_time_max_sec = excluded.total_time_max_sec, \
+               pours_json = excluded.pours_json, \
+               pour_interval_v2 = 1, \
+               memo = excluded.memo, \
+               created_at = excluded.created_at, \
+               updated_at = excluded.updated_at, \
+               is_deleted = excluded.is_deleted",
+        )
+        .bind(recipe.id.to_string())
+        .bind(&recipe.name)
+        .bind(recipe.grinder.as_deref().unwrap_or(""))
+        .bind(&recipe.dripper)
+        .bind(&recipe.filter)
+        .bind(recipe.brew_style.as_str())
+        .bind(recipe.ice_g)
+        .bind(i64::from(recipe.is_switch_dripper))
+        .bind(grind_json)
+        .bind(recipe.water_temp_min_c)
+        .bind(recipe.water_temp_max_c)
+        .bind(recipe.ref_coffee_g)
+        .bind(recipe.ref_yield_g)
+        .bind(recipe.ref_yield_max_g)
+        .bind(recipe.total_time_min_sec.map(i64::from))
+        .bind(recipe.total_time_max_sec.map(i64::from))
+        .bind(pours_json)
+        .bind(&recipe.memo)
+        .bind(recipe.created_at.to_rfc3339())
+        .bind(recipe.updated_at.to_rfc3339())
+        .bind(i64::from(recipe.is_deleted))
+        .execute(&mut **tx)
+        .await?;
+    }
+
+    for note in &snapshot.cupping_notes {
+        let scores_json = serde_json::to_string(&note.scores)?;
+        sqlx::query(
+            "INSERT INTO cupping_notes \
+             (id, recipe_id, brewed_at, consumed_date, bean_id, bean_name, roastery, roast_date, roast_level, \
+              actual_grinder, actual_filter, grinder_setting, actual_micron, water_temp_c, \
+              total_time_sec, actual_coffee_g, actual_water_g, actual_yield_g, scores_json, \
+              tasting_notes, next_adjustment, created_at, updated_at, is_deleted) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24) \
+             ON CONFLICT(id) DO UPDATE SET \
+               recipe_id = excluded.recipe_id, \
+               brewed_at = excluded.brewed_at, \
+               consumed_date = excluded.consumed_date, \
+               bean_id = excluded.bean_id, \
+               bean_name = excluded.bean_name, \
+               roastery = excluded.roastery, \
+               roast_date = excluded.roast_date, \
+               roast_level = excluded.roast_level, \
+               actual_grinder = excluded.actual_grinder, \
+               actual_filter = excluded.actual_filter, \
+               grinder_setting = excluded.grinder_setting, \
+               actual_micron = excluded.actual_micron, \
+               water_temp_c = excluded.water_temp_c, \
+               total_time_sec = excluded.total_time_sec, \
+               actual_coffee_g = excluded.actual_coffee_g, \
+               actual_water_g = excluded.actual_water_g, \
+               actual_yield_g = excluded.actual_yield_g, \
+               scores_json = excluded.scores_json, \
+               tasting_notes = excluded.tasting_notes, \
+               next_adjustment = excluded.next_adjustment, \
+               created_at = excluded.created_at, \
+               updated_at = excluded.updated_at, \
+               is_deleted = excluded.is_deleted",
+        )
+        .bind(note.id.to_string())
+        .bind(note.recipe_id.to_string())
+        .bind(note.brewed_at.to_rfc3339())
+        .bind(&note.consumed_date)
+        .bind(note.bean_id.map(|id| id.to_string()))
+        .bind(&note.bean_name)
+        .bind(&note.roastery)
+        .bind(&note.roast_date)
+        .bind(note.roast_level.as_str())
+        .bind(&note.actual_grinder)
+        .bind(&note.actual_filter)
+        .bind(&note.grinder_setting)
+        .bind(note.actual_micron.map(i64::from))
+        .bind(note.water_temp_c)
+        .bind(note.total_time_sec.map(i64::from))
+        .bind(note.actual_coffee_g)
+        .bind(note.actual_water_g)
+        .bind(note.actual_yield_g)
+        .bind(scores_json)
+        .bind(&note.tasting_notes)
+        .bind(&note.cupping_memo)
+        .bind(note.created_at.to_rfc3339())
+        .bind(note.updated_at.to_rfc3339())
+        .bind(i64::from(note.is_deleted))
+        .execute(&mut **tx)
+        .await?;
+    }
+
+    Ok(())
 }
 
 fn parse_uuid(field: &'static str, raw: &str) -> Result<Uuid, StorageError> {

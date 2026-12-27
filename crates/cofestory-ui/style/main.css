@@ -1456,6 +1456,24 @@ dialog.confirm-dialog.quota-override-dialog {
   width: min(92vw, 520px);
 }
 
+.file-input-row input[type="file"] {
+  width: 100%;
+  padding: 0.5rem 0.65rem;
+  border: 1.5px dashed var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+  font: inherit;
+  cursor: pointer;
+}
+
+.db-import-preview {
+  padding: 0.75rem 0.9rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-canvas);
+}
+
 .recipe-detail-dialog .detail-dl {
   gap: 0.45rem 1rem;
   padding: 0.7rem 0.9rem;

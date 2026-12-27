@@ -953,4 +953,94 @@ mod tests {
             vec![30, 45, 0]
         );
     }
+
+    #[tokio::test]
+    async fn sqlite_database_export_import_merge_replace_and_settings_isolation() {
+        let src = SqliteRepository::connect_in_memory().await.unwrap();
+        let dst = SqliteRepository::connect_in_memory().await.unwrap();
+
+        // Seed source DB with recipe, bean, roastery, equipment, and note
+        let r_src = src
+            .create_recipe(sample_recipe_req("Source Recipe"))
+            .await
+            .unwrap();
+        let _b_src = src
+            .create_bean(CreateBeanRequest {
+                name: "Source Bean".to_string(),
+                roastery: Some("Source Roastery".to_string()),
+                ..CreateBeanRequest::default()
+            })
+            .await
+            .unwrap();
+        let _n_src = src
+            .create_note(sample_note_req(r_src.id, "Source Bean", RoastLevel::Light))
+            .await
+            .unwrap();
+        let exported = src.export_snapshot().await.unwrap();
+
+        // Seed destination DB with different data and non-default sync_settings
+        let r_dst = dst
+            .create_recipe(sample_recipe_req("Dest Recipe"))
+            .await
+            .unwrap();
+        let mut settings = dst.load_sync_settings().await.unwrap();
+        settings.trigger_mode = cofestory_core::SyncTriggerMode::OnExit;
+        dst.save_sync_settings(&settings).await.unwrap();
+
+        // 1. Merge mode preserves both source & destination records
+        let merged = dst
+            .import_database(&cofestory_core::DbImportRequest {
+                mode: cofestory_core::DbImportMode::Merge,
+                snapshot: exported.clone(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(merged.mode, cofestory_core::DbImportMode::Merge);
+        assert_eq!(merged.counts.recipes, 2);
+        assert_eq!(merged.counts.cupping_notes, 1);
+        assert_eq!(merged.counts.beans, 1);
+        assert!(merged.merge_report.is_some());
+        assert!(dst.get_recipe(r_dst.id).await.is_ok());
+
+        // 2. Replace mode wipes destination data atomically and keeps sync_settings intact
+        let replaced = dst
+            .import_database(&cofestory_core::DbImportRequest {
+                mode: cofestory_core::DbImportMode::Replace,
+                snapshot: exported,
+            })
+            .await
+            .unwrap();
+        assert_eq!(replaced.mode, cofestory_core::DbImportMode::Replace);
+        assert_eq!(replaced.counts.recipes, 1);
+        assert_eq!(replaced.counts.cupping_notes, 1);
+        assert!(replaced.merge_report.is_none());
+        assert!(dst.get_recipe(r_dst.id).await.is_err());
+        assert_eq!(
+            dst.load_sync_settings().await.unwrap().trigger_mode,
+            cofestory_core::SyncTriggerMode::OnExit
+        );
+
+        // 3. Orphan cupping note in Replace mode fails and leaves existing data untouched
+        let mut orphan_snap = cofestory_core::SyncSnapshot::empty(chrono::Utc::now());
+        orphan_snap.cupping_notes.push(
+            cofestory_core::CuppingNote::from_create_request(
+                sample_note_req(uuid::Uuid::new_v4(), "Orphan", RoastLevel::Medium),
+                chrono::Utc::now(),
+            )
+            .unwrap(),
+        );
+        let err = dst
+            .import_database(&cofestory_core::DbImportRequest {
+                mode: cofestory_core::DbImportMode::Replace,
+                snapshot: orphan_snap,
+            })
+            .await;
+        assert!(matches!(
+            err,
+            Err(StorageError::Core(
+                cofestory_core::CoreError::OrphanCuppingNote { .. }
+            ))
+        ));
+        assert_eq!(dst.list_recipes().await.unwrap().len(), 1);
+    }
 }
