@@ -1,8 +1,9 @@
 use chrono::NaiveDate;
 use cofestory_core::{
-    Bean, BeanFieldConfig, BeanFilterState, BeanType, BlendComponent, CreateBeanRequest,
-    CreateEquipmentRequest, DripperShape, EquipmentItem, EquipmentKind, FilterShape, RoastLevel,
-    Roastery, UpdateBeanRequest, UpdateEquipmentRequest, UserPreferences,
+    Bean, BeanFieldConfig, BeanFilterState, BeanSortBy, BeanType, BlendComponent,
+    CreateBeanRequest, CreateEquipmentRequest, DripperShape, EquipmentItem, EquipmentKind,
+    FilterShape, RoastLevel, Roastery, UpdateBeanRequest, UpdateEquipmentRequest, UserPreferences,
+    reorder_custom_ids, sort_beans,
 };
 use leptos::prelude::*;
 use uuid::Uuid;
@@ -733,6 +734,8 @@ pub fn BeansView(
     let filter_type = RwSignal::new(initial_filter.filter_type);
     let filter_roast_from = RwSignal::new(initial_filter.filter_roast_from);
     let filter_roast_to = RwSignal::new(initial_filter.filter_roast_to);
+    let sort_by = RwSignal::new(initial_filter.sort_by);
+    let custom_order = RwSignal::new(initial_filter.custom_order);
     let filter_hydrated = RwSignal::new(prefs_loaded.get_untracked());
 
     // Hydrate filters once server/app preferences finish loading
@@ -746,6 +749,8 @@ pub fn BeansView(
             let _ = filter_type.try_set(f.filter_type);
             let _ = filter_roast_from.try_set(f.filter_roast_from);
             let _ = filter_roast_to.try_set(f.filter_roast_to);
+            let _ = sort_by.try_set(f.sort_by);
+            let _ = custom_order.try_set(f.custom_order);
             let _ = filter_hydrated.try_set(true);
         }
     });
@@ -760,6 +765,8 @@ pub fn BeansView(
             filter_type: filter_type.get(),
             filter_roast_from: filter_roast_from.get(),
             filter_roast_to: filter_roast_to.get(),
+            sort_by: sort_by.get(),
+            custom_order: custom_order.get(),
         };
         if !filter_hydrated.get_untracked() {
             return;
@@ -775,6 +782,22 @@ pub fn BeansView(
             let _ = client.save_user_preferences(&prefs).await;
         });
     });
+
+    let reset_field_cfg = move || {
+        let mut prefs = user_prefs.get_untracked();
+        prefs.bean_fields = BeanFieldConfig::default();
+        let _ = user_prefs.try_set(prefs.clone());
+        let client = api.get_untracked();
+        leptos::task::spawn_local(async move {
+            match client.save_user_preferences(&prefs).await {
+                Ok(_) => on_notify.run((
+                    "필드 표시 설정을 기본값으로 복원했습니다.".to_string(),
+                    false,
+                )),
+                Err(err) => on_notify.run((format!("필드 설정 저장 실패: {err}"), true)),
+            }
+        });
+    };
 
     let update_field_cfg = move |mutate: fn(&mut BeanFieldConfig, bool), val: bool| {
         let mut prefs = user_prefs.get_untracked();
@@ -830,11 +853,45 @@ pub fn BeansView(
     let size_grade = RwSignal::new(String::new());
     let saving = RwSignal::new(false);
 
-    // Detail & full-size image lightbox dialog state
+    // Detail, field editor & full-size image lightbox dialog state
     let detail_bean = RwSignal::new(Option::<Bean>::None);
     let detail_dialog_ref = NodeRef::<leptos::html::Dialog>::new();
+    let field_editor_dialog_ref = NodeRef::<leptos::html::Dialog>::new();
     let lightbox_img = RwSignal::new(Option::<(String, String)>::None);
     let lightbox_dialog_ref = NodeRef::<leptos::html::Dialog>::new();
+
+    let open_field_editor = move || {
+        if let Some(el) = field_editor_dialog_ref.get() {
+            #[cfg(target_arch = "wasm32")]
+            {
+                let dialog: &web_sys::HtmlDialogElement = &el;
+                let _ = dialog.set_attribute("closedby", "any");
+                if !dialog.open() {
+                    let _ = dialog.show_modal();
+                }
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let _ = el;
+            }
+        }
+    };
+
+    let close_field_editor = move || {
+        if let Some(el) = field_editor_dialog_ref.get() {
+            #[cfg(target_arch = "wasm32")]
+            {
+                let dialog: &web_sys::HtmlDialogElement = &el;
+                if dialog.open() {
+                    dialog.close();
+                }
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let _ = el;
+            }
+        }
+    };
 
     let (confirm_open, set_confirm_open) = signal(false);
     let (confirm_title, set_confirm_title) = signal(String::new());
@@ -1233,6 +1290,7 @@ pub fn BeansView(
             || !filter_type.get().is_empty()
             || !filter_roast_from.get().is_empty()
             || !filter_roast_to.get().is_empty()
+            || sort_by.get() != BeanSortBy::default()
             || search_field.get() != BeanSearchField::All
     });
 
@@ -1244,8 +1302,10 @@ pub fn BeansView(
         let type_opt = filter_type.get().trim().parse::<BeanType>().ok();
         let r_from = filter_roast_from.get();
         let r_to = filter_roast_to.get();
+        let sort = sort_by.get();
+        let order = custom_order.get();
 
-        beans
+        let mut list: Vec<Bean> = beans
             .get()
             .into_iter()
             .filter(|b| match f {
@@ -1316,7 +1376,9 @@ pub fn BeansView(
                 }
                 true
             })
-            .collect::<Vec<_>>()
+            .collect();
+        sort_beans(&mut list, sort, &order);
+        list
     });
 
     let counts = Memo::new(move |_| {
@@ -1451,6 +1513,7 @@ pub fn BeansView(
                                             filter_type.set(String::new());
                                             filter_roast_from.set(String::new());
                                             filter_roast_to.set(String::new());
+                                            sort_by.set(BeanSortBy::default());
                                         }
                                     >
                                         "필터 초기화"
@@ -1458,7 +1521,7 @@ pub fn BeansView(
                                 </Show>
                             </div>
 
-                            <div class="form-grid-2">
+                            <div class="form-grid-3">
                                 <div class="field">
                                     <label for="bean-filter-roast">"배전도"</label>
                                     <select
@@ -1490,6 +1553,23 @@ pub fn BeansView(
                                             .map(|bt| view! {
                                                 <option value=bt.as_str() prop:selected=move || filter_type.get() == bt.as_str()>
                                                     {bt.label_ko()}
+                                                </option>
+                                            })
+                                            .collect_view()}
+                                    </select>
+                                </div>
+                                <div class="field">
+                                    <label for="bean-sort-by">"정렬 기준"</label>
+                                    <select
+                                        id="bean-sort-by"
+                                        prop:value=move || sort_by.get().as_str()
+                                        on:change=move |ev| sort_by.set(BeanSortBy::from_str_opt(&event_target_value(&ev)))
+                                    >
+                                        {BeanSortBy::all()
+                                            .into_iter()
+                                            .map(|sb| view! {
+                                                <option value=sb.as_str() prop:selected=move || sort_by.get() == sb>
+                                                    {sb.label_ko()}
                                                 </option>
                                             })
                                             .collect_view()}
@@ -1531,8 +1611,17 @@ pub fn BeansView(
                         </button>
                     </div>
 
+                    <Show when=move || sort_by.get() == BeanSortBy::Custom>
+                        <div class="custom-sort-banner">
+                            "사용자 지정 정렬 중 · 각 카드의 ↑/↓ 버튼으로 순서를 변경할 수 있습니다."
+                        </div>
+                    </Show>
+
                     {move || {
                         let items = filtered_beans.get();
+                        let is_custom = sort_by.get() == BeanSortBy::Custom;
+                        let visible_ids: Vec<Uuid> = items.iter().map(|b| b.id).collect();
+                        let total_visible = items.len();
                         let today = today_local_date();
                         if items.is_empty() {
                             view! {
@@ -1553,12 +1642,18 @@ pub fn BeansView(
                                 <div class="card-grid">
                                     {items
                                         .into_iter()
-                                        .map(|bean| {
+                                        .enumerate()
+                                        .map(|(idx, bean)| {
                                             let detail_target = bean.clone();
                                             let dup_bean = bean.clone();
                                             let edit_bean = bean.clone();
                                             let toggle_bean = bean.clone();
                                             let del_id = bean.id;
+                                            let bean_id = bean.id;
+                                            let vis_up = visible_ids.clone();
+                                            let vis_down = visible_ids.clone();
+                                            let is_first = idx == 0;
+                                            let is_last = idx + 1 >= total_visible;
                                             let del_name = bean.name.clone();
                                             let archive_chk_id = format!("bean-done-{}", bean.id);
                                             let elapsed_label = bean.days_since_roast(today).map(format_roast_elapsed);
@@ -1568,6 +1663,34 @@ pub fn BeansView(
                                                     <div class="row-between">
                                                         <h3 class="card-title">{bean.name}</h3>
                                                         <div class="row" style="gap: 0.35rem;">
+                                                            {is_custom.then(|| view! {
+                                                                <span class="reorder-btn-group">
+                                                                    <button
+                                                                        type="button"
+                                                                        class="btn btn-sm reorder-btn"
+                                                                        aria-label="위로 이동"
+                                                                        disabled=is_first
+                                                                        on:click=move |_| {
+                                                                            let next = reorder_custom_ids(&vis_up, &custom_order.get_untracked(), bean_id, true);
+                                                                            custom_order.set(next);
+                                                                        }
+                                                                    >
+                                                                        "↑"
+                                                                    </button>
+                                                                    <button
+                                                                        type="button"
+                                                                        class="btn btn-sm reorder-btn"
+                                                                        aria-label="아래로 이동"
+                                                                        disabled=is_last
+                                                                        on:click=move |_| {
+                                                                            let next = reorder_custom_ids(&vis_down, &custom_order.get_untracked(), bean_id, false);
+                                                                            custom_order.set(next);
+                                                                        }
+                                                                    >
+                                                                        "↓"
+                                                                    </button>
+                                                                </span>
+                                                            })}
                                                             {(bean.bean_type == BeanType::Blend).then(|| view! {
                                                                 <span class="metric-chip positive">"블렌드"</span>
                                                             })}
@@ -1966,21 +2089,6 @@ pub fn BeansView(
                         <span class="bean-category-title">"생두 · 산지 정보 (Crop Info)"</span>
                     </summary>
                     <div class="bean-category-body stack">
-                        <details class="field-editor-disclosure">
-                            <summary>"필드 편집"</summary>
-                            <div class="field-editor-grid">
-                                <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.crop_country on:change=move |ev| update_field_cfg(|c, v| c.crop_country = v, event_target_checked(&ev)) /><span>"국가"</span></label>
-                                <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.crop_region on:change=move |ev| update_field_cfg(|c, v| c.crop_region = v, event_target_checked(&ev)) /><span>"지역"</span></label>
-                                <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.crop_farm_producer on:change=move |ev| update_field_cfg(|c, v| c.crop_farm_producer = v, event_target_checked(&ev)) /><span>"농장 / 생산자"</span></label>
-                                <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.crop_variety on:change=move |ev| update_field_cfg(|c, v| c.crop_variety = v, event_target_checked(&ev)) /><span>"품종"</span></label>
-                                <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.crop_process on:change=move |ev| update_field_cfg(|c, v| c.crop_process = v, event_target_checked(&ev)) /><span>"가공 방식"</span></label>
-                                <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.crop_altitude on:change=move |ev| update_field_cfg(|c, v| c.crop_altitude = v, event_target_checked(&ev)) /><span>"고도"</span></label>
-                                <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.crop_lot_id on:change=move |ev| update_field_cfg(|c, v| c.crop_lot_id = v, event_target_checked(&ev)) /><span>"생두 로트 번호"</span></label>
-                                <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.crop_year on:change=move |ev| update_field_cfg(|c, v| c.crop_year = v, event_target_checked(&ev)) /><span>"수확 연도"</span></label>
-                                <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.crop_harvest_date on:change=move |ev| update_field_cfg(|c, v| c.crop_harvest_date = v, event_target_checked(&ev)) /><span>"수확일"</span></label>
-                            </div>
-                        </details>
-
                         <div class="form-grid-3">
                             <Show when=move || user_prefs.get().bean_fields.crop_country || !country.get().trim().is_empty()>
                                 <div class="field">
@@ -2056,19 +2164,6 @@ pub fn BeansView(
                         <span class="bean-category-title">"로스팅 정보 (Roast Info)"</span>
                     </summary>
                     <div class="bean-category-body stack">
-                        <details class="field-editor-disclosure">
-                            <summary>"필드 편집"</summary>
-                            <div class="field-editor-grid">
-                                <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.roast_date on:change=move |ev| update_field_cfg(|c, v| c.roast_date = v, event_target_checked(&ev)) /><span>"로스팅 날짜"</span></label>
-                                <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.roast_roaster_name on:change=move |ev| update_field_cfg(|c, v| c.roast_roaster_name = v, event_target_checked(&ev)) /><span>"로스팅 업체"</span></label>
-                                <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.roast_roaster_type on:change=move |ev| update_field_cfg(|c, v| c.roast_roaster_type = v, event_target_checked(&ev)) /><span>"로스터기 종류"</span></label>
-                                <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.roast_level on:change=move |ev| update_field_cfg(|c, v| c.roast_level = v, event_target_checked(&ev)) /><span>"배전도"</span></label>
-                                <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.roast_lot_id on:change=move |ev| update_field_cfg(|c, v| c.roast_lot_id = v, event_target_checked(&ev)) /><span>"로스팅 로트 번호"</span></label>
-                                <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.roast_duration on:change=move |ev| update_field_cfg(|c, v| c.roast_duration = v, event_target_checked(&ev)) /><span>"로스팅 시간"</span></label>
-                                <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.roast_recommended_degassing_date on:change=move |ev| update_field_cfg(|c, v| c.roast_recommended_degassing_date = v, event_target_checked(&ev)) /><span>"권장 디게싱 날짜"</span></label>
-                            </div>
-                        </details>
-
                         <div class="form-grid-3">
                             <Show when=move || user_prefs.get().bean_fields.roast_roaster_name || !roastery.get().trim().is_empty()>
                                 <div class="field">
@@ -2140,20 +2235,6 @@ pub fn BeansView(
                         <span class="bean-category-title">"원두 품질 지표 (Bean Qualities)"</span>
                     </summary>
                     <div class="bean-category-body stack">
-                        <details class="field-editor-disclosure">
-                            <summary>"필드 편집"</summary>
-                            <div class="field-editor-grid">
-                                <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.quality_roaster_indicators on:change=move |ev| update_field_cfg(|c, v| c.quality_roaster_indicators = v, event_target_checked(&ev)) /><span>"로스터 지표 (산미·바디·발효도)"</span></label>
-                                <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.quality_roast_color on:change=move |ev| update_field_cfg(|c, v| c.quality_roast_color = v, event_target_checked(&ev)) /><span>"로스팅 색도"</span></label>
-                                <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.quality_moisture on:change=move |ev| update_field_cfg(|c, v| c.quality_moisture = v, event_target_checked(&ev)) /><span>"수분율"</span></label>
-                                <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.quality_bulk_density on:change=move |ev| update_field_cfg(|c, v| c.quality_bulk_density = v, event_target_checked(&ev)) /><span>"겉보기 밀도"</span></label>
-                                <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.quality_true_density on:change=move |ev| update_field_cfg(|c, v| c.quality_true_density = v, event_target_checked(&ev)) /><span>"진밀도"</span></label>
-                                <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.quality_avg_bean_diameter on:change=move |ev| update_field_cfg(|c, v| c.quality_avg_bean_diameter = v, event_target_checked(&ev)) /><span>"평균 원두 직경"</span></label>
-                                <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.quality_screen_size on:change=move |ev| update_field_cfg(|c, v| c.quality_screen_size = v, event_target_checked(&ev)) /><span>"스크린 사이즈"</span></label>
-                                <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.quality_size_grade on:change=move |ev| update_field_cfg(|c, v| c.quality_size_grade = v, event_target_checked(&ev)) /><span>"크기 등급"</span></label>
-                            </div>
-                        </details>
-
                         <Show when=move || user_prefs.get().bean_fields.quality_roaster_indicators || acidity.get().is_some() || body.get().is_some() || fermentation.get().is_some()>
                             <div class="form-grid-3">
                                 <SphereRatingInput label="산미 (Acidity)" value=acidity />
@@ -2245,6 +2326,17 @@ pub fn BeansView(
                         </div>
                     </div>
                 </details>
+
+                <div class="field-editor-trigger-row">
+                    <button
+                        id="btn-bean-field-editor"
+                        type="button"
+                        class="btn field-editor-trigger-btn"
+                        on:click=move |_| open_field_editor()
+                    >
+                        "필드 편집"
+                    </button>
+                </div>
 
                 <div class="row-between">
                     <label class="checkbox-inline" for="bean-archived">
@@ -2515,6 +2607,107 @@ pub fn BeansView(
                         <img class="lightbox-img" src=src alt=alt />
                     </div>
                 })}
+            </dialog>
+
+            <dialog
+                node_ref=field_editor_dialog_ref
+                class="confirm-dialog field-editor-dialog"
+                aria-labelledby="bean-field-editor-title"
+                on:click=move |ev| {
+                    #[cfg(target_arch = "wasm32")]
+                    {
+                        use wasm_bindgen::JsCast;
+                        if let Some(target) = ev.target()
+                            && let Some(dlg) = field_editor_dialog_ref.get()
+                        {
+                            let dlg_el: &web_sys::Element = dlg.as_ref();
+                            if target.dyn_ref::<web_sys::Element>() == Some(dlg_el) {
+                                let rect = dlg_el.get_bounding_client_rect();
+                                let x = f64::from(ev.client_x());
+                                let y = f64::from(ev.client_y());
+                                let inside = x >= rect.left()
+                                    && x <= rect.right()
+                                    && y >= rect.top()
+                                    && y <= rect.bottom();
+                                if !inside {
+                                    close_field_editor();
+                                }
+                            }
+                        }
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    let _ = ev;
+                }
+            >
+                <div class="row-between">
+                    <h1 id="bean-field-editor-title">"원두 입력 필드 편집"</h1>
+                    <button type="button" class="btn btn-sm" on:click=move |_| close_field_editor()>
+                        "닫기"
+                    </button>
+                </div>
+                <p class="hint" style="margin: 0;">"표시할 항목을 선택하세요. 변경 사항은 즉시 저장되어 앱·서버 재시작 후에도 유지됩니다."</p>
+
+                <div class="stack" style="gap: 0.9rem;">
+                    <section class="field-editor-section">
+                        <h2 class="field-editor-section-title">"생두 · 산지 정보 (Crop Info)"</h2>
+                        <div class="field-editor-grid">
+                            <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.crop_country on:change=move |ev| update_field_cfg(|c, v| c.crop_country = v, event_target_checked(&ev)) /><span>"국가"</span></label>
+                            <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.crop_region on:change=move |ev| update_field_cfg(|c, v| c.crop_region = v, event_target_checked(&ev)) /><span>"지역"</span></label>
+                            <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.crop_farm_producer on:change=move |ev| update_field_cfg(|c, v| c.crop_farm_producer = v, event_target_checked(&ev)) /><span>"농장 / 생산자"</span></label>
+                            <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.crop_variety on:change=move |ev| update_field_cfg(|c, v| c.crop_variety = v, event_target_checked(&ev)) /><span>"품종"</span></label>
+                            <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.crop_process on:change=move |ev| update_field_cfg(|c, v| c.crop_process = v, event_target_checked(&ev)) /><span>"가공 방식"</span></label>
+                            <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.crop_altitude on:change=move |ev| update_field_cfg(|c, v| c.crop_altitude = v, event_target_checked(&ev)) /><span>"고도"</span></label>
+                            <label class="checkbox-inline"><input id="bean-field-opt-crop-lot" type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.crop_lot_id on:change=move |ev| update_field_cfg(|c, v| c.crop_lot_id = v, event_target_checked(&ev)) /><span>"생두 로트 번호"</span></label>
+                            <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.crop_year on:change=move |ev| update_field_cfg(|c, v| c.crop_year = v, event_target_checked(&ev)) /><span>"수확 연도"</span></label>
+                            <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.crop_harvest_date on:change=move |ev| update_field_cfg(|c, v| c.crop_harvest_date = v, event_target_checked(&ev)) /><span>"수확일"</span></label>
+                        </div>
+                    </section>
+
+                    <section class="field-editor-section">
+                        <h2 class="field-editor-section-title">"로스팅 정보 (Roast Info)"</h2>
+                        <div class="field-editor-grid">
+                            <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.roast_date on:change=move |ev| update_field_cfg(|c, v| c.roast_date = v, event_target_checked(&ev)) /><span>"로스팅 날짜"</span></label>
+                            <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.roast_roaster_name on:change=move |ev| update_field_cfg(|c, v| c.roast_roaster_name = v, event_target_checked(&ev)) /><span>"로스팅 업체"</span></label>
+                            <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.roast_roaster_type on:change=move |ev| update_field_cfg(|c, v| c.roast_roaster_type = v, event_target_checked(&ev)) /><span>"로스터기 종류"</span></label>
+                            <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.roast_level on:change=move |ev| update_field_cfg(|c, v| c.roast_level = v, event_target_checked(&ev)) /><span>"배전도"</span></label>
+                            <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.roast_lot_id on:change=move |ev| update_field_cfg(|c, v| c.roast_lot_id = v, event_target_checked(&ev)) /><span>"로스팅 로트 번호"</span></label>
+                            <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.roast_duration on:change=move |ev| update_field_cfg(|c, v| c.roast_duration = v, event_target_checked(&ev)) /><span>"로스팅 시간"</span></label>
+                            <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.roast_recommended_degassing_date on:change=move |ev| update_field_cfg(|c, v| c.roast_recommended_degassing_date = v, event_target_checked(&ev)) /><span>"권장 디게싱 날짜"</span></label>
+                        </div>
+                    </section>
+
+                    <section class="field-editor-section">
+                        <h2 class="field-editor-section-title">"원두 품질 지표 (Bean Qualities)"</h2>
+                        <div class="field-editor-grid">
+                            <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.quality_roaster_indicators on:change=move |ev| update_field_cfg(|c, v| c.quality_roaster_indicators = v, event_target_checked(&ev)) /><span>"로스터 지표 (산미·바디·발효도)"</span></label>
+                            <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.quality_roast_color on:change=move |ev| update_field_cfg(|c, v| c.quality_roast_color = v, event_target_checked(&ev)) /><span>"로스팅 색도"</span></label>
+                            <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.quality_moisture on:change=move |ev| update_field_cfg(|c, v| c.quality_moisture = v, event_target_checked(&ev)) /><span>"수분율"</span></label>
+                            <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.quality_bulk_density on:change=move |ev| update_field_cfg(|c, v| c.quality_bulk_density = v, event_target_checked(&ev)) /><span>"겉보기 밀도"</span></label>
+                            <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.quality_true_density on:change=move |ev| update_field_cfg(|c, v| c.quality_true_density = v, event_target_checked(&ev)) /><span>"진밀도"</span></label>
+                            <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.quality_avg_bean_diameter on:change=move |ev| update_field_cfg(|c, v| c.quality_avg_bean_diameter = v, event_target_checked(&ev)) /><span>"평균 원두 직경"</span></label>
+                            <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.quality_screen_size on:change=move |ev| update_field_cfg(|c, v| c.quality_screen_size = v, event_target_checked(&ev)) /><span>"스크린 사이즈"</span></label>
+                            <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.quality_size_grade on:change=move |ev| update_field_cfg(|c, v| c.quality_size_grade = v, event_target_checked(&ev)) /><span>"크기 등급"</span></label>
+                        </div>
+                    </section>
+                </div>
+
+                <div class="dialog-actions">
+                    <button
+                        id="btn-bean-field-reset"
+                        type="button"
+                        class="btn btn-sm"
+                        on:click=move |_| reset_field_cfg()
+                    >
+                        "기본값 복원"
+                    </button>
+                    <button
+                        type="button"
+                        class="btn btn-primary btn-sm"
+                        on:click=move |_| close_field_editor()
+                    >
+                        "완료"
+                    </button>
+                </div>
             </dialog>
 
             <ConfirmDialog

@@ -1,7 +1,8 @@
 use cofestory_core::{
     BrewStyle, CreateRecipeRequest, DripperShape, EquipmentItem, EquipmentKind, GrindSpec,
-    PourMethod, PourSchedulePoint, PourStep, Recipe, SwitchState, UpdateRecipeRequest,
-    WaterRecommendation, WaterRecommendationKind, format_duration_mmss,
+    PourMethod, PourSchedulePoint, PourStep, Recipe, RecipeFilterState, RecipeSortBy, SwitchState,
+    UpdateRecipeRequest, UserPreferences, WaterRecommendation, WaterRecommendationKind,
+    format_duration_mmss, reorder_custom_ids, sort_recipes,
 };
 use leptos::prelude::*;
 use uuid::Uuid;
@@ -35,13 +36,64 @@ pub fn RecipesView(
     api: RwSignal<ApiClient>,
     recipes: RwSignal<Vec<Recipe>>,
     equipment: RwSignal<Vec<EquipmentItem>>,
+    user_prefs: RwSignal<UserPreferences>,
+    prefs_loaded: RwSignal<bool>,
     on_reload: Callback<()>,
     on_notify: Callback<(String, bool)>,
     on_clear_notify: Callback<()>,
     on_start_brew: Callback<Uuid>,
 ) -> impl IntoView {
-    let search_q = RwSignal::new(String::new());
-    let filter_style = RwSignal::new(Option::<BrewStyle>::None);
+    let initial_rf = user_prefs.get_untracked().recipe_filter;
+    let search_q = RwSignal::new(initial_rf.search_q);
+    let filter_style = RwSignal::new(match initial_rf.filter_style.as_str() {
+        "hot" => Some(BrewStyle::Hot),
+        "iced" => Some(BrewStyle::Iced),
+        _ => None,
+    });
+    let sort_by = RwSignal::new(initial_rf.sort_by);
+    let custom_order = RwSignal::new(initial_rf.custom_order);
+    let filter_hydrated = RwSignal::new(prefs_loaded.get_untracked());
+
+    Effect::new(move |_| {
+        if prefs_loaded.get() && !filter_hydrated.get_untracked() {
+            let rf = user_prefs.get_untracked().recipe_filter;
+            let _ = search_q.try_set(rf.search_q);
+            let _ = filter_style.try_set(match rf.filter_style.as_str() {
+                "hot" => Some(BrewStyle::Hot),
+                "iced" => Some(BrewStyle::Iced),
+                _ => None,
+            });
+            let _ = sort_by.try_set(rf.sort_by);
+            let _ = custom_order.try_set(rf.custom_order);
+            let _ = filter_hydrated.try_set(true);
+        }
+    });
+
+    Effect::new(move |_| {
+        let next_rf = RecipeFilterState {
+            search_q: search_q.get(),
+            filter_style: filter_style
+                .get()
+                .map(|s| s.as_str().to_string())
+                .unwrap_or_default(),
+            sort_by: sort_by.get(),
+            custom_order: custom_order.get(),
+        };
+        if !filter_hydrated.get_untracked() {
+            return;
+        }
+        let mut prefs = user_prefs.get_untracked();
+        if prefs.recipe_filter == next_rf {
+            return;
+        }
+        prefs.recipe_filter = next_rf;
+        let _ = user_prefs.try_set(prefs.clone());
+        let client = api.get_untracked();
+        leptos::task::spawn_local(async move {
+            let _ = client.save_user_preferences(&prefs).await;
+        });
+    });
+
     let editing_id = RwSignal::new(Option::<Uuid>::None);
     let template_id = RwSignal::new(String::new());
     let show_form = RwSignal::new(false);
@@ -1093,7 +1145,9 @@ pub fn RecipesView(
     let filtered_recipes = Memo::new(move |_| {
         let q = search_q.get().trim().to_lowercase();
         let style_f = filter_style.get();
-        recipes
+        let sort = sort_by.get();
+        let order = custom_order.get();
+        let mut list: Vec<Recipe> = recipes
             .get()
             .into_iter()
             .filter(|r| {
@@ -1127,7 +1181,9 @@ pub fn RecipesView(
                         .contains(&q)
                     || r.memo.as_deref().unwrap_or("").to_lowercase().contains(&q)
             })
-            .collect::<Vec<_>>()
+            .collect();
+        sort_recipes(&mut list, sort, &order);
+        list
     });
 
     let on_confirm_delete = Callback::new(move |()| {
@@ -1210,11 +1266,37 @@ pub fn RecipesView(
                                     </button>
                                 </div>
                             </div>
+                            <div class="field recipe-sort-field">
+                                <label for="recipe-sort-by">"정렬 기준"</label>
+                                <select
+                                    id="recipe-sort-by"
+                                    prop:value=move || sort_by.get().as_str()
+                                    on:change=move |ev| sort_by.set(RecipeSortBy::from_str_opt(&event_target_value(&ev)))
+                                >
+                                    {RecipeSortBy::all()
+                                        .into_iter()
+                                        .map(|sb| view! {
+                                            <option value=sb.as_str() prop:selected=move || sort_by.get() == sb>
+                                                {sb.label_ko()}
+                                            </option>
+                                        })
+                                        .collect_view()}
+                                </select>
+                            </div>
                         </form>
                     </search>
 
+                    <Show when=move || sort_by.get() == RecipeSortBy::Custom>
+                        <div class="custom-sort-banner">
+                            "사용자 지정 정렬 중 · 각 카드의 ↑/↓ 버튼으로 순서를 변경할 수 있습니다."
+                        </div>
+                    </Show>
+
                     {move || {
                         let items = filtered_recipes.get();
+                        let is_custom = sort_by.get() == RecipeSortBy::Custom;
+                        let visible_ids: Vec<Uuid> = items.iter().map(|r| r.id).collect();
+                        let total_visible = items.len();
                         if items.is_empty() {
                             view! {
                                 <div class="empty-state">
@@ -1227,16 +1309,51 @@ pub fn RecipesView(
                                 <div class="card-grid">
                                     {items
                                         .into_iter()
-                                        .map(|recipe| {
+                                        .enumerate()
+                                        .map(|(idx, recipe)| {
                                             let recipe_for_detail = recipe.clone();
                                             let recipe_for_edit = recipe.clone();
                                             let recipe_id = recipe.id;
+                                            let vis_up = visible_ids.clone();
+                                            let vis_down = visible_ids.clone();
+                                            let is_first = idx == 0;
+                                            let is_last = idx + 1 >= total_visible;
                                             let recipe_name_for_del = recipe.name.clone();
                                             let dripper_label = recipe.dripper.clone();
                                             let desc_opt = recipe.description.clone();
                                             view! {
                                                 <article class="card recipe-card-minimal stack">
-                                                    <h2 class="card-title">{recipe.name}</h2>
+                                                    <div class="row-between" style="align-items: flex-start; gap: 0.5rem;">
+                                                        <h2 class="card-title">{recipe.name}</h2>
+                                                        {is_custom.then(|| view! {
+                                                            <span class="reorder-btn-group">
+                                                                <button
+                                                                    type="button"
+                                                                    class="btn btn-sm reorder-btn"
+                                                                    aria-label="위로 이동"
+                                                                    disabled=is_first
+                                                                    on:click=move |_| {
+                                                                        let next = reorder_custom_ids(&vis_up, &custom_order.get_untracked(), recipe_id, true);
+                                                                        custom_order.set(next);
+                                                                    }
+                                                                >
+                                                                    "↑"
+                                                                </button>
+                                                                <button
+                                                                    type="button"
+                                                                    class="btn btn-sm reorder-btn"
+                                                                    aria-label="아래로 이동"
+                                                                    disabled=is_last
+                                                                    on:click=move |_| {
+                                                                        let next = reorder_custom_ids(&vis_down, &custom_order.get_untracked(), recipe_id, false);
+                                                                        custom_order.set(next);
+                                                                    }
+                                                                >
+                                                                    "↓"
+                                                                </button>
+                                                            </span>
+                                                        })}
+                                                    </div>
                                                     <p class="recipe-card-dripper">{dripper_label}</p>
                                                     {desc_opt.map(|d| view! {
                                                         <p class="recipe-card-desc">{d}</p>
@@ -1396,402 +1513,448 @@ pub fn RecipesView(
                                 on:input=move |ev| description.set(event_target_value(&ev))
                             />
                         </div>
-                        <div class="field field-full">
-                            <div class="row-between" style="flex-wrap: wrap; gap: 0.45rem;">
-                                <label for="recipe-water-rec">"물 추천 (선택)"</label>
-                                <div class="time-mode-toggle" role="group" aria-label="물 추천 방식">
-                                    <button
-                                        type="button"
-                                        class=move || if water_rec_kind.get().is_empty() { "time-mode-btn active" } else { "time-mode-btn" }
-                                        on:click=move |_| {
-                                            water_rec_kind.set(String::new());
-                                            water_rec_value.set(String::new());
-                                        }
-                                    >
-                                        "선택 안 함"
-                                    </button>
-                                    <button
-                                        type="button"
-                                        class=move || if water_rec_kind.get() == "ppm" { "time-mode-btn active" } else { "time-mode-btn" }
-                                        on:click=move |_| water_rec_kind.set("ppm".to_string())
-                                    >
-                                        "PPM (경도)"
-                                    </button>
-                                    <button
-                                        type="button"
-                                        class=move || if water_rec_kind.get() == "blend" { "time-mode-btn active" } else { "time-mode-btn" }
-                                        on:click=move |_| water_rec_kind.set("blend".to_string())
-                                    >
-                                        "생수 블렌드"
-                                    </button>
+                    </div>
+
+                    // 4 Collapsible Recipe Categories (Equipment & Water, Brew Parameters, Pour Steps, Memo)
+                    <details class="bean-category-details" open>
+                        <summary class="bean-category-summary">
+                            <span class="bean-category-title">"기물 · 물 추천 (Equipment & Water)"</span>
+                            <span class="category-summary-meta">
+                                {move || {
+                                    let d = dripper.get();
+                                    let d = d.trim();
+                                    if d.is_empty() { String::new() } else { d.to_string() }
+                                }}
+                            </span>
+                        </summary>
+                        <div class="bean-category-body stack">
+                            <div class="form-grid-3">
+                                <div class="field">
+                                    <label for="recipe-dripper">"드리퍼 *"</label>
+                                    <ComboBox
+                                        id="recipe-dripper"
+                                        value=dripper
+                                        options=dripper_options
+                                        placeholder="등록된 기물 검색·선택 또는 직접 입력"
+                                        required=true
+                                        on_select=on_dripper_select
+                                    />
+                                </div>
+                                <div class="field">
+                                    <label for="recipe-grinder">"그라인더 (선택)"</label>
+                                    <ComboBox
+                                        id="recipe-grinder"
+                                        value=grinder
+                                        options=grinder_options
+                                        placeholder="등록된 기물 검색·선택 또는 직접 입력 (선택)"
+                                    />
+                                </div>
+                                <div class="field">
+                                    <label for="recipe-filter">"필터 (선택)"</label>
+                                    <ComboBox
+                                        id="recipe-filter"
+                                        value=filter
+                                        options=filter_options
+                                        placeholder="등록된 기물 검색·선택 또는 직접 입력 (선택)"
+                                        hint=filter_hint
+                                    />
                                 </div>
                             </div>
-                            <Show when=move || !water_rec_kind.get().is_empty()>
+
+                            <label class="checkbox-inline" for="recipe-switch-toggle">
                                 <input
-                                    id="recipe-water-rec"
-                                    type="text"
-                                    autocomplete="off"
-                                    placeholder=move || if water_rec_kind.get() == "ppm" {
-                                        "예: 80 또는 60~80 (ppm 자동 표기)"
-                                    } else {
-                                        "예: 평창수 8 : 딥스 골드 2"
-                                    }
-                                    prop:value=move || water_rec_value.get()
-                                    on:input=move |ev| water_rec_value.set(event_target_value(&ev))
+                                    id="recipe-switch-toggle"
+                                    type="checkbox"
+                                    class="checkbox-custom"
+                                    prop:checked=move || is_switch_dripper.get()
+                                    on:change=move |ev| is_switch_dripper.set(event_target_checked(&ev))
                                 />
-                            </Show>
-                        </div>
-                        <div class="field">
-                            <label for="recipe-dripper">"드리퍼 *"</label>
-                            <ComboBox
-                                id="recipe-dripper"
-                                value=dripper
-                                options=dripper_options
-                                placeholder="등록된 기물 검색·선택 또는 직접 입력"
-                                required=true
-                                on_select=on_dripper_select
-                            />
-                        </div>
-                        <div class="field">
-                            <label for="recipe-grinder">"그라인더 (선택)"</label>
-                            <ComboBox
-                                id="recipe-grinder"
-                                value=grinder
-                                options=grinder_options
-                                placeholder="등록된 기물 검색·선택 또는 직접 입력 (선택)"
-                            />
-                        </div>
-                        <div class="field">
-                            <label for="recipe-filter">"필터 (선택)"</label>
-                            <ComboBox
-                                id="recipe-filter"
-                                value=filter
-                                options=filter_options
-                                placeholder="등록된 기물 검색·선택 또는 직접 입력 (선택)"
-                                hint=filter_hint
-                            />
-                        </div>
-                        <div class="field">
-                            <label for="recipe-coffee">"기준 커피 양 (g) *"</label>
-                            <input
-                                id="recipe-coffee"
-                                type="number"
-                                autocomplete="off"
-                                step="0.1"
-                                min="0.1"
-                                required
-                                prop:value=move || ref_coffee_g.get()
-                                on:input=move |ev| ref_coffee_g.set(event_target_value(&ev))
-                            />
-                        </div>
-                        <div class="field">
-                            <label for="recipe-yield-min">"기준 최종 추출량 (g, 선택)"</label>
-                            <div class="range-pair">
-                                <input
-                                    id="recipe-yield-min"
-                                    type="number"
-                                    autocomplete="off"
-                                    step="0.1"
-                                    min="0.1"
-                                    placeholder="최소"
-                                    aria-label="기준 최종 추출량 최소 (g)"
-                                    prop:value=move || ref_yield_min_g.get()
-                                    on:input=move |ev| ref_yield_min_g.set(event_target_value(&ev))
-                                />
-                                <span class="time-sep" aria-hidden="true">"~"</span>
-                                <input
-                                    id="recipe-yield-max"
-                                    type="number"
-                                    autocomplete="off"
-                                    step="0.1"
-                                    min="0.1"
-                                    placeholder="최대"
-                                    aria-label="기준 최종 추출량 최대 (g)"
-                                    prop:value=move || ref_yield_max_g.get()
-                                    on:input=move |ev| ref_yield_max_g.set(event_target_value(&ev))
-                                />
+                                <span>"스위치 드리퍼 사용 (각 차수별로 스위치 열림/닫힘 및 오픈 시간 설정)"</span>
+                            </label>
+
+                            <div class="field">
+                                <div class="row-between" style="flex-wrap: wrap; gap: 0.45rem;">
+                                    <label for="recipe-water-rec">"물 추천 (선택)"</label>
+                                    <div class="time-mode-toggle" role="group" aria-label="물 추천 방식">
+                                        <button
+                                            type="button"
+                                            class=move || if water_rec_kind.get().is_empty() { "time-mode-btn active" } else { "time-mode-btn" }
+                                            on:click=move |_| {
+                                                water_rec_kind.set(String::new());
+                                                water_rec_value.set(String::new());
+                                            }
+                                        >
+                                            "선택 안 함"
+                                        </button>
+                                        <button
+                                            type="button"
+                                            class=move || if water_rec_kind.get() == "ppm" { "time-mode-btn active" } else { "time-mode-btn" }
+                                            on:click=move |_| water_rec_kind.set("ppm".to_string())
+                                        >
+                                            "PPM (경도)"
+                                        </button>
+                                        <button
+                                            type="button"
+                                            class=move || if water_rec_kind.get() == "blend" { "time-mode-btn active" } else { "time-mode-btn" }
+                                            on:click=move |_| water_rec_kind.set("blend".to_string())
+                                        >
+                                            "생수 블렌드"
+                                        </button>
+                                    </div>
+                                </div>
+                                <Show when=move || !water_rec_kind.get().is_empty()>
+                                    <input
+                                        id="recipe-water-rec"
+                                        type="text"
+                                        autocomplete="off"
+                                        placeholder=move || if water_rec_kind.get() == "ppm" {
+                                            "예: 80 또는 60~80 (ppm 자동 표기)"
+                                        } else {
+                                            "예: 평창수 8 : 딥스 골드 2"
+                                        }
+                                        prop:value=move || water_rec_value.get()
+                                        on:input=move |ev| water_rec_value.set(event_target_value(&ev))
+                                    />
+                                </Show>
                             </div>
                         </div>
-                        <div class="field field-full">
-                            <div class="row-between" style="flex-wrap: wrap; gap: 0.45rem;">
-                                <label for=move || {
-                                    if time_mode.get() == TimeInputMode::Single {
-                                        "recipe-time-single-min"
-                                    } else {
-                                        "recipe-time-min-min"
-                                    }
-                                }>"총 추출 시간 (선택)"</label>
-                                <div class="time-mode-toggle" role="group" aria-label="총 추출 시간 입력 방식">
-                                    <button
-                                        type="button"
-                                        class=move || {
+                    </details>
+
+                    <details class="bean-category-details" open>
+                        <summary class="bean-category-summary">
+                            <span class="bean-category-title">"기본 추출 조건 (Brew Parameters)"</span>
+                            <span class="category-summary-meta">
+                                {move || {
+                                    let c = ref_coffee_g.get();
+                                    let c = c.trim();
+                                    if c.is_empty() { String::new() } else { format!("{c}g") }
+                                }}
+                            </span>
+                        </summary>
+                        <div class="bean-category-body stack">
+                            <div class="form-grid-2">
+                                <div class="field">
+                                    <label for="recipe-coffee">"기준 커피 양 (g) *"</label>
+                                    <input
+                                        id="recipe-coffee"
+                                        type="number"
+                                        autocomplete="off"
+                                        step="0.1"
+                                        min="0.1"
+                                        required
+                                        prop:value=move || ref_coffee_g.get()
+                                        on:input=move |ev| ref_coffee_g.set(event_target_value(&ev))
+                                    />
+                                </div>
+                                <div class="field">
+                                    <label for="recipe-yield-min">"기준 최종 추출량 (g, 선택)"</label>
+                                    <div class="range-pair">
+                                        <input
+                                            id="recipe-yield-min"
+                                            type="number"
+                                            autocomplete="off"
+                                            step="0.1"
+                                            min="0.1"
+                                            placeholder="최소"
+                                            aria-label="기준 최종 추출량 최소 (g)"
+                                            prop:value=move || ref_yield_min_g.get()
+                                            on:input=move |ev| ref_yield_min_g.set(event_target_value(&ev))
+                                        />
+                                        <span class="time-sep" aria-hidden="true">"~"</span>
+                                        <input
+                                            id="recipe-yield-max"
+                                            type="number"
+                                            autocomplete="off"
+                                            step="0.1"
+                                            min="0.1"
+                                            placeholder="최대"
+                                            aria-label="기준 최종 추출량 최대 (g)"
+                                            prop:value=move || ref_yield_max_g.get()
+                                            on:input=move |ev| ref_yield_max_g.set(event_target_value(&ev))
+                                        />
+                                    </div>
+                                </div>
+                                <div class="field field-full">
+                                    <div class="row-between" style="flex-wrap: wrap; gap: 0.45rem;">
+                                        <label for=move || {
                                             if time_mode.get() == TimeInputMode::Single {
-                                                "time-mode-btn active"
+                                                "recipe-time-single-min"
                                             } else {
-                                                "time-mode-btn"
+                                                "recipe-time-min-min"
                                             }
-                                        }
-                                        aria-pressed=move || if time_mode.get() == TimeInputMode::Single { "true" } else { "false" }
-                                        on:click=move |_| {
-                                            if time_mode.get_untracked() != TimeInputMode::Single {
-                                                total_time_auto_filled.set(false);
-                                                if time_single_min.get_untracked().trim().is_empty()
-                                                    && time_single_sec.get_untracked().trim().is_empty()
-                                                {
-                                                    let m = time_min_min.get_untracked();
-                                                    let s = time_min_sec.get_untracked();
-                                                    if !m.trim().is_empty() || !s.trim().is_empty() {
-                                                        time_single_min.set(m);
-                                                        time_single_sec.set(s);
+                                        }>"총 추출 시간 (선택)"</label>
+                                        <div class="time-mode-toggle" role="group" aria-label="총 추출 시간 입력 방식">
+                                            <button
+                                                type="button"
+                                                class=move || {
+                                                    if time_mode.get() == TimeInputMode::Single {
+                                                        "time-mode-btn active"
                                                     } else {
-                                                        time_single_min.set(time_max_min.get_untracked());
-                                                        time_single_sec.set(time_max_sec.get_untracked());
+                                                        "time-mode-btn"
                                                     }
                                                 }
-                                                time_mode.set(TimeInputMode::Single);
-                                            }
-                                        }
-                                    >
-                                        "단일 (분:초)"
-                                    </button>
-                                    <button
-                                        type="button"
-                                        class=move || {
-                                            if time_mode.get() == TimeInputMode::Range {
-                                                "time-mode-btn active"
-                                            } else {
-                                                "time-mode-btn"
-                                            }
-                                        }
-                                        aria-pressed=move || if time_mode.get() == TimeInputMode::Range { "true" } else { "false" }
-                                        on:click=move |_| {
-                                            if time_mode.get_untracked() != TimeInputMode::Range {
-                                                total_time_auto_filled.set(false);
-                                                if time_min_min.get_untracked().trim().is_empty()
-                                                    && time_min_sec.get_untracked().trim().is_empty()
-                                                {
-                                                    time_min_min.set(time_single_min.get_untracked());
-                                                    time_min_sec.set(time_single_sec.get_untracked());
+                                                aria-pressed=move || if time_mode.get() == TimeInputMode::Single { "true" } else { "false" }
+                                                on:click=move |_| {
+                                                    if time_mode.get_untracked() != TimeInputMode::Single {
+                                                        total_time_auto_filled.set(false);
+                                                        if time_single_min.get_untracked().trim().is_empty()
+                                                            && time_single_sec.get_untracked().trim().is_empty()
+                                                        {
+                                                            let m = time_min_min.get_untracked();
+                                                            let s = time_min_sec.get_untracked();
+                                                            if !m.trim().is_empty() || !s.trim().is_empty() {
+                                                                time_single_min.set(m);
+                                                                time_single_sec.set(s);
+                                                            } else {
+                                                                time_single_min.set(time_max_min.get_untracked());
+                                                                time_single_sec.set(time_max_sec.get_untracked());
+                                                            }
+                                                        }
+                                                        time_mode.set(TimeInputMode::Single);
+                                                    }
                                                 }
-                                                time_mode.set(TimeInputMode::Range);
-                                            }
+                                            >
+                                                "단일 (분:초)"
+                                            </button>
+                                            <button
+                                                type="button"
+                                                class=move || {
+                                                    if time_mode.get() == TimeInputMode::Range {
+                                                        "time-mode-btn active"
+                                                    } else {
+                                                        "time-mode-btn"
+                                                    }
+                                                }
+                                                aria-pressed=move || if time_mode.get() == TimeInputMode::Range { "true" } else { "false" }
+                                                on:click=move |_| {
+                                                    if time_mode.get_untracked() != TimeInputMode::Range {
+                                                        total_time_auto_filled.set(false);
+                                                        if time_min_min.get_untracked().trim().is_empty()
+                                                            && time_min_sec.get_untracked().trim().is_empty()
+                                                        {
+                                                            time_min_min.set(time_single_min.get_untracked());
+                                                            time_min_sec.set(time_single_sec.get_untracked());
+                                                        }
+                                                        time_mode.set(TimeInputMode::Range);
+                                                    }
+                                                }
+                                            >
+                                                "범위 (최소 ~ 최대)"
+                                            </button>
+                                        </div>
+                                    </div>
+                                    <Show
+                                        when=move || time_mode.get() == TimeInputMode::Range
+                                        fallback=move || view! {
+                                            <div class="time-pair time-single-box">
+                                                <input
+                                                    id="recipe-time-single-min"
+                                                    type="number"
+                                                    autocomplete="off"
+                                                    step="1"
+                                                    min="0"
+                                                    placeholder="분"
+                                                    aria-label="총 추출 시간 분"
+                                                    prop:value=move || time_single_min.get()
+                                                    on:input=move |ev| {
+                                                        total_time_auto_filled.set(false);
+                                                        time_single_min.set(event_target_value(&ev));
+                                                    }
+                                                />
+                                                <span class="time-sep" aria-hidden="true">":"</span>
+                                                <input
+                                                    id="recipe-time-single-sec"
+                                                    type="number"
+                                                    autocomplete="off"
+                                                    step="1"
+                                                    min="0"
+                                                    max="59"
+                                                    placeholder="초"
+                                                    aria-label="총 추출 시간 초"
+                                                    prop:value=move || time_single_sec.get()
+                                                    on:input=move |ev| {
+                                                        total_time_auto_filled.set(false);
+                                                        time_single_sec.set(event_target_value(&ev));
+                                                    }
+                                                />
+                                            </div>
                                         }
                                     >
-                                        "범위 (최소 ~ 최대)"
-                                    </button>
+                                        <div class="time-range-pair">
+                                            <div class="time-pair">
+                                                <input
+                                                    id="recipe-time-min-min"
+                                                    type="number"
+                                                    autocomplete="off"
+                                                    step="1"
+                                                    min="0"
+                                                    placeholder="최소 분"
+                                                    aria-label="총 추출 시간 최소 분"
+                                                    prop:value=move || time_min_min.get()
+                                                    on:input=move |ev| {
+                                                        total_time_auto_filled.set(false);
+                                                        time_min_min.set(event_target_value(&ev));
+                                                    }
+                                                />
+                                                <span class="time-sep" aria-hidden="true">":"</span>
+                                                <input
+                                                    id="recipe-time-min-sec"
+                                                    type="number"
+                                                    autocomplete="off"
+                                                    step="1"
+                                                    min="0"
+                                                    max="59"
+                                                    placeholder="초"
+                                                    aria-label="총 추출 시간 최소 초"
+                                                    prop:value=move || time_min_sec.get()
+                                                    on:input=move |ev| {
+                                                        total_time_auto_filled.set(false);
+                                                        time_min_sec.set(event_target_value(&ev));
+                                                    }
+                                                />
+                                            </div>
+                                            <span class="time-sep" aria-hidden="true">"~"</span>
+                                            <div class="time-pair">
+                                                <input
+                                                    id="recipe-time-max-min"
+                                                    type="number"
+                                                    autocomplete="off"
+                                                    step="1"
+                                                    min="0"
+                                                    placeholder="최대 분"
+                                                    aria-label="총 추출 시간 최대 분"
+                                                    prop:value=move || time_max_min.get()
+                                                    on:input=move |ev| {
+                                                        total_time_auto_filled.set(false);
+                                                        time_max_min.set(event_target_value(&ev));
+                                                    }
+                                                />
+                                                <span class="time-sep" aria-hidden="true">":"</span>
+                                                <input
+                                                    id="recipe-time-max-sec"
+                                                    type="number"
+                                                    autocomplete="off"
+                                                    step="1"
+                                                    min="0"
+                                                    max="59"
+                                                    placeholder="초"
+                                                    aria-label="총 추출 시간 최대 초"
+                                                    prop:value=move || time_max_sec.get()
+                                                    on:input=move |ev| {
+                                                        total_time_auto_filled.set(false);
+                                                        time_max_sec.set(event_target_value(&ev));
+                                                    }
+                                                />
+                                            </div>
+                                        </div>
+                                    </Show>
                                 </div>
                             </div>
-                            <Show
-                                when=move || time_mode.get() == TimeInputMode::Range
-                                fallback=move || view! {
-                                    <div class="time-pair time-single-box">
-                                        <input
-                                            id="recipe-time-single-min"
-                                            type="number"
-                                            autocomplete="off"
-                                            step="1"
-                                            min="0"
-                                            placeholder="분"
-                                            aria-label="총 추출 시간 분"
-                                            prop:value=move || time_single_min.get()
-                                            on:input=move |ev| {
-                                                total_time_auto_filled.set(false);
-                                                time_single_min.set(event_target_value(&ev));
-                                            }
-                                        />
-                                        <span class="time-sep" aria-hidden="true">":"</span>
-                                        <input
-                                            id="recipe-time-single-sec"
-                                            type="number"
-                                            autocomplete="off"
-                                            step="1"
-                                            min="0"
-                                            max="59"
-                                            placeholder="초"
-                                            aria-label="총 추출 시간 초"
-                                            prop:value=move || time_single_sec.get()
-                                            on:input=move |ev| {
-                                                total_time_auto_filled.set(false);
-                                                time_single_sec.set(event_target_value(&ev));
-                                            }
-                                        />
-                                    </div>
-                                }
-                            >
-                                <div class="time-range-pair">
-                                    <div class="time-pair">
-                                        <input
-                                            id="recipe-time-min-min"
-                                            type="number"
-                                            autocomplete="off"
-                                            step="1"
-                                            min="0"
-                                            placeholder="최소 분"
-                                            aria-label="총 추출 시간 최소 분"
-                                            prop:value=move || time_min_min.get()
-                                            on:input=move |ev| {
-                                                total_time_auto_filled.set(false);
-                                                time_min_min.set(event_target_value(&ev));
-                                            }
-                                        />
-                                        <span class="time-sep" aria-hidden="true">":"</span>
-                                        <input
-                                            id="recipe-time-min-sec"
-                                            type="number"
-                                            autocomplete="off"
-                                            step="1"
-                                            min="0"
-                                            max="59"
-                                            placeholder="초"
-                                            aria-label="총 추출 시간 최소 초"
-                                            prop:value=move || time_min_sec.get()
-                                            on:input=move |ev| {
-                                                total_time_auto_filled.set(false);
-                                                time_min_sec.set(event_target_value(&ev));
-                                            }
-                                        />
-                                    </div>
-                                    <span class="time-sep" aria-hidden="true">"~"</span>
-                                    <div class="time-pair">
-                                        <input
-                                            id="recipe-time-max-min"
-                                            type="number"
-                                            autocomplete="off"
-                                            step="1"
-                                            min="0"
-                                            placeholder="최대 분"
-                                            aria-label="총 추출 시간 최대 분"
-                                            prop:value=move || time_max_min.get()
-                                            on:input=move |ev| {
-                                                total_time_auto_filled.set(false);
-                                                time_max_min.set(event_target_value(&ev));
-                                            }
-                                        />
-                                        <span class="time-sep" aria-hidden="true">":"</span>
-                                        <input
-                                            id="recipe-time-max-sec"
-                                            type="number"
-                                            autocomplete="off"
-                                            step="1"
-                                            min="0"
-                                            max="59"
-                                            placeholder="초"
-                                            aria-label="총 추출 시간 최대 초"
-                                            prop:value=move || time_max_sec.get()
-                                            on:input=move |ev| {
-                                                total_time_auto_filled.set(false);
-                                                time_max_sec.set(event_target_value(&ev));
-                                            }
-                                        />
-                                    </div>
-                                </div>
-                            </Show>
-                        </div>
-                    </div>
 
-                    <label class="checkbox-inline" for="recipe-switch-toggle">
-                        <input
-                            id="recipe-switch-toggle"
-                            type="checkbox"
-                            class="checkbox-custom"
-                            prop:checked=move || is_switch_dripper.get()
-                            on:change=move |ev| is_switch_dripper.set(event_target_checked(&ev))
-                        />
-                        <span>"스위치 드리퍼 사용 (각 차수별로 스위치 열림/닫힘 및 오픈 시간 설정)"</span>
-                    </label>
-
-                    <div class="sub-panel stack">
-                        <div class="stack" style="gap: 0.2rem;">
-                            <strong>"분쇄도 및 물 온도 범위 (선택)"</strong>
-                            <span class="hint-accent">"분쇄도는 사용 그라인더와 상관없이 EK43 또는 코만단테 C40 기준으로 작성해 주세요."</span>
-                        </div>
-                        <div class="form-grid-3">
-                            <div class="field">
-                                <label for="grind-min">"분쇄도 (EK43 / C40)"</label>
-                                <div class="range-pair">
-                                    <input
-                                        id="grind-min"
-                                        type="text"
-                                        autocomplete="off"
-                                        placeholder="최소"
-                                        aria-label="분쇄도 최소"
-                                        prop:value=move || grind_min_setting.get()
-                                        on:input=move |ev| grind_min_setting.set(event_target_value(&ev))
-                                    />
-                                    <span class="time-sep" aria-hidden="true">"~"</span>
-                                    <input
-                                        id="grind-max"
-                                        type="text"
-                                        autocomplete="off"
-                                        placeholder="최대"
-                                        aria-label="분쇄도 최대"
-                                        prop:value=move || grind_max_setting.get()
-                                        on:input=move |ev| grind_max_setting.set(event_target_value(&ev))
-                                    />
+                            <div class="sub-panel stack">
+                                <div class="stack" style="gap: 0.2rem;">
+                                    <strong>"분쇄도 및 물 온도 범위 (선택)"</strong>
+                                    <span class="hint-accent">"분쇄도는 사용 그라인더와 상관없이 EK43 또는 코만단테 C40 기준으로 작성해 주세요."</span>
                                 </div>
-                            </div>
-                            <div class="field">
-                                <label for="micron-min">"마이크론 (µm)"</label>
-                                <div class="range-pair">
-                                    <input
-                                        id="micron-min"
-                                        type="number"
-                                        autocomplete="off"
-                                        min="1"
-                                        step="1"
-                                        placeholder="최소"
-                                        aria-label="마이크론 최소"
-                                        prop:value=move || grind_min_micron.get()
-                                        on:input=move |ev| grind_min_micron.set(event_target_value(&ev))
-                                    />
-                                    <span class="time-sep" aria-hidden="true">"~"</span>
-                                    <input
-                                        id="micron-max"
-                                        type="number"
-                                        autocomplete="off"
-                                        min="1"
-                                        step="1"
-                                        placeholder="최대"
-                                        aria-label="마이크론 최대"
-                                        prop:value=move || grind_max_micron.get()
-                                        on:input=move |ev| grind_max_micron.set(event_target_value(&ev))
-                                    />
-                                </div>
-                            </div>
-                            <div class="field">
-                                <label for="temp-min">"물 온도 (°C)"</label>
-                                <div class="range-pair">
-                                    <input
-                                        id="temp-min"
-                                        type="number"
-                                        autocomplete="off"
-                                        step="0.5"
-                                        min="0"
-                                        max="100"
-                                        placeholder="최소"
-                                        aria-label="물 온도 최소"
-                                        prop:value=move || temp_min_c.get()
-                                        on:input=move |ev| temp_min_c.set(event_target_value(&ev))
-                                    />
-                                    <span class="time-sep" aria-hidden="true">"~"</span>
-                                    <input
-                                        id="temp-max"
-                                        type="number"
-                                        autocomplete="off"
-                                        step="0.5"
-                                        min="0"
-                                        max="100"
-                                        placeholder="최대"
-                                        aria-label="물 온도 최대"
-                                        prop:value=move || temp_max_c.get()
-                                        on:input=move |ev| temp_max_c.set(event_target_value(&ev))
-                                    />
+                                <div class="form-grid-3">
+                                    <div class="field">
+                                        <label for="grind-min">"분쇄도 (EK43 / C40)"</label>
+                                        <div class="range-pair">
+                                            <input
+                                                id="grind-min"
+                                                type="text"
+                                                autocomplete="off"
+                                                placeholder="최소"
+                                                aria-label="분쇄도 최소"
+                                                prop:value=move || grind_min_setting.get()
+                                                on:input=move |ev| grind_min_setting.set(event_target_value(&ev))
+                                            />
+                                            <span class="time-sep" aria-hidden="true">"~"</span>
+                                            <input
+                                                id="grind-max"
+                                                type="text"
+                                                autocomplete="off"
+                                                placeholder="최대"
+                                                aria-label="분쇄도 최대"
+                                                prop:value=move || grind_max_setting.get()
+                                                on:input=move |ev| grind_max_setting.set(event_target_value(&ev))
+                                            />
+                                        </div>
+                                    </div>
+                                    <div class="field">
+                                        <label for="micron-min">"마이크론 (µm)"</label>
+                                        <div class="range-pair">
+                                            <input
+                                                id="micron-min"
+                                                type="number"
+                                                autocomplete="off"
+                                                min="1"
+                                                step="1"
+                                                placeholder="최소"
+                                                aria-label="마이크론 최소"
+                                                prop:value=move || grind_min_micron.get()
+                                                on:input=move |ev| grind_min_micron.set(event_target_value(&ev))
+                                            />
+                                            <span class="time-sep" aria-hidden="true">"~"</span>
+                                            <input
+                                                id="micron-max"
+                                                type="number"
+                                                autocomplete="off"
+                                                min="1"
+                                                step="1"
+                                                placeholder="최대"
+                                                aria-label="마이크론 최대"
+                                                prop:value=move || grind_max_micron.get()
+                                                on:input=move |ev| grind_max_micron.set(event_target_value(&ev))
+                                            />
+                                        </div>
+                                    </div>
+                                    <div class="field">
+                                        <label for="temp-min">"물 온도 (°C)"</label>
+                                        <div class="range-pair">
+                                            <input
+                                                id="temp-min"
+                                                type="number"
+                                                autocomplete="off"
+                                                step="0.5"
+                                                min="0"
+                                                max="100"
+                                                placeholder="최소"
+                                                aria-label="물 온도 최소"
+                                                prop:value=move || temp_min_c.get()
+                                                on:input=move |ev| temp_min_c.set(event_target_value(&ev))
+                                            />
+                                            <span class="time-sep" aria-hidden="true">"~"</span>
+                                            <input
+                                                id="temp-max"
+                                                type="number"
+                                                autocomplete="off"
+                                                step="0.5"
+                                                min="0"
+                                                max="100"
+                                                placeholder="최대"
+                                                aria-label="물 온도 최대"
+                                                prop:value=move || temp_max_c.get()
+                                                on:input=move |ev| temp_max_c.set(event_target_value(&ev))
+                                            />
+                                        </div>
+                                    </div>
                                 </div>
                             </div>
                         </div>
-                    </div>
+                    </details>
 
-                    <div class="stack">
+                    <details class="bean-category-details" open>
+                        <summary class="bean-category-summary">
+                            <span class="bean-category-title">"차수별 추출 · 타임라인 (Pour Steps)"</span>
+                            <span class="category-summary-meta">
+                                {move || {
+                                    let (total_water, _, _, _, count, _) = preview_summary.get();
+                                    format!("{count}차 · {}g", format_input_num(total_water))
+                                }}
+                            </span>
+                        </summary>
+                        <div class="bean-category-body stack">
                         <div class="row-between">
                             <strong>"차수별 물량 · 다음 차수 간격 · 교반 · 스위치 · 온도"</strong>
                             <button type="button" class="btn btn-sm" on:click=add_pour>
@@ -2123,17 +2286,26 @@ pub fn RecipesView(
                                 }
                             }}
                         </div>
-                    </div>
+                        </div>
+                    </details>
 
-                    <div class="field">
-                        <label for="recipe-memo">"메모"</label>
-                        <textarea
-                            id="recipe-memo"
-                            placeholder="푸어 스타일, 주의사항 등..."
-                            prop:value=move || memo.get()
-                            on:input=move |ev| memo.set(event_target_value(&ev))
-                        ></textarea>
-                    </div>
+                    <details class="bean-category-details" open>
+                        <summary class="bean-category-summary">
+                            <span class="bean-category-title">"메모 (Memo)"</span>
+                        </summary>
+                        <div class="bean-category-body">
+                            <div class="field">
+                                <label for="recipe-memo">"자유 메모"</label>
+                                <textarea
+                                    id="recipe-memo"
+                                    rows="4"
+                                    placeholder="푸어 스타일, 주의사항 등..."
+                                    prop:value=move || memo.get()
+                                    on:input=move |ev| memo.set(event_target_value(&ev))
+                                ></textarea>
+                            </div>
+                        </div>
+                    </details>
 
                     <div class="row" style="justify-content: flex-end;">
                         <button type="button" class="btn" on:click=close_editor>

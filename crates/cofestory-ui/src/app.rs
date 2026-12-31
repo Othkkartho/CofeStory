@@ -452,6 +452,8 @@ pub fn App() -> impl IntoView {
                             api=api
                             recipes=recipes
                             equipment=equipment
+                            user_prefs=user_prefs
+                            prefs_loaded=prefs_loaded
                             on_reload=reload_all
                             on_notify=on_notify
                             on_clear_notify=clear_notify

@@ -19,11 +19,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Added synchronized 2-track `BrewTimerPlan` engine (`Pour`/`Wait`/`Step` segments, contiguous switch valve intervals, transition events, 10-second pre-alerts).
 - **4-Category Bean Management & Persistent User Preferences**:
   - Added 16 optional bean fields grouped into 4 collapsible categories (`생두 · 산지 정보 (Crop Info)`, `로스팅 정보 (Roast Info)`, `원두 품질 지표 (Bean Qualities)`, `설명 · 메모 (Description)`) with everyday-consumer defaults.
-  - Added per-category `"필드 편집"` checklists and accessible `!` toggletips (`InfoTip`) only on specialist fields.
-  - Added `user_preferences` SQLite table (`0012_v0_3_0_recipes_beans_prefs.sql`) and `/api/preferences` + Tauri IPC commands so Bean filters and field visibility survive app/server restarts.
+  - Added a centered **`필드 편집`** button opening a modal dialog to toggle optional bean fields (with a reset-to-default action) and accessible `!` toggletips (`InfoTip`) only on specialist fields.
+  - Added persisted **sorting** (`RecipeSortBy` & `BeanSortBy`) including custom user ordering (`↑`/`↓` reorder controls) across both Recipes and Bean Management.
+  - Added `user_preferences` SQLite table (`0012_v0_3_0_recipes_beans_prefs.sql`) and `/api/preferences` + Tauri IPC commands so Recipe/Bean filters, sort orders, custom order lists, and Bean field visibility survive app/server restarts.
 
 ### Changed
-- **Recipe List Card & Detail Modal**: simplified list cards to show only recipe title, dripper, and 1-line description; redesigned detail modal with high-contrast hero spec card (including dynamic multi-temp readout like `94/80°C`), color-coded left-accent-bar steps (`푸어` blue, `대기` orange, `밸브` dark) preserving cumulative water weights, and direct timer CTA.
+- **Recipe List Card, Detail Modal & Collapsible Form**: simplified list cards to show only recipe title, dripper, and 1-line description; redesigned detail modal with high-contrast hero spec card (including dynamic multi-temp readout like `94/80°C`), color-coded left-accent-bar steps (`푸어` blue, `대기` orange, `밸브` dark) preserving cumulative water weights, and direct timer CTA; organized the Recipe editor into 4 mobile-friendly collapsible categories matching Bean Management.
+- **Brewing Note Collapsible Form & Detail Modal**: grouped Brewing Note editor and detail modal into 4 mobile-friendly collapsible categories (`기물 · 분쇄 조건`, `추출 변수 · 수율 계산`, `맛 평가`, `향미 노트 · 커피 메모`) matching Bean Management.
 - **Brew Timer UI**: synchronized 2-row timeline (Row 1: blue Pour / orange Wait drip bar + pour method badge; Row 2: switch Closed/Open track) on a single master clock with a pulsing 10-second switch pre-alert countdown.
 
 ## [0.2.6] - 2026-12-27
