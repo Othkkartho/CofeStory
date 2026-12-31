@@ -56,7 +56,9 @@ pub fn parse_public_https_url(raw: &str) -> Result<String, String> {
 
 /// Loads a PEM certificate chain and private key into a `tokio_rustls::TlsAcceptor` supporting HTTP/2 and HTTP/1.1.
 pub fn load_tls_acceptor(cert_path: &Path, key_path: &Path) -> anyhow::Result<TlsAcceptor> {
-    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    // Intentionally use `ring` instead of `aws-lc-rs` so static `musl` Linux builds require no CMake/`aws-lc-sys`.
+    #[allow(deprecated)]
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
 
     let certs: Vec<CertificateDer<'static>> = CertificateDer::pem_file_iter(cert_path)
         .with_context(|| {
