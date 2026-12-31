@@ -1,8 +1,8 @@
 use chrono::NaiveDate;
 use cofestory_core::{
-    Bean, BeanType, BlendComponent, CreateBeanRequest, CreateEquipmentRequest, DripperShape,
-    EquipmentItem, EquipmentKind, FilterShape, RoastLevel, Roastery, UpdateBeanRequest,
-    UpdateEquipmentRequest,
+    Bean, BeanFieldConfig, BeanFilterState, BeanType, BlendComponent, CreateBeanRequest,
+    CreateEquipmentRequest, DripperShape, EquipmentItem, EquipmentKind, FilterShape, RoastLevel,
+    Roastery, UpdateBeanRequest, UpdateEquipmentRequest, UserPreferences,
 };
 use leptos::prelude::*;
 use uuid::Uuid;
@@ -10,6 +10,7 @@ use uuid::Uuid;
 use crate::api::ApiClient;
 use crate::components::confirm_dialog::ConfirmDialog;
 use crate::components::date_input::DateInput;
+use crate::components::info_tip::InfoTip;
 use crate::components::roastery_combobox::RoasteryComboBox;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -17,6 +18,24 @@ enum BeanListFilter {
     Active,
     Archived,
     All,
+}
+
+impl BeanListFilter {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::Archived => "archived",
+            Self::All => "all",
+        }
+    }
+
+    fn from_str_opt(s: &str) -> Self {
+        match s {
+            "archived" => Self::Archived,
+            "all" => Self::All,
+            _ => Self::Active,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,6 +47,15 @@ enum BeanSearchField {
 }
 
 impl BeanSearchField {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Name => "name",
+            Self::Roastery => "roastery",
+            Self::Flavor => "flavor",
+        }
+    }
+
     fn from_str_opt(s: &str) -> Self {
         match s {
             "name" => Self::Name,
@@ -686,23 +714,79 @@ pub fn BeansView(
     api: RwSignal<ApiClient>,
     beans: RwSignal<Vec<Bean>>,
     roasteries: RwSignal<Vec<Roastery>>,
+    user_prefs: RwSignal<UserPreferences>,
+    prefs_loaded: RwSignal<bool>,
     on_reload: Callback<()>,
     on_notify: Callback<(String, bool)>,
     on_clear_notify: Callback<()>,
 ) -> impl IntoView {
     let bean_form_ref = NodeRef::<leptos::html::Form>::new();
     let show_form = RwSignal::new(false);
-    let details_open = RwSignal::new(false);
     let template_id = RwSignal::new(String::new());
-    let list_filter = RwSignal::new(BeanListFilter::Active);
+    let initial_filter = user_prefs.get_untracked().bean_filter;
+    let list_filter = RwSignal::new(BeanListFilter::from_str_opt(&initial_filter.list_filter));
 
-    // Search & filter state
-    let search_field = RwSignal::new(BeanSearchField::All);
-    let search_q = RwSignal::new(String::new());
-    let filter_roast = RwSignal::new(String::new());
-    let filter_type = RwSignal::new(String::new());
-    let filter_roast_from = RwSignal::new(String::new());
-    let filter_roast_to = RwSignal::new(String::new());
+    // Search & filter state (hydrated & persisted via SQLite user_preferences)
+    let search_field = RwSignal::new(BeanSearchField::from_str_opt(&initial_filter.search_field));
+    let search_q = RwSignal::new(initial_filter.search_q);
+    let filter_roast = RwSignal::new(initial_filter.filter_roast);
+    let filter_type = RwSignal::new(initial_filter.filter_type);
+    let filter_roast_from = RwSignal::new(initial_filter.filter_roast_from);
+    let filter_roast_to = RwSignal::new(initial_filter.filter_roast_to);
+    let filter_hydrated = RwSignal::new(prefs_loaded.get_untracked());
+
+    // Hydrate filters once server/app preferences finish loading
+    Effect::new(move |_| {
+        if prefs_loaded.get() && !filter_hydrated.get_untracked() {
+            let f = user_prefs.get_untracked().bean_filter;
+            let _ = list_filter.try_set(BeanListFilter::from_str_opt(&f.list_filter));
+            let _ = search_field.try_set(BeanSearchField::from_str_opt(&f.search_field));
+            let _ = search_q.try_set(f.search_q);
+            let _ = filter_roast.try_set(f.filter_roast);
+            let _ = filter_type.try_set(f.filter_type);
+            let _ = filter_roast_from.try_set(f.filter_roast_from);
+            let _ = filter_roast_to.try_set(f.filter_roast_to);
+            let _ = filter_hydrated.try_set(true);
+        }
+    });
+
+    // Persist filter changes across app & server restarts
+    Effect::new(move |_| {
+        let next_filter = BeanFilterState {
+            list_filter: list_filter.get().as_str().to_string(),
+            search_field: search_field.get().as_str().to_string(),
+            search_q: search_q.get(),
+            filter_roast: filter_roast.get(),
+            filter_type: filter_type.get(),
+            filter_roast_from: filter_roast_from.get(),
+            filter_roast_to: filter_roast_to.get(),
+        };
+        if !filter_hydrated.get_untracked() {
+            return;
+        }
+        let mut prefs = user_prefs.get_untracked();
+        if prefs.bean_filter == next_filter {
+            return;
+        }
+        prefs.bean_filter = next_filter;
+        let _ = user_prefs.try_set(prefs.clone());
+        let client = api.get_untracked();
+        leptos::task::spawn_local(async move {
+            let _ = client.save_user_preferences(&prefs).await;
+        });
+    });
+
+    let update_field_cfg = move |mutate: fn(&mut BeanFieldConfig, bool), val: bool| {
+        let mut prefs = user_prefs.get_untracked();
+        mutate(&mut prefs.bean_fields, val);
+        let _ = user_prefs.try_set(prefs.clone());
+        let client = api.get_untracked();
+        leptos::task::spawn_local(async move {
+            if let Err(err) = client.save_user_preferences(&prefs).await {
+                on_notify.run((format!("필드 설정 저장 실패: {err}"), true));
+            }
+        });
+    };
 
     // Form state
     let editing_id = RwSignal::new(Option::<Uuid>::None);
@@ -727,6 +811,23 @@ pub fn BeansView(
     let washing_station = RwSignal::new(String::new());
     let producer = RwSignal::new(String::new());
     let altitude = RwSignal::new(String::new());
+    // v0.3.0 Crop Info / Roast Info / Bean Qualities signals
+    let country = RwSignal::new(String::new());
+    let variety = RwSignal::new(String::new());
+    let process = RwSignal::new(String::new());
+    let crop_lot_id = RwSignal::new(String::new());
+    let crop_year = RwSignal::new(String::new());
+    let harvest_date = RwSignal::new(String::new());
+    let roaster_type = RwSignal::new(String::new());
+    let roast_lot_id = RwSignal::new(String::new());
+    let roast_duration = RwSignal::new(String::new());
+    let roast_color = RwSignal::new(String::new());
+    let moisture = RwSignal::new(String::new());
+    let bulk_density = RwSignal::new(String::new());
+    let true_density = RwSignal::new(String::new());
+    let avg_bean_diameter = RwSignal::new(String::new());
+    let screen_size = RwSignal::new(String::new());
+    let size_grade = RwSignal::new(String::new());
     let saving = RwSignal::new(false);
 
     // Detail & full-size image lightbox dialog state
@@ -743,7 +844,6 @@ pub fn BeansView(
     let reset_form = move || {
         editing_id.set(None);
         template_id.set(String::new());
-        details_open.set(false);
         name.set(String::new());
         bean_type.set(BeanType::Single);
         blend_rows.set(Vec::new());
@@ -765,6 +865,22 @@ pub fn BeansView(
         washing_station.set(String::new());
         producer.set(String::new());
         altitude.set(String::new());
+        country.set(String::new());
+        variety.set(String::new());
+        process.set(String::new());
+        crop_lot_id.set(String::new());
+        crop_year.set(String::new());
+        harvest_date.set(String::new());
+        roaster_type.set(String::new());
+        roast_lot_id.set(String::new());
+        roast_duration.set(String::new());
+        roast_color.set(String::new());
+        moisture.set(String::new());
+        bulk_density.set(String::new());
+        true_density.set(String::new());
+        avg_bean_diameter.set(String::new());
+        screen_size.set(String::new());
+        size_grade.set(String::new());
         #[cfg(target_arch = "wasm32")]
         if let Some(form) = bean_form_ref.get_untracked() {
             form.reset();
@@ -929,6 +1045,22 @@ pub fn BeansView(
         let req_station = non_empty(washing_station.get_untracked());
         let req_producer = non_empty(producer.get_untracked());
         let req_altitude = non_empty(altitude.get_untracked());
+        let req_country = non_empty(country.get_untracked());
+        let req_variety = non_empty(variety.get_untracked());
+        let req_process = non_empty(process.get_untracked());
+        let req_crop_lot = non_empty(crop_lot_id.get_untracked());
+        let req_crop_year = non_empty(crop_year.get_untracked());
+        let req_harvest_date = non_empty(harvest_date.get_untracked());
+        let req_roaster_type = non_empty(roaster_type.get_untracked());
+        let req_roast_lot = non_empty(roast_lot_id.get_untracked());
+        let req_roast_duration = non_empty(roast_duration.get_untracked());
+        let req_roast_color = non_empty(roast_color.get_untracked());
+        let req_moisture = non_empty(moisture.get_untracked());
+        let req_bulk_density = non_empty(bulk_density.get_untracked());
+        let req_true_density = non_empty(true_density.get_untracked());
+        let req_avg_dia = non_empty(avg_bean_diameter.get_untracked());
+        let req_screen = non_empty(screen_size.get_untracked());
+        let req_size_grade = non_empty(size_grade.get_untracked());
         let target = editing_id.get_untracked();
         let client = api.get_untracked();
 
@@ -957,6 +1089,22 @@ pub fn BeansView(
                         washing_station: req_station,
                         producer: req_producer,
                         altitude: req_altitude,
+                        country: req_country,
+                        variety: req_variety,
+                        process: req_process,
+                        crop_lot_id: req_crop_lot,
+                        crop_year: req_crop_year,
+                        harvest_date: req_harvest_date,
+                        roaster_type: req_roaster_type,
+                        roast_lot_id: req_roast_lot,
+                        roast_duration: req_roast_duration,
+                        roast_color: req_roast_color,
+                        moisture: req_moisture,
+                        bulk_density: req_bulk_density,
+                        true_density: req_true_density,
+                        avg_bean_diameter: req_avg_dia,
+                        screen_size: req_screen,
+                        size_grade: req_size_grade,
                     })
                     .await
                     .map(|_| "원두를 등록했습니다."),
@@ -984,6 +1132,22 @@ pub fn BeansView(
                             washing_station: req_station,
                             producer: req_producer,
                             altitude: req_altitude,
+                            country: req_country,
+                            variety: req_variety,
+                            process: req_process,
+                            crop_lot_id: req_crop_lot,
+                            crop_year: req_crop_year,
+                            harvest_date: req_harvest_date,
+                            roaster_type: req_roaster_type,
+                            roast_lot_id: req_roast_lot,
+                            roast_duration: req_roast_duration,
+                            roast_color: req_roast_color,
+                            moisture: req_moisture,
+                            bulk_density: req_bulk_density,
+                            true_density: req_true_density,
+                            avg_bean_diameter: req_avg_dia,
+                            screen_size: req_screen,
+                            size_grade: req_size_grade,
                         },
                     )
                     .await
@@ -1163,7 +1327,6 @@ pub fn BeansView(
     });
 
     let fill_from_bean = move |src: Bean, keep_archived: bool| {
-        let has_details = src.has_detail_info();
         name.set(src.name);
         bean_type.set(src.bean_type);
         let rows: Vec<BlendRowDraft> = src
@@ -1199,7 +1362,22 @@ pub fn BeansView(
         washing_station.set(src.washing_station.unwrap_or_default());
         producer.set(src.producer.unwrap_or_default());
         altitude.set(src.altitude.unwrap_or_default());
-        details_open.set(has_details);
+        country.set(src.country.unwrap_or_default());
+        variety.set(src.variety.unwrap_or_default());
+        process.set(src.process.unwrap_or_default());
+        crop_lot_id.set(src.crop_lot_id.unwrap_or_default());
+        crop_year.set(src.crop_year.unwrap_or_default());
+        harvest_date.set(src.harvest_date.unwrap_or_default());
+        roaster_type.set(src.roaster_type.unwrap_or_default());
+        roast_lot_id.set(src.roast_lot_id.unwrap_or_default());
+        roast_duration.set(src.roast_duration.unwrap_or_default());
+        roast_color.set(src.roast_color.unwrap_or_default());
+        moisture.set(src.moisture.unwrap_or_default());
+        bulk_density.set(src.bulk_density.unwrap_or_default());
+        true_density.set(src.true_density.unwrap_or_default());
+        avg_bean_diameter.set(src.avg_bean_diameter.unwrap_or_default());
+        screen_size.set(src.screen_size.unwrap_or_default());
+        size_grade.set(src.size_grade.unwrap_or_default());
     };
 
     let open_create_bean = move |_| {
@@ -1596,57 +1774,6 @@ pub fn BeansView(
                         </select>
                     </div>
                     <div class="field">
-                        <label for="bean-roastery">"로스팅 업체"</label>
-                        <RoasteryComboBox
-                            id="bean-roastery"
-                            value=roastery
-                            roasteries=roasteries
-                            api=api
-                            on_reload=on_reload
-                            on_notify=on_notify
-                            placeholder="로스팅 업체 검색·선택 또는 새 업체 입력"
-                        />
-                    </div>
-                    <div class="field">
-                        <label for="bean-roast-level">"배전도"</label>
-                        <select
-                            id="bean-roast-level"
-                            prop:value=move || roast_level.get()
-                            on:change=move |ev| roast_level.set(event_target_value(&ev))
-                        >
-                            <option value="" prop:selected=move || roast_level.get().is_empty()>"선택 안 함"</option>
-                            {RoastLevel::all()
-                                .into_iter()
-                                .map(|rl| {
-                                    view! {
-                                        <option
-                                            value=rl.as_str()
-                                            prop:selected=move || roast_level.get() == rl.as_str()
-                                        >
-                                            {rl.label_ko()}
-                                        </option>
-                                    }
-                                })
-                                .collect_view()}
-                        </select>
-                    </div>
-                    <div class="field">
-                        <label for="bean-roast-date">"로스팅 날짜"</label>
-                        <DateInput
-                            id="bean-roast-date"
-                            value=roast_date
-                            aria_label="로스팅 날짜"
-                        />
-                    </div>
-                    <div class="field">
-                        <label for="bean-degassing-date">"권장 디게싱 날짜 (선택)"</label>
-                        <DateInput
-                            id="bean-degassing-date"
-                            value=recommended_degassing_date
-                            aria_label="권장 디게싱 날짜"
-                        />
-                    </div>
-                    <div class="field field-full">
                         <label for="bean-flavor">"향미 (Flavor Notes)"</label>
                         <input
                             id="bean-flavor"
@@ -1656,6 +1783,101 @@ pub fn BeansView(
                             prop:value=move || flavor_notes.get()
                             on:input=move |ev| flavor_notes.set(event_target_value(&ev))
                         />
+                    </div>
+                    <div class="field">
+                        <label for="bean-url">"제품 링크 (URL)"</label>
+                        <input
+                            id="bean-url"
+                            type="url"
+                            autocomplete="off"
+                            placeholder="https://..."
+                            prop:value=move || purchase_url.get()
+                            on:input=move |ev| purchase_url.set(event_target_value(&ev))
+                        />
+                    </div>
+                    <div class="field field-full">
+                        <label>"제품 이미지 (클립보드 붙여넣기 / 파일 선택)"</label>
+                        <div
+                            class="paste-zone"
+                            tabindex="0"
+                            role="region"
+                            aria-label="이미지 붙여넣기 영역"
+                            on:paste=handle_paste
+                        >
+                            <Show
+                                when=move || image_data_url.get().is_some()
+                                fallback=move || view! {
+                                    <div class="paste-zone-empty">
+                                        <p>"이 영역을 클릭하고 Ctrl+V로 클립보드 이미지를 붙여넣거나 파일을 선택하세요."</p>
+                                        <label class="btn btn-sm">
+                                            "이미지 파일 선택"
+                                            <input
+                                                type="file"
+                                                accept="image/*"
+                                                class="visually-hidden"
+                                                on:change=handle_file_pick
+                                            />
+                                        </label>
+                                    </div>
+                                }
+                            >
+                                <div class="paste-zone-preview">
+                                    <button
+                                        type="button"
+                                        class="paste-thumb-btn"
+                                        aria-label="이미지 크게 보기"
+                                        on:click=move |_| {
+                                            if let Some(src) = image_data_url.get_untracked() {
+                                                let alt = {
+                                                    let n = name.get_untracked();
+                                                    if n.trim().is_empty() { "제품 이미지".to_string() } else { n }
+                                                };
+                                                open_lightbox(src, alt);
+                                            }
+                                        }
+                                    >
+                                        <img
+                                            class="paste-thumb"
+                                            src=move || image_data_url.get().unwrap_or_default()
+                                            alt="제품 이미지 미리보기"
+                                        />
+                                    </button>
+                                    <div class="row">
+                                        <button
+                                            type="button"
+                                            class="btn btn-sm"
+                                            on:click=move |_| {
+                                                if let Some(src) = image_data_url.get_untracked() {
+                                                    let alt = {
+                                                        let n = name.get_untracked();
+                                                        if n.trim().is_empty() { "제품 이미지".to_string() } else { n }
+                                                    };
+                                                    open_lightbox(src, alt);
+                                                }
+                                            }
+                                        >
+                                            "크게 보기"
+                                        </button>
+                                        <label class="btn btn-sm">
+                                            "이미지 변경"
+                                            <input
+                                                type="file"
+                                                accept="image/*"
+                                                class="visually-hidden"
+                                                on:change=handle_file_pick
+                                            />
+                                        </label>
+                                        <button
+                                            type="button"
+                                            class="btn btn-sm btn-danger"
+                                            on:click=move |_| image_data_url.set(None)
+                                        >
+                                            "이미지 삭제"
+                                        </button>
+                                    </div>
+                                </div>
+                            </Show>
+                        </div>
                     </div>
                 </div>
 
@@ -1738,179 +1960,288 @@ pub fn BeansView(
                     </div>
                 </Show>
 
-                <details class="detail-disclosure" prop:open=move || details_open.get()>
-                    <summary>"상세 정보 추가 (메모 · 로스터 지표 · 산지 · 제품 링크 · 제품 이미지 — 선택)"</summary>
-                    <div class="detail-disclosure-body stack">
+                // 4 Collapsible Bean Categories (Crop Info, Roast Info, Bean Qualities, Description)
+                <details class="bean-category-details" open>
+                    <summary class="bean-category-summary">
+                        <span class="bean-category-title">"생두 · 산지 정보 (Crop Info)"</span>
+                    </summary>
+                    <div class="bean-category-body stack">
+                        <details class="field-editor-disclosure">
+                            <summary>"필드 편집"</summary>
+                            <div class="field-editor-grid">
+                                <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.crop_country on:change=move |ev| update_field_cfg(|c, v| c.crop_country = v, event_target_checked(&ev)) /><span>"국가"</span></label>
+                                <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.crop_region on:change=move |ev| update_field_cfg(|c, v| c.crop_region = v, event_target_checked(&ev)) /><span>"지역"</span></label>
+                                <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.crop_farm_producer on:change=move |ev| update_field_cfg(|c, v| c.crop_farm_producer = v, event_target_checked(&ev)) /><span>"농장 / 생산자"</span></label>
+                                <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.crop_variety on:change=move |ev| update_field_cfg(|c, v| c.crop_variety = v, event_target_checked(&ev)) /><span>"품종"</span></label>
+                                <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.crop_process on:change=move |ev| update_field_cfg(|c, v| c.crop_process = v, event_target_checked(&ev)) /><span>"가공 방식"</span></label>
+                                <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.crop_altitude on:change=move |ev| update_field_cfg(|c, v| c.crop_altitude = v, event_target_checked(&ev)) /><span>"고도"</span></label>
+                                <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.crop_lot_id on:change=move |ev| update_field_cfg(|c, v| c.crop_lot_id = v, event_target_checked(&ev)) /><span>"생두 로트 번호"</span></label>
+                                <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.crop_year on:change=move |ev| update_field_cfg(|c, v| c.crop_year = v, event_target_checked(&ev)) /><span>"수확 연도"</span></label>
+                                <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.crop_harvest_date on:change=move |ev| update_field_cfg(|c, v| c.crop_harvest_date = v, event_target_checked(&ev)) /><span>"수확일"</span></label>
+                            </div>
+                        </details>
+
+                        <div class="form-grid-3">
+                            <Show when=move || user_prefs.get().bean_fields.crop_country || !country.get().trim().is_empty()>
+                                <div class="field">
+                                    <label for="bean-country">"국가"</label>
+                                    <input id="bean-country" type="text" autocomplete="off" placeholder="예: 에티오피아" prop:value=move || country.get() on:input=move |ev| country.set(event_target_value(&ev)) />
+                                </div>
+                            </Show>
+                            <Show when=move || user_prefs.get().bean_fields.crop_region || !region.get().trim().is_empty()>
+                                <div class="field">
+                                    <label for="bean-region">"지역"</label>
+                                    <input id="bean-region" type="text" autocomplete="off" placeholder="예: Gedeb, Yirgacheffe" prop:value=move || region.get() on:input=move |ev| region.set(event_target_value(&ev)) />
+                                </div>
+                            </Show>
+                            <Show when=move || user_prefs.get().bean_fields.crop_variety || !variety.get().trim().is_empty()>
+                                <div class="field">
+                                    <label for="bean-variety">"품종"</label>
+                                    <input id="bean-variety" type="text" autocomplete="off" placeholder="예: SL28, 게이샤" prop:value=move || variety.get() on:input=move |ev| variety.set(event_target_value(&ev)) />
+                                </div>
+                            </Show>
+                            <Show when=move || user_prefs.get().bean_fields.crop_process || !process.get().trim().is_empty()>
+                                <div class="field">
+                                    <label for="bean-process">"가공 방식"</label>
+                                    <input id="bean-process" type="text" autocomplete="off" placeholder="예: 워시드, 내추럴" prop:value=move || process.get() on:input=move |ev| process.set(event_target_value(&ev)) />
+                                </div>
+                            </Show>
+                            <Show when=move || user_prefs.get().bean_fields.crop_altitude || !altitude.get().trim().is_empty()>
+                                <div class="field">
+                                    <label for="bean-altitude">"고도"</label>
+                                    <input id="bean-altitude" type="text" autocomplete="off" placeholder="예: 1,950 - 2,100m" prop:value=move || altitude.get() on:input=move |ev| altitude.set(event_target_value(&ev)) />
+                                </div>
+                            </Show>
+                            <Show when=move || user_prefs.get().bean_fields.crop_farm_producer || !farm.get().trim().is_empty() || !washing_station.get().trim().is_empty() || !producer.get().trim().is_empty()>
+                                <div class="field">
+                                    <label for="bean-farm">"농장"</label>
+                                    <input id="bean-farm" type="text" autocomplete="off" placeholder="예: Finca La Palma" prop:value=move || farm.get() on:input=move |ev| farm.set(event_target_value(&ev)) />
+                                </div>
+                                <div class="field">
+                                    <label for="bean-station">"워싱스테이션"</label>
+                                    <input id="bean-station" type="text" autocomplete="off" placeholder="예: Worka Sakaro" prop:value=move || washing_station.get() on:input=move |ev| washing_station.set(event_target_value(&ev)) />
+                                </div>
+                                <div class="field">
+                                    <label for="bean-producer">"프로듀서 / 생산자"</label>
+                                    <input id="bean-producer" type="text" autocomplete="off" placeholder="예: 생산자 이름" prop:value=move || producer.get() on:input=move |ev| producer.set(event_target_value(&ev)) />
+                                </div>
+                            </Show>
+                            <Show when=move || user_prefs.get().bean_fields.crop_lot_id || !crop_lot_id.get().trim().is_empty()>
+                                <div class="field">
+                                    <div class="label-with-tip">
+                                        <label for="bean-crop-lot">"생두 로트 번호"</label>
+                                        <InfoTip id="tip-crop-lot" label="생두 로트 번호 설명" text="수입사나 산지 조합에서 특정 수확·가공 묶음을 식별하기 위해 부여하는 번호입니다." />
+                                    </div>
+                                    <input id="bean-crop-lot" type="text" autocomplete="off" placeholder="예: LOT-2026-01" prop:value=move || crop_lot_id.get() on:input=move |ev| crop_lot_id.set(event_target_value(&ev)) />
+                                </div>
+                            </Show>
+                            <Show when=move || user_prefs.get().bean_fields.crop_year || !crop_year.get().trim().is_empty()>
+                                <div class="field">
+                                    <label for="bean-crop-year">"수확 연도"</label>
+                                    <input id="bean-crop-year" type="text" autocomplete="off" placeholder="예: 2026" prop:value=move || crop_year.get() on:input=move |ev| crop_year.set(event_target_value(&ev)) />
+                                </div>
+                            </Show>
+                            <Show when=move || user_prefs.get().bean_fields.crop_harvest_date || !harvest_date.get().trim().is_empty()>
+                                <div class="field">
+                                    <label for="bean-harvest-date">"수확일"</label>
+                                    <DateInput id="bean-harvest-date" value=harvest_date aria_label="수확일" />
+                                </div>
+                            </Show>
+                        </div>
+                    </div>
+                </details>
+
+                <details class="bean-category-details" open>
+                    <summary class="bean-category-summary">
+                        <span class="bean-category-title">"로스팅 정보 (Roast Info)"</span>
+                    </summary>
+                    <div class="bean-category-body stack">
+                        <details class="field-editor-disclosure">
+                            <summary>"필드 편집"</summary>
+                            <div class="field-editor-grid">
+                                <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.roast_date on:change=move |ev| update_field_cfg(|c, v| c.roast_date = v, event_target_checked(&ev)) /><span>"로스팅 날짜"</span></label>
+                                <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.roast_roaster_name on:change=move |ev| update_field_cfg(|c, v| c.roast_roaster_name = v, event_target_checked(&ev)) /><span>"로스팅 업체"</span></label>
+                                <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.roast_roaster_type on:change=move |ev| update_field_cfg(|c, v| c.roast_roaster_type = v, event_target_checked(&ev)) /><span>"로스터기 종류"</span></label>
+                                <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.roast_level on:change=move |ev| update_field_cfg(|c, v| c.roast_level = v, event_target_checked(&ev)) /><span>"배전도"</span></label>
+                                <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.roast_lot_id on:change=move |ev| update_field_cfg(|c, v| c.roast_lot_id = v, event_target_checked(&ev)) /><span>"로스팅 로트 번호"</span></label>
+                                <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.roast_duration on:change=move |ev| update_field_cfg(|c, v| c.roast_duration = v, event_target_checked(&ev)) /><span>"로스팅 시간"</span></label>
+                                <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.roast_recommended_degassing_date on:change=move |ev| update_field_cfg(|c, v| c.roast_recommended_degassing_date = v, event_target_checked(&ev)) /><span>"권장 디게싱 날짜"</span></label>
+                            </div>
+                        </details>
+
+                        <div class="form-grid-3">
+                            <Show when=move || user_prefs.get().bean_fields.roast_roaster_name || !roastery.get().trim().is_empty()>
+                                <div class="field">
+                                    <label for="bean-roastery">"로스팅 업체"</label>
+                                    <RoasteryComboBox
+                                        id="bean-roastery"
+                                        value=roastery
+                                        roasteries=roasteries
+                                        api=api
+                                        on_reload=on_reload
+                                        on_notify=on_notify
+                                        placeholder="로스팅 업체 검색·선택 또는 새 업체 입력"
+                                    />
+                                </div>
+                            </Show>
+                            <Show when=move || user_prefs.get().bean_fields.roast_level || !roast_level.get().trim().is_empty()>
+                                <div class="field">
+                                    <label for="bean-roast-level">"배전도"</label>
+                                    <select id="bean-roast-level" prop:value=move || roast_level.get() on:change=move |ev| roast_level.set(event_target_value(&ev))>
+                                        <option value="" prop:selected=move || roast_level.get().is_empty()>"선택 안 함"</option>
+                                        {RoastLevel::all().into_iter().map(|rl| view! {
+                                            <option value=rl.as_str() prop:selected=move || roast_level.get() == rl.as_str()>{rl.label_ko()}</option>
+                                        }).collect_view()}
+                                    </select>
+                                </div>
+                            </Show>
+                            <Show when=move || user_prefs.get().bean_fields.roast_date || !roast_date.get().trim().is_empty()>
+                                <div class="field">
+                                    <label for="bean-roast-date">"로스팅 날짜"</label>
+                                    <DateInput id="bean-roast-date" value=roast_date aria_label="로스팅 날짜" />
+                                </div>
+                            </Show>
+                            <Show when=move || user_prefs.get().bean_fields.roast_recommended_degassing_date || !recommended_degassing_date.get().trim().is_empty()>
+                                <div class="field">
+                                    <label for="bean-degassing-date">"권장 디게싱 날짜"</label>
+                                    <DateInput id="bean-degassing-date" value=recommended_degassing_date aria_label="권장 디게싱 날짜" />
+                                </div>
+                            </Show>
+                            <Show when=move || user_prefs.get().bean_fields.roast_roaster_type || !roaster_type.get().trim().is_empty()>
+                                <div class="field">
+                                    <div class="label-with-tip">
+                                        <label for="bean-roaster-type">"로스터기 종류"</label>
+                                        <InfoTip id="tip-roaster-type" label="로스터기 종류 설명" text="반열풍·직화·열풍(예: Giesen, Loring, Probat 등) 로스팅 장비 방식입니다. 열풍식은 보통 깔끔하고 밝은 인상이 강합니다." />
+                                    </div>
+                                    <input id="bean-roaster-type" type="text" autocomplete="off" placeholder="예: Loring S15 (열풍)" prop:value=move || roaster_type.get() on:input=move |ev| roaster_type.set(event_target_value(&ev)) />
+                                </div>
+                            </Show>
+                            <Show when=move || user_prefs.get().bean_fields.roast_lot_id || !roast_lot_id.get().trim().is_empty()>
+                                <div class="field">
+                                    <div class="label-with-tip">
+                                        <label for="bean-roast-lot">"로스팅 로트 번호"</label>
+                                        <InfoTip id="tip-roast-lot" label="로스팅 로트 번호 설명" text="로스터리에서 개별 배치(회차)를 관리하기 위해 기록하는 로트 번호입니다." />
+                                    </div>
+                                    <input id="bean-roast-lot" type="text" autocomplete="off" placeholder="예: R-2026-118" prop:value=move || roast_lot_id.get() on:input=move |ev| roast_lot_id.set(event_target_value(&ev)) />
+                                </div>
+                            </Show>
+                            <Show when=move || user_prefs.get().bean_fields.roast_duration || !roast_duration.get().trim().is_empty()>
+                                <div class="field">
+                                    <label for="bean-roast-duration">"로스팅 시간"</label>
+                                    <input id="bean-roast-duration" type="text" autocomplete="off" placeholder="예: 09:45" prop:value=move || roast_duration.get() on:input=move |ev| roast_duration.set(event_target_value(&ev)) />
+                                </div>
+                            </Show>
+                        </div>
+                    </div>
+                </details>
+
+                <details class="bean-category-details">
+                    <summary class="bean-category-summary">
+                        <span class="bean-category-title">"원두 품질 지표 (Bean Qualities)"</span>
+                    </summary>
+                    <div class="bean-category-body stack">
+                        <details class="field-editor-disclosure">
+                            <summary>"필드 편집"</summary>
+                            <div class="field-editor-grid">
+                                <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.quality_roaster_indicators on:change=move |ev| update_field_cfg(|c, v| c.quality_roaster_indicators = v, event_target_checked(&ev)) /><span>"로스터 지표 (산미·바디·발효도)"</span></label>
+                                <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.quality_roast_color on:change=move |ev| update_field_cfg(|c, v| c.quality_roast_color = v, event_target_checked(&ev)) /><span>"로스팅 색도"</span></label>
+                                <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.quality_moisture on:change=move |ev| update_field_cfg(|c, v| c.quality_moisture = v, event_target_checked(&ev)) /><span>"수분율"</span></label>
+                                <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.quality_bulk_density on:change=move |ev| update_field_cfg(|c, v| c.quality_bulk_density = v, event_target_checked(&ev)) /><span>"겉보기 밀도"</span></label>
+                                <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.quality_true_density on:change=move |ev| update_field_cfg(|c, v| c.quality_true_density = v, event_target_checked(&ev)) /><span>"진밀도"</span></label>
+                                <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.quality_avg_bean_diameter on:change=move |ev| update_field_cfg(|c, v| c.quality_avg_bean_diameter = v, event_target_checked(&ev)) /><span>"평균 원두 직경"</span></label>
+                                <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.quality_screen_size on:change=move |ev| update_field_cfg(|c, v| c.quality_screen_size = v, event_target_checked(&ev)) /><span>"스크린 사이즈"</span></label>
+                                <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.quality_size_grade on:change=move |ev| update_field_cfg(|c, v| c.quality_size_grade = v, event_target_checked(&ev)) /><span>"크기 등급"</span></label>
+                            </div>
+                        </details>
+
+                        <Show when=move || user_prefs.get().bean_fields.quality_roaster_indicators || acidity.get().is_some() || body.get().is_some() || fermentation.get().is_some()>
+                            <div class="form-grid-3">
+                                <SphereRatingInput label="산미 (Acidity)" value=acidity />
+                                <SphereRatingInput label="무게감 / 바디감 (Body)" value=body />
+                                <SphereRatingInput label="발효도 (Fermentation)" value=fermentation />
+                            </div>
+                        </Show>
+
+                        <div class="form-grid-3">
+                            <Show when=move || user_prefs.get().bean_fields.quality_size_grade || !size_grade.get().trim().is_empty()>
+                                <div class="field">
+                                    <div class="label-with-tip">
+                                        <label for="bean-size-grade">"크기 등급"</label>
+                                        <InfoTip id="tip-size-grade" label="크기 등급 설명" text="케냐 AA, 콜롬비아 수프리모, 에티오피아 G1처럼 산지별로 생두 크기·결점두를 분류하는 등급입니다." />
+                                    </div>
+                                    <input id="bean-size-grade" type="text" autocomplete="off" placeholder="예: AA, Supremo, G1" prop:value=move || size_grade.get() on:input=move |ev| size_grade.set(event_target_value(&ev)) />
+                                </div>
+                            </Show>
+                            <Show when=move || user_prefs.get().bean_fields.quality_roast_color || !roast_color.get().trim().is_empty()>
+                                <div class="field">
+                                    <div class="label-with-tip">
+                                        <label for="bean-roast-color">"로스팅 색도"</label>
+                                        <InfoTip id="tip-roast-color" label="로스팅 색도 설명" text="Agtron·ColorTrack 등으로 측정한 원두 밝기 수치입니다. 숫자가 높을수록 약배전, 낮을수록 강배전입니다." />
+                                    </div>
+                                    <input id="bean-roast-color" type="text" autocomplete="off" placeholder="예: Agtron 68" prop:value=move || roast_color.get() on:input=move |ev| roast_color.set(event_target_value(&ev)) />
+                                </div>
+                            </Show>
+                            <Show when=move || user_prefs.get().bean_fields.quality_moisture || !moisture.get().trim().is_empty()>
+                                <div class="field">
+                                    <div class="label-with-tip">
+                                        <label for="bean-moisture">"수분율"</label>
+                                        <InfoTip id="tip-moisture" label="수분율 설명" text="생두 또는 원두 내부의 수분 비율(%)입니다. 스페셜티 생두는 보통 10~12% 수준이 신선도 기준으로 사용됩니다." />
+                                    </div>
+                                    <input id="bean-moisture" type="text" autocomplete="off" placeholder="예: 10.8%" prop:value=move || moisture.get() on:input=move |ev| moisture.set(event_target_value(&ev)) />
+                                </div>
+                            </Show>
+                            <Show when=move || user_prefs.get().bean_fields.quality_bulk_density || !bulk_density.get().trim().is_empty()>
+                                <div class="field">
+                                    <div class="label-with-tip">
+                                        <label for="bean-bulk-density">"겉보기 밀도"</label>
+                                        <InfoTip id="tip-bulk-density" label="겉보기 밀도 설명" text="원두 사이 빈 공간을 포함한 부피 대비 무게(g/mL 또는 g/L)입니다. 밀도가 높을수록 조직이 치밀해 열을 더 잘 견딥니다." />
+                                    </div>
+                                    <input id="bean-bulk-density" type="text" autocomplete="off" placeholder="예: 0.71 g/mL" prop:value=move || bulk_density.get() on:input=move |ev| bulk_density.set(event_target_value(&ev)) />
+                                </div>
+                            </Show>
+                            <Show when=move || user_prefs.get().bean_fields.quality_true_density || !true_density.get().trim().is_empty()>
+                                <div class="field">
+                                    <div class="label-with-tip">
+                                        <label for="bean-true-density">"진밀도"</label>
+                                        <InfoTip id="tip-true-density" label="진밀도 설명" text="원두 알갱이 사이의 빈 공간을 제외한 순수 원두 자체의 밀도(g/mL)입니다." />
+                                    </div>
+                                    <input id="bean-true-density" type="text" autocomplete="off" placeholder="예: 1.22 g/mL" prop:value=move || true_density.get() on:input=move |ev| true_density.set(event_target_value(&ev)) />
+                                </div>
+                            </Show>
+                            <Show when=move || user_prefs.get().bean_fields.quality_avg_bean_diameter || !avg_bean_diameter.get().trim().is_empty()>
+                                <div class="field">
+                                    <label for="bean-avg-dia">"평균 원두 직경"</label>
+                                    <input id="bean-avg-dia" type="text" autocomplete="off" placeholder="예: 6.8mm" prop:value=move || avg_bean_diameter.get() on:input=move |ev| avg_bean_diameter.set(event_target_value(&ev)) />
+                                </div>
+                            </Show>
+                            <Show when=move || user_prefs.get().bean_fields.quality_screen_size || !screen_size.get().trim().is_empty()>
+                                <div class="field">
+                                    <div class="label-with-tip">
+                                        <label for="bean-screen-size">"스크린 사이즈"</label>
+                                        <InfoTip id="tip-screen-size" label="스크린 사이즈 설명" text="생두를 거르는 체의 구멍 크기(1/64인치 단위)입니다. 예: 16/18은 비교적 큰 생두를 의미합니다." />
+                                    </div>
+                                    <input id="bean-screen-size" type="text" autocomplete="off" placeholder="예: 16/18" prop:value=move || screen_size.get() on:input=move |ev| screen_size.set(event_target_value(&ev)) />
+                                </div>
+                            </Show>
+                        </div>
+                    </div>
+                </details>
+
+                <details class="bean-category-details" open>
+                    <summary class="bean-category-summary">
+                        <span class="bean-category-title">"설명 · 메모 (Description)"</span>
+                    </summary>
+                    <div class="bean-category-body">
                         <div class="field">
-                            <label for="bean-memo">"메모"</label>
-                            <input
+                            <label for="bean-memo">"자유 메모"</label>
+                            <textarea
                                 id="bean-memo"
-                                type="text"
                                 autocomplete="off"
-                                placeholder="가공 방식, 추출 팁, 보관 상태 등..."
+                                rows="4"
+                                placeholder="추출 팁, 보관 상태, 향미 변화, 로스터 설명 등을 자유롭게 작성하세요..."
                                 prop:value=move || memo.get()
                                 on:input=move |ev| memo.set(event_target_value(&ev))
-                            />
-                        </div>
-
-                        <div class="form-grid-3">
-                            <SphereRatingInput label="산미 (Acidity)" value=acidity />
-                            <SphereRatingInput label="무게감 / 바디감 (Body)" value=body />
-                            <SphereRatingInput label="발효도 (Fermentation)" value=fermentation />
-                        </div>
-
-                        <div class="form-grid-3">
-                            <div class="field">
-                                <label for="bean-region">"지역 (Region)"</label>
-                                <input
-                                    id="bean-region"
-                                    type="text"
-                                    autocomplete="off"
-                                    placeholder="예: Gedeb, Yirgacheffe"
-                                    prop:value=move || region.get()
-                                    on:input=move |ev| region.set(event_target_value(&ev))
-                                />
-                            </div>
-                            <div class="field">
-                                <label for="bean-farm">"농장 (Farm)"</label>
-                                <input
-                                    id="bean-farm"
-                                    type="text"
-                                    autocomplete="off"
-                                    placeholder="예: Finca La Palma"
-                                    prop:value=move || farm.get()
-                                    on:input=move |ev| farm.set(event_target_value(&ev))
-                                />
-                            </div>
-                            <div class="field">
-                                <label for="bean-station">"워싱스테이션"</label>
-                                <input
-                                    id="bean-station"
-                                    type="text"
-                                    autocomplete="off"
-                                    placeholder="예: Worka Sakaro"
-                                    prop:value=move || washing_station.get()
-                                    on:input=move |ev| washing_station.set(event_target_value(&ev))
-                                />
-                            </div>
-                            <div class="field">
-                                <label for="bean-producer">"프로듀서"</label>
-                                <input
-                                    id="bean-producer"
-                                    type="text"
-                                    autocomplete="off"
-                                    placeholder="예: 생산자 이름"
-                                    prop:value=move || producer.get()
-                                    on:input=move |ev| producer.set(event_target_value(&ev))
-                                />
-                            </div>
-                            <div class="field">
-                                <label for="bean-altitude">"고도 (Altitude)"</label>
-                                <input
-                                    id="bean-altitude"
-                                    type="text"
-                                    autocomplete="off"
-                                    placeholder="예: 1,950 - 2,100m"
-                                    prop:value=move || altitude.get()
-                                    on:input=move |ev| altitude.set(event_target_value(&ev))
-                                />
-                            </div>
-                            <div class="field">
-                                <label for="bean-url">"제품 링크 (URL)"</label>
-                                <input
-                                    id="bean-url"
-                                    type="url"
-                                    autocomplete="off"
-                                    placeholder="https://..."
-                                    prop:value=move || purchase_url.get()
-                                    on:input=move |ev| purchase_url.set(event_target_value(&ev))
-                                />
-                            </div>
-                        </div>
-
-                        <div class="field">
-                            <label>"제품 이미지 (클립보드 붙여넣기 / 파일 선택)"</label>
-                            <div
-                                class="paste-zone"
-                                tabindex="0"
-                                role="region"
-                                aria-label="이미지 붙여넣기 영역"
-                                on:paste=handle_paste
-                            >
-                                <Show
-                                    when=move || image_data_url.get().is_some()
-                                    fallback=move || view! {
-                                        <div class="paste-zone-empty">
-                                            <p>"이 영역을 클릭하고 Ctrl+V로 클립보드 이미지를 붙여넣거나 파일을 선택하세요."</p>
-                                            <label class="btn btn-sm">
-                                                "이미지 파일 선택"
-                                                <input
-                                                    type="file"
-                                                    accept="image/*"
-                                                    class="visually-hidden"
-                                                    on:change=handle_file_pick
-                                                />
-                                            </label>
-                                        </div>
-                                    }
-                                >
-                                    <div class="paste-zone-preview">
-                                        <button
-                                            type="button"
-                                            class="paste-thumb-btn"
-                                            aria-label="이미지 크게 보기"
-                                            on:click=move |_| {
-                                                if let Some(src) = image_data_url.get_untracked() {
-                                                    let alt = {
-                                                        let n = name.get_untracked();
-                                                        if n.trim().is_empty() { "제품 이미지".to_string() } else { n }
-                                                    };
-                                                    open_lightbox(src, alt);
-                                                }
-                                            }
-                                        >
-                                            <img
-                                                class="paste-thumb"
-                                                src=move || image_data_url.get().unwrap_or_default()
-                                                alt="제품 이미지 미리보기"
-                                            />
-                                        </button>
-                                        <div class="row">
-                                            <button
-                                                type="button"
-                                                class="btn btn-sm"
-                                                on:click=move |_| {
-                                                    if let Some(src) = image_data_url.get_untracked() {
-                                                        let alt = {
-                                                            let n = name.get_untracked();
-                                                            if n.trim().is_empty() { "제품 이미지".to_string() } else { n }
-                                                        };
-                                                        open_lightbox(src, alt);
-                                                    }
-                                                }
-                                            >
-                                                "크게 보기"
-                                            </button>
-                                            <label class="btn btn-sm">
-                                                "이미지 변경"
-                                                <input
-                                                    type="file"
-                                                    accept="image/*"
-                                                    class="visually-hidden"
-                                                    on:change=handle_file_pick
-                                                />
-                                            </label>
-                                            <button
-                                                type="button"
-                                                class="btn btn-sm btn-danger"
-                                                on:click=move |_| image_data_url.set(None)
-                                            >
-                                                "이미지 삭제"
-                                            </button>
-                                        </div>
-                                    </div>
-                                </Show>
-                            </div>
+                            ></textarea>
                         </div>
                     </div>
                 </details>
@@ -1950,14 +2281,34 @@ pub fn BeansView(
                     let elapsed = bean.days_since_roast(today).map(format_roast_elapsed);
                     let degas = bean.days_until_degassing(today).map(format_degassing_status);
                     let has_blend = bean.bean_type == BeanType::Blend && !bean.blend_components.is_empty();
-                    let has_origin = bean.region.is_some()
+                    let has_crop = bean.country.is_some()
+                        || bean.region.is_some()
                         || bean.farm.is_some()
                         || bean.washing_station.is_some()
                         || bean.producer.is_some()
-                        || bean.altitude.is_some();
-                    let has_sensory = bean.acidity.is_some()
+                        || bean.variety.is_some()
+                        || bean.process.is_some()
+                        || bean.altitude.is_some()
+                        || bean.crop_lot_id.is_some()
+                        || bean.crop_year.is_some()
+                        || bean.harvest_date.is_some();
+                    let has_roast = bean.roast_date.is_some()
+                        || bean.roastery.is_some()
+                        || bean.roaster_type.is_some()
+                        || bean.roast_level.is_some()
+                        || bean.roast_lot_id.is_some()
+                        || bean.roast_duration.is_some()
+                        || bean.recommended_degassing_date.is_some();
+                    let has_quality = bean.acidity.is_some()
                         || bean.body.is_some()
-                        || bean.fermentation.is_some();
+                        || bean.fermentation.is_some()
+                        || bean.roast_color.is_some()
+                        || bean.moisture.is_some()
+                        || bean.bulk_density.is_some()
+                        || bean.true_density.is_some()
+                        || bean.avg_bean_diameter.is_some()
+                        || bean.screen_size.is_some()
+                        || bean.size_grade.is_some();
                     let safe_url = bean.purchase_url.as_deref().and_then(safe_external_url);
                     let has_any_detail = bean.has_detail_info();
                     view! {
@@ -1999,20 +2350,17 @@ pub fn BeansView(
 
                         <div class="metric-strip">
                             <span class="metric-chip positive">{bean.bean_type.label_ko()}</span>
-                            {bean.roastery.map(|r| view! { <span class="metric-chip">{r}</span> })}
-                            {bean.roast_date.map(|d| view! { <span class="metric-chip">{format!("로스팅 {d}")}</span> })}
+                            {bean.roastery.clone().map(|r| view! { <span class="metric-chip">{r}</span> })}
+                            {bean.roast_date.clone().map(|d| view! { <span class="metric-chip">{format!("로스팅 {d}")}</span> })}
                             {elapsed.map(|el| view! { <span class="metric-chip positive">{el}</span> })}
                             {bean.roast_level.map(|rl| view! { <span class="metric-chip">{rl.label_ko()}</span> })}
-                            {bean.recommended_degassing_date.zip(degas).map(|(dd, dl)| view! {
+                            {bean.recommended_degassing_date.clone().zip(degas).map(|(dd, dl)| view! {
                                 <span class="metric-chip warn">{format!("{dl} ({dd})")}</span>
                             })}
                         </div>
 
                         {bean.flavor_notes.map(|fl| view! {
                             <p style="margin: 0;"><strong>"향미: "</strong>{fl}</p>
-                        })}
-                        {bean.memo.map(|m| view! {
-                            <p style="margin: 0;"><strong>"메모: "</strong>{m}</p>
                         })}
 
                         {has_blend.then(|| view! {
@@ -2038,23 +2386,71 @@ pub fn BeansView(
                             </div>
                         })}
 
-                        {has_sensory.then(|| view! {
-                            <div class="sub-panel stack" style="gap: 0.55rem;">
-                                <strong>"로스터 제시 지표 (5단계)"</strong>
-                                {bean.acidity.map(|v| view! { <RatingBar label="산미" value=v /> })}
-                                {bean.body.map(|v| view! { <RatingBar label="무게감 / 바디감" value=v /> })}
-                                {bean.fermentation.map(|v| view! { <RatingBar label="발효도" value=v /> })}
-                            </div>
+                        {has_crop.then(|| view! {
+                            <details class="bean-category-details" open>
+                                <summary class="bean-category-summary"><span class="bean-category-title">"생두 · 산지 정보 (Crop Info)"</span></summary>
+                                <div class="bean-category-body">
+                                    <dl class="detail-dl">
+                                        {bean.country.map(|v| view! { <div><dt>"국가"</dt><dd>{v}</dd></div> })}
+                                        {bean.region.map(|v| view! { <div><dt>"지역"</dt><dd>{v}</dd></div> })}
+                                        {bean.farm.map(|v| view! { <div><dt>"농장"</dt><dd>{v}</dd></div> })}
+                                        {bean.washing_station.map(|v| view! { <div><dt>"워싱스테이션"</dt><dd>{v}</dd></div> })}
+                                        {bean.producer.map(|v| view! { <div><dt>"프로듀서"</dt><dd>{v}</dd></div> })}
+                                        {bean.variety.map(|v| view! { <div><dt>"품종"</dt><dd>{v}</dd></div> })}
+                                        {bean.process.map(|v| view! { <div><dt>"가공 방식"</dt><dd>{v}</dd></div> })}
+                                        {bean.altitude.map(|v| view! { <div><dt>"고도"</dt><dd>{v}</dd></div> })}
+                                        {bean.crop_lot_id.map(|v| view! { <div><dt>"생두 로트 번호"</dt><dd>{v}</dd></div> })}
+                                        {bean.crop_year.map(|v| view! { <div><dt>"수확 연도"</dt><dd>{v}</dd></div> })}
+                                        {bean.harvest_date.map(|v| view! { <div><dt>"수확일"</dt><dd>{v}</dd></div> })}
+                                    </dl>
+                                </div>
+                            </details>
                         })}
 
-                        {has_origin.then(|| view! {
-                            <dl class="detail-dl">
-                                {bean.region.map(|v| view! { <div><dt>"지역"</dt><dd>{v}</dd></div> })}
-                                {bean.farm.map(|v| view! { <div><dt>"농장"</dt><dd>{v}</dd></div> })}
-                                {bean.washing_station.map(|v| view! { <div><dt>"워싱스테이션"</dt><dd>{v}</dd></div> })}
-                                {bean.producer.map(|v| view! { <div><dt>"프로듀서"</dt><dd>{v}</dd></div> })}
-                                {bean.altitude.map(|v| view! { <div><dt>"고도"</dt><dd>{v}</dd></div> })}
-                            </dl>
+                        {has_roast.then(|| view! {
+                            <details class="bean-category-details" open>
+                                <summary class="bean-category-summary"><span class="bean-category-title">"로스팅 정보 (Roast Info)"</span></summary>
+                                <div class="bean-category-body">
+                                    <dl class="detail-dl">
+                                        {bean.roastery.map(|v| view! { <div><dt>"로스팅 업체"</dt><dd>{v}</dd></div> })}
+                                        {bean.roast_date.map(|v| view! { <div><dt>"로스팅 날짜"</dt><dd>{v}</dd></div> })}
+                                        {bean.roaster_type.map(|v| view! { <div><dt>"로스터기 종류"</dt><dd>{v}</dd></div> })}
+                                        {bean.roast_level.map(|rl| view! { <div><dt>"배전도"</dt><dd>{rl.label_ko()}</dd></div> })}
+                                        {bean.roast_lot_id.map(|v| view! { <div><dt>"로스팅 로트 번호"</dt><dd>{v}</dd></div> })}
+                                        {bean.roast_duration.map(|v| view! { <div><dt>"로스팅 시간"</dt><dd>{v}</dd></div> })}
+                                        {bean.recommended_degassing_date.map(|v| view! { <div><dt>"권장 디게싱 날짜"</dt><dd>{v}</dd></div> })}
+                                    </dl>
+                                </div>
+                            </details>
+                        })}
+
+                        {has_quality.then(|| view! {
+                            <details class="bean-category-details" open>
+                                <summary class="bean-category-summary"><span class="bean-category-title">"원두 품질 지표 (Bean Qualities)"</span></summary>
+                                <div class="bean-category-body stack" style="gap: 0.55rem;">
+                                    {bean.acidity.map(|v| view! { <RatingBar label="산미" value=v /> })}
+                                    {bean.body.map(|v| view! { <RatingBar label="무게감 / 바디감" value=v /> })}
+                                    {bean.fermentation.map(|v| view! { <RatingBar label="발효도" value=v /> })}
+                                    <dl class="detail-dl">
+                                        {bean.roast_color.map(|v| view! { <div><dt>"로스팅 색도"</dt><dd>{v}</dd></div> })}
+                                        {bean.moisture.map(|v| view! { <div><dt>"수분율"</dt><dd>{v}</dd></div> })}
+                                        {bean.bulk_density.map(|v| view! { <div><dt>"겉보기 밀도"</dt><dd>{v}</dd></div> })}
+                                        {bean.true_density.map(|v| view! { <div><dt>"진밀도"</dt><dd>{v}</dd></div> })}
+                                        {bean.avg_bean_diameter.map(|v| view! { <div><dt>"평균 원두 직경"</dt><dd>{v}</dd></div> })}
+                                        {bean.screen_size.map(|v| view! { <div><dt>"스크린 사이즈"</dt><dd>{v}</dd></div> })}
+                                        {bean.size_grade.map(|v| view! { <div><dt>"크기 등급"</dt><dd>{v}</dd></div> })}
+                                    </dl>
+                                </div>
+                            </details>
+                        })}
+
+                        {bean.memo.map(|m| view! {
+                            <details class="bean-category-details" open>
+                                <summary class="bean-category-summary"><span class="bean-category-title">"설명 · 메모 (Description)"</span></summary>
+                                <div class="bean-category-body">
+                                    <p style="margin: 0; white-space: pre-wrap;">{m}</p>
+                                </div>
+                            </details>
                         })}
 
                         {safe_url.map(|href| {

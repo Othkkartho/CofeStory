@@ -1,13 +1,15 @@
 use cofestory_core::{
-    CloudBackendConfig, DbImportMode, DbImportRequest, DbImportResultDto, DbSnapshotCounts,
-    HealthStatus, QuotaOverrideRequest, SaveGoogleCredentialsRequest, ScoreSystem, SyncOverviewDto,
-    SyncResultDto, SyncSnapshot, SyncTriggerMode, UpdateSyncSettingsRequest,
+    AiConfigDto, AiProvider, CloudBackendConfig, DbImportMode, DbImportRequest, DbImportResultDto,
+    DbSnapshotCounts, HealthStatus, QuotaOverrideRequest, SaveGoogleCredentialsRequest,
+    ScoreSystem, SyncOverviewDto, SyncResultDto, SyncSnapshot, SyncTriggerMode,
+    UpdateAiConfigRequest, UpdateSyncSettingsRequest,
 };
 use leptos::prelude::*;
 
 use crate::api::{
-    ApiClient, SaveJsonOutcome, apply_theme_preference, read_remote_url, read_theme_preference,
-    save_json_file, write_default_score_system, write_remote_url,
+    ApiClient, SaveJsonOutcome, apply_theme_preference, copy_text_to_clipboard,
+    current_server_origin, read_remote_url, read_theme_preference, save_json_file,
+    write_default_score_system, write_remote_url,
 };
 use crate::components::confirm_dialog::ConfirmDialog;
 
@@ -55,6 +57,25 @@ pub fn SettingsView(
     let syncing = RwSignal::new(false);
     let last_sync = RwSignal::new(Option::<SyncResultDto>::None);
 
+    // AI integration & MCP state
+    let ai_config = RwSignal::new(Option::<AiConfigDto>::None);
+    let ai_provider = RwSignal::new(AiProvider::Anthropic);
+    let ai_model = RwSignal::new(AiProvider::Anthropic.default_model().to_string());
+    let ai_api_key = RwSignal::new(String::new());
+    let ai_busy = RwSignal::new(false);
+    let copy_feedback = RwSignal::new(Option::<String>::None);
+
+    let load_ai_config = move || {
+        let client = api.get_untracked();
+        leptos::task::spawn_local(async move {
+            if let Ok(cfg) = client.get_ai_config().await {
+                let _ = ai_provider.try_set(cfg.active_provider);
+                let _ = ai_model.try_set(cfg.model.clone());
+                let _ = ai_config.try_set(Some(cfg));
+            }
+        });
+    };
+
     let load_overview = move || {
         let client = api.get_untracked();
         leptos::task::spawn_local(async move {
@@ -72,6 +93,7 @@ pub fn SettingsView(
         let _ = api.get();
         let _ = last_import.try_set(None);
         load_overview();
+        load_ai_config();
     });
 
     let clear_import_selection = move || {
@@ -1175,6 +1197,259 @@ pub fn SettingsView(
                     </form>
                 </div>
             </details>
+
+            // AI Integration & Official App MCP/OpenAPI Card
+            <div class="card stack">
+                <div class="row-between" style="flex-wrap: wrap; gap: 0.5rem;">
+                    <h2 class="card-title">"AI 연동 및 어시스턴트 (Claude · Gemini · ChatGPT)"</h2>
+                    {move || ai_config.get().map(|cfg| view! {
+                        <span class="mode-pill">{format!("보안 저장소: {}", cfg.secret_storage_backend)}</span>
+                    })}
+                </div>
+                <p class="card-meta" style="margin: 0;">
+                    "구독 중인 Claude/Gemini/ChatGPT 공식 앱과 MCP·OpenAPI로 연결하거나, API 키를 등록해 앱 내 '유틸 → AI 어시스턴트' 탭에서 바로 대화하며 레시피·원두·기물을 등록할 수 있습니다."
+                </p>
+
+                // In-app API key configuration
+                <form
+                    class="sub-panel stack"
+                    style="gap: 0.75rem;"
+                    autocomplete="off"
+                    on:submit=move |ev: leptos::ev::SubmitEvent| {
+                        ev.prevent_default();
+                        if ai_busy.get_untracked() {
+                            return;
+                        }
+                        let client = api.get_untracked();
+                        let p = ai_provider.get_untracked();
+                        let m = non_empty(ai_model.get_untracked());
+                        let k = non_empty(ai_api_key.get_untracked());
+                        ai_busy.set(true);
+                        leptos::task::spawn_local(async move {
+                            let res = client
+                                .update_ai_config(&UpdateAiConfigRequest {
+                                    active_provider: p,
+                                    model: m,
+                                    api_key: k,
+                                    key_provider: Some(p),
+                                })
+                                .await;
+                            let _ = ai_busy.try_set(false);
+                            match res {
+                                Ok(cfg) => {
+                                    let _ = ai_api_key.try_set(String::new());
+                                    let _ = ai_model.try_set(cfg.model.clone());
+                                    let _ = ai_config.try_set(Some(cfg));
+                                    on_notify.run(("AI 설정 및 API 키를 보안 저장소에 저장했습니다.".to_string(), false));
+                                }
+                                Err(err) => on_notify.run((err, true)),
+                            }
+                        });
+                    }
+                >
+                    <div class="row-between" style="flex-wrap: wrap; gap: 0.45rem;">
+                        <strong>"1. 앱 내 AI 어시스턴트 (API 키 사용)"</strong>
+                        <div class="metric-strip">
+                            {move || ai_config.get().map(|cfg| view! {
+                                <span class=if cfg.has_anthropic_key { "metric-chip positive" } else { "metric-chip" }>
+                                    {if cfg.has_anthropic_key { "Claude 키 등록됨" } else { "Claude 미등록" }}
+                                </span>
+                                <span class=if cfg.has_gemini_key { "metric-chip positive" } else { "metric-chip" }>
+                                    {if cfg.has_gemini_key { "Gemini 키 등록됨" } else { "Gemini 미등록" }}
+                                </span>
+                                <span class=if cfg.has_openai_key { "metric-chip positive" } else { "metric-chip" }>
+                                    {if cfg.has_openai_key { "ChatGPT 키 등록됨" } else { "ChatGPT 미등록" }}
+                                </span>
+                            })}
+                        </div>
+                    </div>
+
+                    <div class="form-grid-2">
+                        <div class="field">
+                            <label for="ai-provider-select">"기본 AI 제공자"</label>
+                            <select
+                                id="ai-provider-select"
+                                prop:value=move || ai_provider.get().as_str()
+                                on:change=move |ev| {
+                                    if let Ok(p) = event_target_value(&ev).parse::<AiProvider>() {
+                                        ai_provider.set(p);
+                                        ai_model.set(p.default_model().to_string());
+                                    }
+                                }
+                            >
+                                {AiProvider::all().into_iter().map(|p| view! {
+                                    <option value=p.as_str() prop:selected=move || ai_provider.get() == p>
+                                        {p.label()}
+                                    </option>
+                                }).collect_view()}
+                            </select>
+                        </div>
+                        <div class="field">
+                            <label for="ai-model-input">"모델명 (선택)"</label>
+                            <input
+                                id="ai-model-input"
+                                type="text"
+                                autocomplete="off"
+                                prop:value=move || ai_model.get()
+                                on:input=move |ev| ai_model.set(event_target_value(&ev))
+                            />
+                        </div>
+                        <div class="field field-full">
+                            <label for="ai-api-key-input">"API 키 (Write-only · SQLite 미저장)"</label>
+                            <input
+                                id="ai-api-key-input"
+                                type="password"
+                                autocomplete="new-password"
+                                placeholder="비워두면 기존 저장된 키를 유지합니다."
+                                prop:value=move || ai_api_key.get()
+                                on:input=move |ev| ai_api_key.set(event_target_value(&ev))
+                            />
+                        </div>
+                    </div>
+
+                    <div class="row" style="flex-wrap: wrap;">
+                        <button id="btn-ai-save" type="submit" class="btn btn-primary btn-sm" disabled=move || ai_busy.get()>
+                            {move || if ai_busy.get() { "저장 중..." } else { "AI 설정 저장" }}
+                        </button>
+                        <button
+                            type="button"
+                            class="btn btn-danger btn-sm"
+                            disabled=move || {
+                                ai_busy.get() || !ai_config.get().is_some_and(|c| c.has_key_for(ai_provider.get()))
+                            }
+                            on:click=move |_| {
+                                let client = api.get_untracked();
+                                let p = ai_provider.get_untracked();
+                                ai_busy.set(true);
+                                leptos::task::spawn_local(async move {
+                                    let res = client.delete_ai_key(p).await;
+                                    let _ = ai_busy.try_set(false);
+                                    match res {
+                                        Ok(cfg) => {
+                                            let _ = ai_config.try_set(Some(cfg));
+                                            on_notify.run((format!("{} API 키를 삭제했습니다.", p.label()), false));
+                                        }
+                                        Err(err) => on_notify.run((err, true)),
+                                    }
+                                });
+                            }
+                        >
+                            "선택 제공자 키 삭제"
+                        </button>
+                    </div>
+                </form>
+
+                // Official subscribed apps integration (MCP + OpenAPI)
+                <div class="sub-panel stack" style="gap: 0.7rem;">
+                    <div class="row-between" style="flex-wrap: wrap; gap: 0.4rem;">
+                        <strong>"2. 공식 구독 앱 연동 (MCP / OpenAPI)"</strong>
+                        {move || copy_feedback.get().map(|msg| view! {
+                            <span role="status" class="metric-chip positive">{msg}</span>
+                        })}
+                    </div>
+                    <p class="hint" style="margin: 0;">
+                        "외부 네트워크에 /mcp 또는 /api/openapi.json을 노출할 때는 서버 환경변수 COFESTORY_API_TOKEN을 설정해 Bearer 인증을 활성화하세요."
+                    </p>
+
+                    {move || {
+                        let origin = current_server_origin(&api.get());
+                        let mcp_json = serde_json::json!({
+                            "mcpServers": {
+                                "cofestory": {
+                                    "command": "cofestory-server",
+                                    "args": ["--mcp"],
+                                    "env": {
+                                        "COFESTORY_DB_PATH": "./data/cofestory.db"
+                                    }
+                                }
+                            }
+                        });
+                        let mcp_json_str = serde_json::to_string_pretty(&mcp_json).unwrap_or_default();
+                        let mcp_url = format!("{origin}/mcp");
+                        let openapi_url = format!("{origin}/api/openapi.json");
+                        let j_copy = mcp_json_str.clone();
+                        let m_copy = mcp_url.clone();
+                        let o_copy = openapi_url.clone();
+
+                        view! {
+                            <div class="copy-snippet-box">
+                                <div class="row-between" style="gap: 0.5rem;">
+                                    <span class="copy-snippet-label">"Claude Desktop / Gemini CLI 로컬 MCP 설정 (stdio)"</span>
+                                    <button
+                                        type="button"
+                                        class="btn btn-sm"
+                                        on:click=move |_| {
+                                            let txt = j_copy.clone();
+                                            leptos::task::spawn_local(async move {
+                                                match copy_text_to_clipboard(&txt).await {
+                                                    Ok(()) => {
+                                                        let _ = copy_feedback.try_set(Some("MCP JSON 복사됨".to_string()));
+                                                        on_notify.run(("로컬 MCP 설정 JSON을 복사했습니다.".to_string(), false));
+                                                    }
+                                                    Err(err) => on_notify.run((err, true)),
+                                                }
+                                            });
+                                        }
+                                    >
+                                        "복사"
+                                    </button>
+                                </div>
+                                <pre class="copy-snippet-pre"><code>{mcp_json_str}</code></pre>
+                            </div>
+
+                            <div class="copy-snippet-box">
+                                <div class="row-between" style="gap: 0.5rem; flex-wrap: wrap;">
+                                    <span class="copy-snippet-label">"원격 MCP 엔드포인트 (Streamable HTTP)"</span>
+                                    <button
+                                        type="button"
+                                        class="btn btn-sm"
+                                        on:click=move |_| {
+                                            let txt = m_copy.clone();
+                                            leptos::task::spawn_local(async move {
+                                                match copy_text_to_clipboard(&txt).await {
+                                                    Ok(()) => {
+                                                        let _ = copy_feedback.try_set(Some("MCP URL 복사됨".to_string()));
+                                                        on_notify.run(("원격 MCP URL을 복사했습니다.".to_string(), false));
+                                                    }
+                                                    Err(err) => on_notify.run((err, true)),
+                                                }
+                                            });
+                                        }
+                                    >
+                                        "복사"
+                                    </button>
+                                </div>
+                                <code class="copy-snippet-inline">{mcp_url}</code>
+                            </div>
+
+                            <div class="copy-snippet-box">
+                                <div class="row-between" style="gap: 0.5rem; flex-wrap: wrap;">
+                                    <span class="copy-snippet-label">"ChatGPT Custom GPT Actions (OpenAPI 3.1 URL)"</span>
+                                    <button
+                                        type="button"
+                                        class="btn btn-sm"
+                                        on:click=move |_| {
+                                            let txt = o_copy.clone();
+                                            leptos::task::spawn_local(async move {
+                                                match copy_text_to_clipboard(&txt).await {
+                                                    Ok(()) => {
+                                                        let _ = copy_feedback.try_set(Some("OpenAPI URL 복사됨".to_string()));
+                                                        on_notify.run(("OpenAPI 스펙 URL을 복사했습니다.".to_string(), false));
+                                                    }
+                                                    Err(err) => on_notify.run((err, true)),
+                                                }
+                                            });
+                                        }
+                                    >
+                                        "복사"
+                                    </button>
+                                </div>
+                                <code class="copy-snippet-inline">{openapi_url}</code>
+                            </div>
+                        }
+                    }}
+                </div>
+            </div>
 
             // Quota Override Warning Native Dialog
             <dialog

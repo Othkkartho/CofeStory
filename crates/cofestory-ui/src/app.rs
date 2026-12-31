@@ -1,10 +1,12 @@
 use cofestory_core::{
     Bean, CuppingNote, DbSnapshotCounts, EquipmentItem, HealthStatus, NoteFilter, Recipe, Roastery,
+    UserPreferences,
 };
 use leptos::prelude::*;
 use uuid::Uuid;
 
 use crate::api::{ApiClient, read_default_score_system};
+use crate::components::ai_assistant::AiAssistantView;
 use crate::components::brew_timer::BrewTimerView;
 use crate::components::coffee_varieties::CoffeeVarietiesView;
 use crate::components::cupping_notes::{BrewDraftPrefill, CuppingNotesView};
@@ -22,11 +24,12 @@ enum Tab {
     Beans,
     FlavorWheel,
     Varieties,
+    AiAssistant,
     Settings,
 }
 
 impl Tab {
-    const fn mobile_all() -> [Self; 8] {
+    const fn mobile_all() -> [Self; 9] {
         [
             Self::Recipes,
             Self::Timer,
@@ -35,6 +38,7 @@ impl Tab {
             Self::Beans,
             Self::FlavorWheel,
             Self::Varieties,
+            Self::AiAssistant,
             Self::Settings,
         ]
     }
@@ -48,6 +52,7 @@ impl Tab {
             Self::Beans => "원두 관리",
             Self::FlavorWheel => "플레이버 휠",
             Self::Varieties => "커피 품종",
+            Self::AiAssistant => "AI 어시스턴트",
             Self::Settings => "설정",
         }
     }
@@ -61,6 +66,7 @@ impl Tab {
             Self::Beans => "원두",
             Self::FlavorWheel => "휠",
             Self::Varieties => "품종",
+            Self::AiAssistant => "AI",
             Self::Settings => "설정",
         }
     }
@@ -74,6 +80,7 @@ impl Tab {
             Self::Beans => "☕",
             Self::FlavorWheel => "◔",
             Self::Varieties => "❖",
+            Self::AiAssistant => "✦",
             Self::Settings => "☰",
         }
     }
@@ -87,7 +94,10 @@ impl Tab {
     }
 
     const fn is_util(self) -> bool {
-        matches!(self, Self::FlavorWheel | Self::Varieties)
+        matches!(
+            self,
+            Self::FlavorWheel | Self::Varieties | Self::AiAssistant
+        )
     }
 }
 
@@ -104,6 +114,8 @@ pub fn App() -> impl IntoView {
     let equipment = RwSignal::new(Vec::<EquipmentItem>::new());
     let beans = RwSignal::new(Vec::<Bean>::new());
     let roasteries = RwSignal::new(Vec::<Roastery>::new());
+    let user_prefs = RwSignal::new(UserPreferences::default());
+    let prefs_loaded = RwSignal::new(false);
     let health = RwSignal::new(Option::<HealthStatus>::None);
     let selected_timer_recipe = RwSignal::new(Option::<Uuid>::None);
     let note_prefill = RwSignal::new(Option::<BrewDraftPrefill>::None);
@@ -201,7 +213,16 @@ pub fn App() -> impl IntoView {
                 Ok(list) => roasteries.set(list),
                 Err(err) => on_notify.run((err, true)),
             }
+            if let Ok(loaded) = client.get_user_preferences().await {
+                user_prefs.set(loaded);
+                prefs_loaded.set(true);
+            }
         });
+    });
+
+    let open_settings = Callback::new(move |()| {
+        clear_notify.run(());
+        active_tab.set(Tab::Settings);
     });
 
     Effect::new(move |_| {
@@ -357,7 +378,7 @@ pub fn App() -> impl IntoView {
                             </button>
                             <Show when=move || util_expanded.get()>
                                 <ul id="nav-group-util" class="nav-sublist">
-                                    {[Tab::FlavorWheel, Tab::Varieties]
+                                    {[Tab::FlavorWheel, Tab::Varieties, Tab::AiAssistant]
                                         .into_iter()
                                         .map(|tab| {
                                             view! {
@@ -472,6 +493,8 @@ pub fn App() -> impl IntoView {
                             api=api
                             beans=beans
                             roasteries=roasteries
+                            user_prefs=user_prefs
+                            prefs_loaded=prefs_loaded
                             on_reload=reload_all
                             on_notify=on_notify
                             on_clear_notify=clear_notify
@@ -482,6 +505,14 @@ pub fn App() -> impl IntoView {
                     }.into_any(),
                     Tab::Varieties => view! {
                         <CoffeeVarietiesView on_notify=on_notify />
+                    }.into_any(),
+                    Tab::AiAssistant => view! {
+                        <AiAssistantView
+                            api=api
+                            on_reload=reload_all
+                            on_notify=on_notify
+                            on_open_settings=open_settings
+                        />
                     }.into_any(),
                     Tab::Settings => view! {
                         <SettingsView
