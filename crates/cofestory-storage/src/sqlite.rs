@@ -11,7 +11,7 @@ use cofestory_core::{
     FilterShape, GrindSpec, NoteFilter, NoteSortBy, PourStep, Recipe, RoastLevel, Roastery,
     SyncQuotaState, SyncSettings, SyncSnapshot, SyncTriggerMode, UpdateBeanRequest,
     UpdateCuppingNoteRequest, UpdateEquipmentRequest, UpdateRecipeRequest, UpdateRoasteryRequest,
-    merge_lww,
+    UserPreferences, WaterRecommendation, WaterRecommendationKind, merge_lww,
 };
 use sqlx::Row;
 use sqlx::migrate::{Migration, Migrator};
@@ -184,7 +184,7 @@ impl SqliteRepository {
         let row = sqlx::query(
             "SELECT id, name, grinder, dripper, filter, brew_style, ice_g, is_switch_dripper, grind_json, \
                     water_temp_min_c, water_temp_max_c, ref_coffee_g, ref_yield_g, ref_yield_max_g, \
-                    total_time_min_sec, total_time_max_sec, pours_json, memo, \
+                    total_time_min_sec, total_time_max_sec, pours_json, description, water_rec_kind, water_rec_value, memo, \
                     created_at, updated_at, is_deleted \
              FROM recipes WHERE id = ?1",
         )
@@ -235,7 +235,10 @@ impl SqliteRepository {
             "SELECT id, name, bean_type, blend_components_json, roastery, roast_date, roast_level, flavor_notes, memo, \
                     CAST(acidity AS REAL) AS acidity, CAST(body AS REAL) AS body, CAST(fermentation AS REAL) AS fermentation, recommended_degassing_date, is_archived, \
                     image_data_url, purchase_url, region, farm, washing_station, producer, \
-                    altitude, created_at, updated_at, is_deleted \
+                    altitude, country, variety, process, crop_lot_id, crop_year, harvest_date, \
+                    roaster_type, roast_lot_id, roast_duration, roast_color, moisture, \
+                    bulk_density, true_density, avg_bean_diameter, screen_size, size_grade, \
+                    created_at, updated_at, is_deleted \
              FROM beans WHERE id = ?1",
         )
         .bind(id.to_string())
@@ -266,7 +269,7 @@ impl StorageRepository for SqliteRepository {
         let rows = sqlx::query(
             "SELECT id, name, grinder, dripper, filter, brew_style, ice_g, is_switch_dripper, grind_json, \
                     water_temp_min_c, water_temp_max_c, ref_coffee_g, ref_yield_g, ref_yield_max_g, \
-                    total_time_min_sec, total_time_max_sec, pours_json, memo, \
+                    total_time_min_sec, total_time_max_sec, pours_json, description, water_rec_kind, water_rec_value, memo, \
                     created_at, updated_at, is_deleted \
              FROM recipes \
              WHERE is_deleted = 0 \
@@ -294,9 +297,10 @@ impl StorageRepository for SqliteRepository {
             "INSERT INTO recipes \
              (id, name, grinder, dripper, filter, brew_style, ice_g, is_switch_dripper, grind_json, \
               water_temp_min_c, water_temp_max_c, ref_coffee_g, ref_yield_g, ref_yield_max_g, \
-              total_time_min_sec, total_time_max_sec, pours_json, pour_interval_v2, memo, \
+              total_time_min_sec, total_time_max_sec, pours_json, pour_interval_v2, \
+              description, water_rec_kind, water_rec_value, memo, \
               created_at, updated_at, is_deleted) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, 1, ?18, ?19, ?20, ?21)",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, 1, ?18, ?19, ?20, ?21, ?22, ?23, ?24)",
         )
         .bind(recipe.id.to_string())
         .bind(&recipe.name)
@@ -315,6 +319,9 @@ impl StorageRepository for SqliteRepository {
         .bind(recipe.total_time_min_sec.map(i64::from))
         .bind(recipe.total_time_max_sec.map(i64::from))
         .bind(pours_json)
+        .bind(&recipe.description)
+        .bind(recipe.water_recommendation.as_ref().map(|w| w.kind.as_str()))
+        .bind(recipe.water_recommendation.as_ref().map(|w| w.value.as_str()))
         .bind(&recipe.memo)
         .bind(recipe.created_at.to_rfc3339())
         .bind(recipe.updated_at.to_rfc3339())
@@ -341,8 +348,9 @@ impl StorageRepository for SqliteRepository {
                  is_switch_dripper = ?7, grind_json = ?8, water_temp_min_c = ?9, water_temp_max_c = ?10, \
                  ref_coffee_g = ?11, ref_yield_g = ?12, ref_yield_max_g = ?13, \
                  total_time_min_sec = ?14, total_time_max_sec = ?15, \
-                 pours_json = ?16, pour_interval_v2 = 1, memo = ?17, updated_at = ?18 \
-             WHERE id = ?19 AND is_deleted = 0",
+                 pours_json = ?16, pour_interval_v2 = 1, description = ?17, \
+                 water_rec_kind = ?18, water_rec_value = ?19, memo = ?20, updated_at = ?21 \
+             WHERE id = ?22 AND is_deleted = 0",
         )
         .bind(&recipe.name)
         .bind(recipe.grinder.as_deref().unwrap_or(""))
@@ -360,6 +368,9 @@ impl StorageRepository for SqliteRepository {
         .bind(recipe.total_time_min_sec.map(i64::from))
         .bind(recipe.total_time_max_sec.map(i64::from))
         .bind(pours_json)
+        .bind(&recipe.description)
+        .bind(recipe.water_recommendation.as_ref().map(|w| w.kind.as_str()))
+        .bind(recipe.water_recommendation.as_ref().map(|w| w.value.as_str()))
         .bind(&recipe.memo)
         .bind(recipe.updated_at.to_rfc3339())
         .bind(id.to_string())
@@ -804,7 +815,10 @@ impl StorageRepository for SqliteRepository {
             "SELECT id, name, bean_type, blend_components_json, roastery, roast_date, roast_level, flavor_notes, memo, \
                     CAST(acidity AS REAL) AS acidity, CAST(body AS REAL) AS body, CAST(fermentation AS REAL) AS fermentation, recommended_degassing_date, is_archived, \
                     image_data_url, purchase_url, region, farm, washing_station, producer, \
-                    altitude, created_at, updated_at, is_deleted \
+                    altitude, country, variety, process, crop_lot_id, crop_year, harvest_date, \
+                    roaster_type, roast_lot_id, roast_duration, roast_color, moisture, \
+                    bulk_density, true_density, avg_bean_diameter, screen_size, size_grade, \
+                    created_at, updated_at, is_deleted \
              FROM beans \
              WHERE is_deleted = 0 \
              ORDER BY is_archived ASC, COALESCE(roast_date, '') DESC, updated_at DESC, name COLLATE NOCASE ASC",
@@ -830,8 +844,11 @@ impl StorageRepository for SqliteRepository {
              (id, name, bean_type, blend_components_json, roastery, roast_date, roast_level, flavor_notes, memo, \
               acidity, body, fermentation, recommended_degassing_date, is_archived, \
               image_data_url, purchase_url, region, farm, washing_station, producer, \
-              altitude, created_at, updated_at, is_deleted) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)",
+              altitude, country, variety, process, crop_lot_id, crop_year, harvest_date, \
+              roaster_type, roast_lot_id, roast_duration, roast_color, moisture, \
+              bulk_density, true_density, avg_bean_diameter, screen_size, size_grade, \
+              created_at, updated_at, is_deleted) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34, ?35, ?36, ?37, ?38, ?39, ?40)",
         )
         .bind(bean.id.to_string())
         .bind(&bean.name)
@@ -854,6 +871,22 @@ impl StorageRepository for SqliteRepository {
         .bind(&bean.washing_station)
         .bind(&bean.producer)
         .bind(&bean.altitude)
+        .bind(&bean.country)
+        .bind(&bean.variety)
+        .bind(&bean.process)
+        .bind(&bean.crop_lot_id)
+        .bind(&bean.crop_year)
+        .bind(&bean.harvest_date)
+        .bind(&bean.roaster_type)
+        .bind(&bean.roast_lot_id)
+        .bind(&bean.roast_duration)
+        .bind(&bean.roast_color)
+        .bind(&bean.moisture)
+        .bind(&bean.bulk_density)
+        .bind(&bean.true_density)
+        .bind(&bean.avg_bean_diameter)
+        .bind(&bean.screen_size)
+        .bind(&bean.size_grade)
         .bind(bean.created_at.to_rfc3339())
         .bind(bean.updated_at.to_rfc3339())
         .bind(i64::from(bean.is_deleted))
@@ -878,8 +911,12 @@ impl StorageRepository for SqliteRepository {
                  memo = ?8, acidity = ?9, body = ?10, fermentation = ?11, \
                  recommended_degassing_date = ?12, is_archived = ?13, image_data_url = ?14, \
                  purchase_url = ?15, region = ?16, farm = ?17, washing_station = ?18, \
-                 producer = ?19, altitude = ?20, updated_at = ?21 \
-             WHERE id = ?22 AND is_deleted = 0",
+                 producer = ?19, altitude = ?20, \
+                 country = ?21, variety = ?22, process = ?23, crop_lot_id = ?24, crop_year = ?25, \
+                 harvest_date = ?26, roaster_type = ?27, roast_lot_id = ?28, roast_duration = ?29, \
+                 roast_color = ?30, moisture = ?31, bulk_density = ?32, true_density = ?33, \
+                 avg_bean_diameter = ?34, screen_size = ?35, size_grade = ?36, updated_at = ?37 \
+             WHERE id = ?38 AND is_deleted = 0",
         )
         .bind(&bean.name)
         .bind(bean.bean_type.as_str())
@@ -901,6 +938,22 @@ impl StorageRepository for SqliteRepository {
         .bind(&bean.washing_station)
         .bind(&bean.producer)
         .bind(&bean.altitude)
+        .bind(&bean.country)
+        .bind(&bean.variety)
+        .bind(&bean.process)
+        .bind(&bean.crop_lot_id)
+        .bind(&bean.crop_year)
+        .bind(&bean.harvest_date)
+        .bind(&bean.roaster_type)
+        .bind(&bean.roast_lot_id)
+        .bind(&bean.roast_duration)
+        .bind(&bean.roast_color)
+        .bind(&bean.moisture)
+        .bind(&bean.bulk_density)
+        .bind(&bean.true_density)
+        .bind(&bean.avg_bean_diameter)
+        .bind(&bean.screen_size)
+        .bind(&bean.size_grade)
         .bind(bean.updated_at.to_rfc3339())
         .bind(id.to_string())
         .execute(&self.pool)
@@ -1048,7 +1101,7 @@ impl StorageRepository for SqliteRepository {
         let recipe_rows = sqlx::query(
             "SELECT id, name, grinder, dripper, filter, brew_style, ice_g, is_switch_dripper, grind_json, \
                     water_temp_min_c, water_temp_max_c, ref_coffee_g, ref_yield_g, ref_yield_max_g, \
-                    total_time_min_sec, total_time_max_sec, pours_json, memo, \
+                    total_time_min_sec, total_time_max_sec, pours_json, description, water_rec_kind, water_rec_value, memo, \
                     created_at, updated_at, is_deleted \
              FROM recipes ORDER BY created_at ASC",
         )
@@ -1078,7 +1131,10 @@ impl StorageRepository for SqliteRepository {
             "SELECT id, name, bean_type, blend_components_json, roastery, roast_date, roast_level, flavor_notes, memo, \
                     CAST(acidity AS REAL) AS acidity, CAST(body AS REAL) AS body, CAST(fermentation AS REAL) AS fermentation, recommended_degassing_date, is_archived, \
                     image_data_url, purchase_url, region, farm, washing_station, producer, \
-                    altitude, created_at, updated_at, is_deleted \
+                    altitude, country, variety, process, crop_lot_id, crop_year, harvest_date, \
+                    roaster_type, roast_lot_id, roast_duration, roast_color, moisture, \
+                    bulk_density, true_density, avg_bean_diameter, screen_size, size_grade, \
+                    created_at, updated_at, is_deleted \
              FROM beans ORDER BY created_at ASC",
         )
         .fetch_all(&self.pool)
@@ -1273,6 +1329,52 @@ impl StorageRepository for SqliteRepository {
 
         Ok(())
     }
+
+    async fn load_user_preferences(&self) -> Result<UserPreferences, StorageError> {
+        let Some(raw) = self.load_pref_json("user_preferences").await? else {
+            return Ok(UserPreferences::default());
+        };
+        serde_json::from_str::<UserPreferences>(&raw).map_err(StorageError::from)
+    }
+
+    async fn save_user_preferences(
+        &self,
+        prefs: &UserPreferences,
+    ) -> Result<UserPreferences, StorageError> {
+        let mut stored = prefs.clone();
+        stored.updated_at = Some(Utc::now().to_rfc3339());
+        let json = serde_json::to_string(&stored)?;
+        self.save_pref_json("user_preferences", &json).await?;
+        Ok(stored)
+    }
+
+    async fn load_pref_json(&self, key: &str) -> Result<Option<String>, StorageError> {
+        let row = sqlx::query("SELECT value_json FROM user_preferences WHERE pref_key = ?1")
+            .bind(key)
+            .fetch_optional(&self.pool)
+            .await?;
+        match row {
+            Some(r) => Ok(Some(r.try_get("value_json")?)),
+            None => Ok(None),
+        }
+    }
+
+    async fn save_pref_json(&self, key: &str, value_json: &str) -> Result<(), StorageError> {
+        let now = Utc::now().to_rfc3339();
+        sqlx::query(
+            "INSERT INTO user_preferences (pref_key, value_json, updated_at) \
+             VALUES (?1, ?2, ?3) \
+             ON CONFLICT(pref_key) DO UPDATE SET \
+               value_json = excluded.value_json, \
+               updated_at = excluded.updated_at",
+        )
+        .bind(key)
+        .bind(value_json)
+        .bind(now)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
 }
 
 async fn reconcile_migration_line_endings(
@@ -1405,6 +1507,26 @@ fn row_to_recipe(row: SqliteRow) -> Result<Recipe, StorageError> {
                 message: err.to_string(),
             })?;
 
+    let water_rec_kind_opt: Option<String> = row.try_get("water_rec_kind")?;
+    let water_rec_val_opt: Option<String> = row.try_get("water_rec_value")?;
+    let water_recommendation = match (
+        water_rec_kind_opt
+            .as_deref()
+            .filter(|s| !s.trim().is_empty()),
+        water_rec_val_opt.filter(|s| !s.trim().is_empty()),
+    ) {
+        (Some(k), Some(v)) => {
+            let kind = k.parse::<WaterRecommendationKind>().map_err(|err| {
+                StorageError::DataCorruption {
+                    field: "recipes.water_rec_kind",
+                    message: err.to_string(),
+                }
+            })?;
+            Some(WaterRecommendation { kind, value: v })
+        }
+        _ => None,
+    };
+
     Ok(Recipe {
         id: parse_uuid("recipes.id", &id_str)?,
         name: row.try_get("name")?,
@@ -1423,6 +1545,8 @@ fn row_to_recipe(row: SqliteRow) -> Result<Recipe, StorageError> {
         total_time_min_sec,
         total_time_max_sec,
         pours: serde_json::from_str::<Vec<PourStep>>(&pours_json)?,
+        description: row.try_get("description")?,
+        water_recommendation,
         memo: row.try_get("memo")?,
         created_at: parse_datetime("recipes.created_at", &created_str)?,
         updated_at: parse_datetime("recipes.updated_at", &updated_str)?,
@@ -1605,6 +1729,22 @@ fn row_to_bean(row: SqliteRow) -> Result<Bean, StorageError> {
         washing_station: row.try_get("washing_station")?,
         producer: row.try_get("producer")?,
         altitude: row.try_get("altitude")?,
+        country: row.try_get("country")?,
+        variety: row.try_get("variety")?,
+        process: row.try_get("process")?,
+        crop_lot_id: row.try_get("crop_lot_id")?,
+        crop_year: row.try_get("crop_year")?,
+        harvest_date: row.try_get("harvest_date")?,
+        roaster_type: row.try_get("roaster_type")?,
+        roast_lot_id: row.try_get("roast_lot_id")?,
+        roast_duration: row.try_get("roast_duration")?,
+        roast_color: row.try_get("roast_color")?,
+        moisture: row.try_get("moisture")?,
+        bulk_density: row.try_get("bulk_density")?,
+        true_density: row.try_get("true_density")?,
+        avg_bean_diameter: row.try_get("avg_bean_diameter")?,
+        screen_size: row.try_get("screen_size")?,
+        size_grade: row.try_get("size_grade")?,
         created_at: parse_datetime("beans.created_at", &created_str)?,
         updated_at: parse_datetime("beans.updated_at", &updated_str)?,
         is_deleted: is_deleted_int != 0,
@@ -1687,8 +1827,11 @@ async fn upsert_snapshot_in_tx(
              (id, name, bean_type, blend_components_json, roastery, roast_date, roast_level, flavor_notes, memo, \
               acidity, body, fermentation, recommended_degassing_date, is_archived, \
               image_data_url, purchase_url, region, farm, washing_station, producer, \
-              altitude, created_at, updated_at, is_deleted) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24) \
+              altitude, country, variety, process, crop_lot_id, crop_year, harvest_date, \
+              roaster_type, roast_lot_id, roast_duration, roast_color, moisture, \
+              bulk_density, true_density, avg_bean_diameter, screen_size, size_grade, \
+              created_at, updated_at, is_deleted) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34, ?35, ?36, ?37, ?38, ?39, ?40) \
              ON CONFLICT(id) DO UPDATE SET \
                name = excluded.name, \
                bean_type = excluded.bean_type, \
@@ -1710,6 +1853,22 @@ async fn upsert_snapshot_in_tx(
                washing_station = excluded.washing_station, \
                producer = excluded.producer, \
                altitude = excluded.altitude, \
+               country = excluded.country, \
+               variety = excluded.variety, \
+               process = excluded.process, \
+               crop_lot_id = excluded.crop_lot_id, \
+               crop_year = excluded.crop_year, \
+               harvest_date = excluded.harvest_date, \
+               roaster_type = excluded.roaster_type, \
+               roast_lot_id = excluded.roast_lot_id, \
+               roast_duration = excluded.roast_duration, \
+               roast_color = excluded.roast_color, \
+               moisture = excluded.moisture, \
+               bulk_density = excluded.bulk_density, \
+               true_density = excluded.true_density, \
+               avg_bean_diameter = excluded.avg_bean_diameter, \
+               screen_size = excluded.screen_size, \
+               size_grade = excluded.size_grade, \
                created_at = excluded.created_at, \
                updated_at = excluded.updated_at, \
                is_deleted = excluded.is_deleted",
@@ -1735,6 +1894,22 @@ async fn upsert_snapshot_in_tx(
         .bind(&bean.washing_station)
         .bind(&bean.producer)
         .bind(&bean.altitude)
+        .bind(&bean.country)
+        .bind(&bean.variety)
+        .bind(&bean.process)
+        .bind(&bean.crop_lot_id)
+        .bind(&bean.crop_year)
+        .bind(&bean.harvest_date)
+        .bind(&bean.roaster_type)
+        .bind(&bean.roast_lot_id)
+        .bind(&bean.roast_duration)
+        .bind(&bean.roast_color)
+        .bind(&bean.moisture)
+        .bind(&bean.bulk_density)
+        .bind(&bean.true_density)
+        .bind(&bean.avg_bean_diameter)
+        .bind(&bean.screen_size)
+        .bind(&bean.size_grade)
         .bind(bean.created_at.to_rfc3339())
         .bind(bean.updated_at.to_rfc3339())
         .bind(i64::from(bean.is_deleted))
@@ -1750,9 +1925,10 @@ async fn upsert_snapshot_in_tx(
             "INSERT INTO recipes \
              (id, name, grinder, dripper, filter, brew_style, ice_g, is_switch_dripper, grind_json, \
               water_temp_min_c, water_temp_max_c, ref_coffee_g, ref_yield_g, ref_yield_max_g, \
-              total_time_min_sec, total_time_max_sec, pours_json, pour_interval_v2, memo, \
+              total_time_min_sec, total_time_max_sec, pours_json, pour_interval_v2, \
+              description, water_rec_kind, water_rec_value, memo, \
               created_at, updated_at, is_deleted) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, 1, ?18, ?19, ?20, ?21) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, 1, ?18, ?19, ?20, ?21, ?22, ?23, ?24) \
              ON CONFLICT(id) DO UPDATE SET \
                name = excluded.name, \
                grinder = excluded.grinder, \
@@ -1771,6 +1947,9 @@ async fn upsert_snapshot_in_tx(
                total_time_max_sec = excluded.total_time_max_sec, \
                pours_json = excluded.pours_json, \
                pour_interval_v2 = 1, \
+               description = excluded.description, \
+               water_rec_kind = excluded.water_rec_kind, \
+               water_rec_value = excluded.water_rec_value, \
                memo = excluded.memo, \
                created_at = excluded.created_at, \
                updated_at = excluded.updated_at, \
@@ -1793,6 +1972,9 @@ async fn upsert_snapshot_in_tx(
         .bind(recipe.total_time_min_sec.map(i64::from))
         .bind(recipe.total_time_max_sec.map(i64::from))
         .bind(pours_json)
+        .bind(&recipe.description)
+        .bind(recipe.water_recommendation.as_ref().map(|w| w.kind.as_str()))
+        .bind(recipe.water_recommendation.as_ref().map(|w| w.value.as_str()))
         .bind(&recipe.memo)
         .bind(recipe.created_at.to_rfc3339())
         .bind(recipe.updated_at.to_rfc3339())

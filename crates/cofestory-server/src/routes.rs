@@ -11,6 +11,7 @@ use cofestory_core::{
     QuotaOverrideRequest, Recipe, RoastLevel, Roastery, SaveGoogleCredentialsRequest,
     SyncOverviewDto, SyncResultDto, SyncSnapshot, UpdateBeanRequest, UpdateCuppingNoteRequest,
     UpdateEquipmentRequest, UpdateRecipeRequest, UpdateRoasteryRequest, UpdateSyncSettingsRequest,
+    UserPreferences,
 };
 use cofestory_storage::{SqliteRepository, StorageRepository, SyncManager};
 use rust_embed::RustEmbed;
@@ -368,6 +369,19 @@ pub async fn approve_quota_override(
     Json(req): Json<QuotaOverrideRequest>,
 ) -> Result<Json<SyncOverviewDto>, ApiError> {
     Ok(Json(state.sync.approve_quota_override(req).await?))
+}
+
+pub async fn get_user_preferences(
+    State(state): State<AppState>,
+) -> Result<Json<UserPreferences>, ApiError> {
+    Ok(Json(state.repo.load_user_preferences().await?))
+}
+
+pub async fn save_user_preferences(
+    State(state): State<AppState>,
+    Json(prefs): Json<UserPreferences>,
+) -> Result<Json<UserPreferences>, ApiError> {
+    Ok(Json(state.repo.save_user_preferences(&prefs).await?))
 }
 
 /// Fallback handler used when `COFESTORY_SERVER_MODE=api` (Web UI disabled).

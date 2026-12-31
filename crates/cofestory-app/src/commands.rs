@@ -8,6 +8,7 @@ use cofestory_core::{
     QuotaOverrideRequest, Recipe, Roastery, SaveGoogleCredentialsRequest, SyncOverviewDto,
     SyncResultDto, SyncSnapshot, UpdateBeanRequest, UpdateCuppingNoteRequest,
     UpdateEquipmentRequest, UpdateRecipeRequest, UpdateRoasteryRequest, UpdateSyncSettingsRequest,
+    UserPreferences,
 };
 use cofestory_storage::{SqliteRepository, StorageRepository, SyncManager};
 use tauri::State;
@@ -507,4 +508,25 @@ pub fn validate_external_url(url: &str) -> Result<String, String> {
 pub fn open_external_url(url: String) -> Result<(), String> {
     let safe = validate_external_url(&url)?;
     open::that_detached(&safe).map_err(|e| format!("외부 브라우저 열기 실패: {e}"))
+}
+
+#[tauri::command]
+pub async fn get_user_preferences(state: State<'_, AppState>) -> Result<UserPreferences, String> {
+    state
+        .repo
+        .load_user_preferences()
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn save_user_preferences(
+    state: State<'_, AppState>,
+    prefs: UserPreferences,
+) -> Result<UserPreferences, String> {
+    state
+        .repo
+        .save_user_preferences(&prefs)
+        .await
+        .map_err(|e| e.to_string())
 }

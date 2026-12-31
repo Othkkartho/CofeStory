@@ -162,6 +162,10 @@ pub fn build_router_with_options(
         .route(
             "/api/sync/quota/override",
             post(routes::approve_quota_override),
+        )
+        .route(
+            "/api/preferences",
+            get(routes::get_user_preferences).put(routes::save_user_preferences),
         );
     let router = match server_mode {
         ServerMode::Web => router.fallback(routes::static_handler),
@@ -209,6 +213,8 @@ mod tests {
             switch_state: None,
             switch_open_after_sec: None,
             water_temp_c: None,
+            flow_rate_g_per_sec: None,
+            pour_method: None,
         }
     }
 
@@ -251,6 +257,8 @@ mod tests {
             total_time_min_sec: Some(150),
             total_time_max_sec: Some(170),
             pours: vec![simple_pour(1, 45.0, 45), simple_pour(2, 195.0, 0)],
+            description: None,
+            water_recommendation: None,
             memo: None,
         };
         let res = app
@@ -651,5 +659,41 @@ mod tests {
                 .unwrap();
             assert_eq!(res.status(), StatusCode::OK);
         }
+    }
+
+    #[tokio::test]
+    async fn api_user_preferences_round_trip() {
+        let app = test_app().await;
+
+        let mut prefs = cofestory_core::UserPreferences::default();
+        prefs.bean_fields.crop_lot_id = true;
+        prefs.bean_filter.search_q = "ethiopia".to_string();
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri("/api/preferences")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(serde_json::to_vec(&prefs).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/preferences")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let loaded: cofestory_core::UserPreferences = read_json(res).await;
+        assert!(loaded.bean_fields.crop_lot_id);
+        assert_eq!(loaded.bean_filter.search_q, "ethiopia");
     }
 }

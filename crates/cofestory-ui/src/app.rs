@@ -1,5 +1,6 @@
 use cofestory_core::{
     Bean, CuppingNote, DbSnapshotCounts, EquipmentItem, HealthStatus, NoteFilter, Recipe, Roastery,
+    UserPreferences,
 };
 use leptos::prelude::*;
 use uuid::Uuid;
@@ -104,6 +105,8 @@ pub fn App() -> impl IntoView {
     let equipment = RwSignal::new(Vec::<EquipmentItem>::new());
     let beans = RwSignal::new(Vec::<Bean>::new());
     let roasteries = RwSignal::new(Vec::<Roastery>::new());
+    let user_prefs = RwSignal::new(UserPreferences::default());
+    let prefs_loaded = RwSignal::new(false);
     let health = RwSignal::new(Option::<HealthStatus>::None);
     let selected_timer_recipe = RwSignal::new(Option::<Uuid>::None);
     let note_prefill = RwSignal::new(Option::<BrewDraftPrefill>::None);
@@ -200,6 +203,10 @@ pub fn App() -> impl IntoView {
             match client.list_roasteries().await {
                 Ok(list) => roasteries.set(list),
                 Err(err) => on_notify.run((err, true)),
+            }
+            if let Ok(loaded) = client.get_user_preferences().await {
+                user_prefs.set(loaded);
+                prefs_loaded.set(true);
             }
         });
     });
@@ -431,6 +438,8 @@ pub fn App() -> impl IntoView {
                             api=api
                             recipes=recipes
                             equipment=equipment
+                            user_prefs=user_prefs
+                            prefs_loaded=prefs_loaded
                             on_reload=reload_all
                             on_notify=on_notify
                             on_clear_notify=clear_notify
@@ -472,6 +481,8 @@ pub fn App() -> impl IntoView {
                             api=api
                             beans=beans
                             roasteries=roasteries
+                            user_prefs=user_prefs
+                            prefs_loaded=prefs_loaded
                             on_reload=reload_all
                             on_notify=on_notify
                             on_clear_notify=clear_notify

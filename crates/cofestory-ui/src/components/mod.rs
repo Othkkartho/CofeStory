@@ -6,6 +6,7 @@ pub mod cupping_notes;
 pub mod date_input;
 pub mod decimal_input;
 pub mod flavor_wheel;
+pub mod info_tip;
 pub mod inventory;
 pub mod radar_chart;
 pub mod recipes;

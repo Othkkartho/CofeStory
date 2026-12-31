@@ -112,6 +112,42 @@ pub struct Bean {
     pub producer: Option<String>,
     #[serde(default)]
     pub altitude: Option<String>,
+    // v0.3.0 Crop Info extensions
+    #[serde(default)]
+    pub country: Option<String>,
+    #[serde(default)]
+    pub variety: Option<String>,
+    #[serde(default)]
+    pub process: Option<String>,
+    #[serde(default)]
+    pub crop_lot_id: Option<String>,
+    #[serde(default)]
+    pub crop_year: Option<String>,
+    /// ISO calendar date string (`YYYY-MM-DD`).
+    #[serde(default)]
+    pub harvest_date: Option<String>,
+    // v0.3.0 Roast Info extensions
+    #[serde(default)]
+    pub roaster_type: Option<String>,
+    #[serde(default)]
+    pub roast_lot_id: Option<String>,
+    #[serde(default)]
+    pub roast_duration: Option<String>,
+    // v0.3.0 Bean Qualities extensions
+    #[serde(default)]
+    pub roast_color: Option<String>,
+    #[serde(default)]
+    pub moisture: Option<String>,
+    #[serde(default)]
+    pub bulk_density: Option<String>,
+    #[serde(default)]
+    pub true_density: Option<String>,
+    #[serde(default)]
+    pub avg_bean_diameter: Option<String>,
+    #[serde(default)]
+    pub screen_size: Option<String>,
+    #[serde(default)]
+    pub size_grade: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     pub is_deleted: bool,
@@ -155,6 +191,38 @@ pub struct CreateBeanRequest {
     pub producer: Option<String>,
     #[serde(default)]
     pub altitude: Option<String>,
+    #[serde(default)]
+    pub country: Option<String>,
+    #[serde(default)]
+    pub variety: Option<String>,
+    #[serde(default)]
+    pub process: Option<String>,
+    #[serde(default)]
+    pub crop_lot_id: Option<String>,
+    #[serde(default)]
+    pub crop_year: Option<String>,
+    #[serde(default)]
+    pub harvest_date: Option<String>,
+    #[serde(default)]
+    pub roaster_type: Option<String>,
+    #[serde(default)]
+    pub roast_lot_id: Option<String>,
+    #[serde(default)]
+    pub roast_duration: Option<String>,
+    #[serde(default)]
+    pub roast_color: Option<String>,
+    #[serde(default)]
+    pub moisture: Option<String>,
+    #[serde(default)]
+    pub bulk_density: Option<String>,
+    #[serde(default)]
+    pub true_density: Option<String>,
+    #[serde(default)]
+    pub avg_bean_diameter: Option<String>,
+    #[serde(default)]
+    pub screen_size: Option<String>,
+    #[serde(default)]
+    pub size_grade: Option<String>,
 }
 
 /// Payload for updating a [`Bean`].
@@ -195,6 +263,38 @@ pub struct UpdateBeanRequest {
     pub producer: Option<String>,
     #[serde(default)]
     pub altitude: Option<String>,
+    #[serde(default)]
+    pub country: Option<String>,
+    #[serde(default)]
+    pub variety: Option<String>,
+    #[serde(default)]
+    pub process: Option<String>,
+    #[serde(default)]
+    pub crop_lot_id: Option<String>,
+    #[serde(default)]
+    pub crop_year: Option<String>,
+    #[serde(default)]
+    pub harvest_date: Option<String>,
+    #[serde(default)]
+    pub roaster_type: Option<String>,
+    #[serde(default)]
+    pub roast_lot_id: Option<String>,
+    #[serde(default)]
+    pub roast_duration: Option<String>,
+    #[serde(default)]
+    pub roast_color: Option<String>,
+    #[serde(default)]
+    pub moisture: Option<String>,
+    #[serde(default)]
+    pub bulk_density: Option<String>,
+    #[serde(default)]
+    pub true_density: Option<String>,
+    #[serde(default)]
+    pub avg_bean_diameter: Option<String>,
+    #[serde(default)]
+    pub screen_size: Option<String>,
+    #[serde(default)]
+    pub size_grade: Option<String>,
 }
 
 fn normalize_blend_components(
@@ -241,6 +341,22 @@ impl Bean {
             washing_station: normalize_optional(req.washing_station),
             producer: normalize_optional(req.producer),
             altitude: normalize_optional(req.altitude),
+            country: normalize_optional(req.country),
+            variety: normalize_optional(req.variety),
+            process: normalize_optional(req.process),
+            crop_lot_id: normalize_optional(req.crop_lot_id),
+            crop_year: normalize_optional(req.crop_year),
+            harvest_date: normalize_optional(req.harvest_date),
+            roaster_type: normalize_optional(req.roaster_type),
+            roast_lot_id: normalize_optional(req.roast_lot_id),
+            roast_duration: normalize_optional(req.roast_duration),
+            roast_color: normalize_optional(req.roast_color),
+            moisture: normalize_optional(req.moisture),
+            bulk_density: normalize_optional(req.bulk_density),
+            true_density: normalize_optional(req.true_density),
+            avg_bean_diameter: normalize_optional(req.avg_bean_diameter),
+            screen_size: normalize_optional(req.screen_size),
+            size_grade: normalize_optional(req.size_grade),
             created_at: now,
             updated_at: now,
             is_deleted: false,
@@ -276,6 +392,22 @@ impl Bean {
         candidate.washing_station = normalize_optional(req.washing_station);
         candidate.producer = normalize_optional(req.producer);
         candidate.altitude = normalize_optional(req.altitude);
+        candidate.country = normalize_optional(req.country);
+        candidate.variety = normalize_optional(req.variety);
+        candidate.process = normalize_optional(req.process);
+        candidate.crop_lot_id = normalize_optional(req.crop_lot_id);
+        candidate.crop_year = normalize_optional(req.crop_year);
+        candidate.harvest_date = normalize_optional(req.harvest_date);
+        candidate.roaster_type = normalize_optional(req.roaster_type);
+        candidate.roast_lot_id = normalize_optional(req.roast_lot_id);
+        candidate.roast_duration = normalize_optional(req.roast_duration);
+        candidate.roast_color = normalize_optional(req.roast_color);
+        candidate.moisture = normalize_optional(req.moisture);
+        candidate.bulk_density = normalize_optional(req.bulk_density);
+        candidate.true_density = normalize_optional(req.true_density);
+        candidate.avg_bean_diameter = normalize_optional(req.avg_bean_diameter);
+        candidate.screen_size = normalize_optional(req.screen_size);
+        candidate.size_grade = normalize_optional(req.size_grade);
         candidate.updated_at = now;
         candidate.validate()?;
         *self = candidate;
@@ -289,6 +421,9 @@ impl Bean {
         }
         if let Some(ref date_str) = self.recommended_degassing_date {
             validate_iso_date("bean.recommended_degassing_date", date_str)?;
+        }
+        if let Some(ref date_str) = self.harvest_date {
+            validate_iso_date("bean.harvest_date", date_str)?;
         }
         validate_rating("bean.acidity", self.acidity)?;
         validate_rating("bean.body", self.body)?;
@@ -331,6 +466,22 @@ impl Bean {
             washing_station: self.washing_station.clone(),
             producer: self.producer.clone(),
             altitude: self.altitude.clone(),
+            country: self.country.clone(),
+            variety: self.variety.clone(),
+            process: self.process.clone(),
+            crop_lot_id: self.crop_lot_id.clone(),
+            crop_year: self.crop_year.clone(),
+            harvest_date: self.harvest_date.clone(),
+            roaster_type: self.roaster_type.clone(),
+            roast_lot_id: self.roast_lot_id.clone(),
+            roast_duration: self.roast_duration.clone(),
+            roast_color: self.roast_color.clone(),
+            moisture: self.moisture.clone(),
+            bulk_density: self.bulk_density.clone(),
+            true_density: self.true_density.clone(),
+            avg_bean_diameter: self.avg_bean_diameter.clone(),
+            screen_size: self.screen_size.clone(),
+            size_grade: self.size_grade.clone(),
         }
     }
 
@@ -359,6 +510,22 @@ impl Bean {
             || self.washing_station.is_some()
             || self.producer.is_some()
             || self.altitude.is_some()
+            || self.country.is_some()
+            || self.variety.is_some()
+            || self.process.is_some()
+            || self.crop_lot_id.is_some()
+            || self.crop_year.is_some()
+            || self.harvest_date.is_some()
+            || self.roaster_type.is_some()
+            || self.roast_lot_id.is_some()
+            || self.roast_duration.is_some()
+            || self.roast_color.is_some()
+            || self.moisture.is_some()
+            || self.bulk_density.is_some()
+            || self.true_density.is_some()
+            || self.avg_bean_diameter.is_some()
+            || self.screen_size.is_some()
+            || self.size_grade.is_some()
             || self.acidity.is_some()
             || self.body.is_some()
             || self.fermentation.is_some()

@@ -32,7 +32,7 @@ pub fn run() {
             let secrets = Arc::new(PlatformSecretStore::new(&data_dir));
             let sync = Arc::new(SyncManager::new(
                 Arc::clone(&repo),
-                secrets,
+                Arc::clone(&secrets) as Arc<dyn cofestory_storage::SecretStore>,
                 GoogleOAuthEndpoints::default(),
             ));
             let sync_warm = Arc::clone(&sync);
@@ -109,6 +109,8 @@ pub fn run() {
             commands::disconnect_google_drive,
             commands::approve_quota_override,
             commands::open_external_url,
+            commands::get_user_preferences,
+            commands::save_user_preferences,
         ]);
 
     if let Err(err) = builder.run(tauri::generate_context!()) {
@@ -150,7 +152,7 @@ mod tests {
         let secrets = Arc::new(cofestory_storage::MemorySecretStore::new());
         let sync = Arc::new(SyncManager::new(
             Arc::clone(&repo),
-            secrets,
+            Arc::clone(&secrets) as Arc<dyn cofestory_storage::SecretStore>,
             GoogleOAuthEndpoints::default(),
         ));
         let state = AppState::new(repo, sync);
@@ -181,7 +183,11 @@ mod tests {
                     switch_state: None,
                     switch_open_after_sec: None,
                     water_temp_c: None,
+                    flow_rate_g_per_sec: None,
+                    pour_method: None,
                 }],
+                description: None,
+                water_recommendation: None,
                 memo: None,
             })
             .await
@@ -259,7 +265,11 @@ mod tests {
                 switch_state: None,
                 switch_open_after_sec: None,
                 water_temp_c: None,
+                flow_rate_g_per_sec: None,
+                pour_method: None,
             }],
+            description: None,
+            water_recommendation: None,
             memo: None,
         })
         .await

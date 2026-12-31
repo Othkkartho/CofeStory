@@ -41,6 +41,8 @@ mod tests {
             switch_state: None,
             switch_open_after_sec: None,
             water_temp_c: None,
+            flow_rate_g_per_sec: None,
+            pour_method: None,
         }
     }
 
@@ -80,6 +82,8 @@ mod tests {
                 simple_pour(4, 75.0, 5),
             ],
             memo: Some("4:6 hybrid".to_string()),
+            description: None,
+            water_recommendation: None,
         }
     }
 
@@ -157,6 +161,8 @@ mod tests {
                     total_time_max_sec: None,
                     pours: recipe.pours.clone(),
                     memo: Some("Updated".to_string()),
+                    description: None,
+                    water_recommendation: None,
                 },
             )
             .await
@@ -192,6 +198,7 @@ mod tests {
                 washing_station: Some("Worka".to_string()),
                 producer: Some("Smallholders".to_string()),
                 altitude: Some("2100m".to_string()),
+                ..CreateBeanRequest::default()
             })
             .await
             .unwrap();
@@ -1094,5 +1101,113 @@ mod tests {
         assert_eq!(imported.extraction_yield_percent, Some(20.27));
         assert_eq!(imported.scores.system, cofestory_core::ScoreSystem::Coe);
         assert_eq!(imported.scores.coe, Some(coe));
+    }
+
+    #[tokio::test]
+    async fn v030_migration_persists_recipe_bean_fields_and_preferences_across_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("v030_prefs.db");
+
+        {
+            let repo = SqliteRepository::connect_path(&db_path).await.unwrap();
+            let mut req = sample_recipe_req("Switch Flow");
+            req.description = Some("Clean immersion hybrid".to_string());
+            req.water_recommendation = Some(cofestory_core::WaterRecommendation {
+                kind: cofestory_core::WaterRecommendationKind::Blend,
+                value: "평창수 8 : 딥스 골드 2".to_string(),
+            });
+            req.pours[0].flow_rate_g_per_sec = Some(5.0);
+            req.pours[0].pour_method = Some(cofestory_core::PourMethod::Center);
+            let recipe = repo.create_recipe(req).await.unwrap();
+            assert_eq!(
+                recipe.description.as_deref(),
+                Some("Clean immersion hybrid")
+            );
+            assert_eq!(recipe.pours[0].flow_rate_g_per_sec, Some(5.0));
+
+            let bean = repo
+                .create_bean(CreateBeanRequest {
+                    name: "Gesha Village".to_string(),
+                    country: Some("Ethiopia".to_string()),
+                    variety: Some("Gori Gesha".to_string()),
+                    process: Some("Natural".to_string()),
+                    crop_lot_id: Some("GV-2026-09".to_string()),
+                    crop_year: Some("2026".to_string()),
+                    harvest_date: Some("2026-01-15".to_string()),
+                    roaster_type: Some("Loring S15".to_string()),
+                    roast_lot_id: Some("RL-42".to_string()),
+                    roast_duration: Some("08:30".to_string()),
+                    roast_color: Some("Agtron 72".to_string()),
+                    moisture: Some("10.5%".to_string()),
+                    bulk_density: Some("0.70".to_string()),
+                    true_density: Some("1.21".to_string()),
+                    avg_bean_diameter: Some("6.5mm".to_string()),
+                    screen_size: Some("15/16".to_string()),
+                    size_grade: Some("G1".to_string()),
+                    ..CreateBeanRequest::default()
+                })
+                .await
+                .unwrap();
+            assert_eq!(bean.country.as_deref(), Some("Ethiopia"));
+
+            let mut prefs = cofestory_core::UserPreferences::default();
+            prefs.bean_fields.crop_lot_id = true;
+            prefs.bean_fields.quality_roast_color = true;
+            prefs.bean_filter.search_q = "gesha".to_string();
+            prefs.bean_filter.list_filter = "all".to_string();
+            repo.save_user_preferences(&prefs).await.unwrap();
+        }
+
+        // Reconnect from scratch to simulate full app/server restart
+        let repo2 = SqliteRepository::connect_path(&db_path).await.unwrap();
+        let recipes = repo2.list_recipes().await.unwrap();
+        assert_eq!(recipes.len(), 1);
+        assert_eq!(
+            recipes[0].description.as_deref(),
+            Some("Clean immersion hybrid")
+        );
+        assert_eq!(
+            recipes[0]
+                .water_recommendation
+                .as_ref()
+                .map(|w| w.formatted())
+                .as_deref(),
+            Some("평창수 8 : 딥스 골드 2")
+        );
+        assert_eq!(recipes[0].pours[0].flow_rate_g_per_sec, Some(5.0));
+        assert_eq!(
+            recipes[0].pours[0].pour_method,
+            Some(cofestory_core::PourMethod::Center)
+        );
+
+        let beans = repo2.list_beans().await.unwrap();
+        assert_eq!(beans.len(), 1);
+        assert_eq!(beans[0].country.as_deref(), Some("Ethiopia"));
+        assert_eq!(beans[0].variety.as_deref(), Some("Gori Gesha"));
+        assert_eq!(beans[0].crop_lot_id.as_deref(), Some("GV-2026-09"));
+        assert_eq!(beans[0].harvest_date.as_deref(), Some("2026-01-15"));
+        assert_eq!(beans[0].roaster_type.as_deref(), Some("Loring S15"));
+        assert_eq!(beans[0].roast_color.as_deref(), Some("Agtron 72"));
+        assert_eq!(beans[0].size_grade.as_deref(), Some("G1"));
+
+        let loaded_prefs = repo2.load_user_preferences().await.unwrap();
+        assert!(loaded_prefs.bean_fields.crop_lot_id);
+        assert!(loaded_prefs.bean_fields.quality_roast_color);
+        assert_eq!(loaded_prefs.bean_filter.search_q, "gesha");
+        assert_eq!(loaded_prefs.bean_filter.list_filter, "all");
+
+        // replace_snapshot must preserve user_preferences
+        let empty = cofestory_core::SyncSnapshot::empty(chrono::Utc::now());
+        repo2.replace_snapshot(&empty).await.unwrap();
+        assert!(repo2.list_beans().await.unwrap().is_empty());
+        assert_eq!(
+            repo2
+                .load_user_preferences()
+                .await
+                .unwrap()
+                .bean_filter
+                .search_q,
+            "gesha"
+        );
     }
 }

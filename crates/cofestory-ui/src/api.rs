@@ -4,7 +4,7 @@ use cofestory_core::{
     EquipmentKind, GoogleDriveAuthStatus, HealthStatus, NoteFilter, QuotaOverrideRequest, Recipe,
     Roastery, SaveGoogleCredentialsRequest, ScoreSystem, SyncOverviewDto, SyncResultDto,
     SyncSnapshot, UpdateBeanRequest, UpdateCuppingNoteRequest, UpdateEquipmentRequest,
-    UpdateRecipeRequest, UpdateRoasteryRequest, UpdateSyncSettingsRequest,
+    UpdateRecipeRequest, UpdateRoasteryRequest, UpdateSyncSettingsRequest, UserPreferences,
 };
 use serde::Serialize;
 use uuid::Uuid;
@@ -598,6 +598,35 @@ impl ApiClient {
                     req: &'a QuotaOverrideRequest,
                 }
                 tauri_invoke("approve_quota_override", &Args { req }).await
+            }
+        }
+    }
+
+    pub async fn get_user_preferences(&self) -> Result<UserPreferences, String> {
+        match &self.mode {
+            #[cfg(not(feature = "tauri"))]
+            ApiMode::WebRelative => http_get("/api/preferences").await,
+            ApiMode::RemoteHttp(base) => http_get(&join_url(base, "/api/preferences")).await,
+            #[cfg(feature = "tauri")]
+            ApiMode::TauriLocal => tauri_invoke("get_user_preferences", &EmptyArgs {}).await,
+        }
+    }
+
+    pub async fn save_user_preferences(
+        &self,
+        prefs: &UserPreferences,
+    ) -> Result<UserPreferences, String> {
+        match &self.mode {
+            #[cfg(not(feature = "tauri"))]
+            ApiMode::WebRelative => http_put("/api/preferences", prefs).await,
+            ApiMode::RemoteHttp(base) => http_put(&join_url(base, "/api/preferences"), prefs).await,
+            #[cfg(feature = "tauri")]
+            ApiMode::TauriLocal => {
+                #[derive(Serialize)]
+                struct Args<'a> {
+                    prefs: &'a UserPreferences,
+                }
+                tauri_invoke("save_user_preferences", &Args { prefs }).await
             }
         }
     }

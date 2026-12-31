@@ -10,12 +10,9 @@ use tracing_subscriber::EnvFilter;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| EnvFilter::new("cofestory_server=info,tower_http=info")),
-        )
-        .init();
+    let env_filter = EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| EnvFilter::new("cofestory_server=info,tower_http=info"));
+    tracing_subscriber::fmt().with_env_filter(env_filter).init();
 
     let server_mode = ServerMode::from_env().map_err(anyhow::Error::msg)?;
     let bind_raw = std::env::var("COFESTORY_BIND").unwrap_or_else(|_| "0.0.0.0:3000".to_string());
@@ -44,7 +41,7 @@ async fn main() -> anyhow::Result<()> {
     let secrets = Arc::new(PlatformSecretStore::new(data_dir));
     let sync = Arc::new(SyncManager::new(
         Arc::clone(&repo),
-        secrets,
+        Arc::clone(&secrets) as Arc<dyn cofestory_storage::SecretStore>,
         GoogleOAuthEndpoints::default(),
     ));
 
