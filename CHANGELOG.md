@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.2] - 2026-12-31
+
+### Fixed
+- **Internal Network (LAN / NAS) HTTP Access for MCP & AI Endpoints**: `/mcp` and `/api/ai/v1/*` now allow plain HTTP requests from loopback (`localhost`, `*.localhost`, `127.0.0.0/8`, `::1`), RFC 1918 private IPv4 (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`), link-local (`169.254.0.0/16`, `fe80::/10`), CGNAT/Tailscale (`100.64.0.0/10`), IPv6 ULA (`fc00::/7`), IPv4-mapped private IPv6, single-label internal hostnames (e.g., `nas`, `synology`), and local suffixes (`.local`, `.lan`, `.home`, `.home.arpa`, `.internal`, `.localdomain`). Public domains and public IPs continue to require HTTPS (`426 Upgrade Required`), and Bearer token enforcement remains active whenever configured.
+- **Dynamic NAS/LAN Origin in Server Runtime & OpenAPI**: `/api/ai/config` (`runtime.local_mcp_url`) and `/api/openapi.json` now reflect the incoming `Host` header (using `http://` for local/private hosts over HTTP) instead of hardcoding `127.0.0.1` or assuming `https://`.
+- **PC Client AI Settings Snippets**: the `PC 클라이언트` tab now derives the endpoint URL from `RemoteHttp`, server runtime URL, or `window.location.origin`, updates the bridge copy for server/NAS mode, includes `Authorization: Bearer <YOUR_COFESTORY_API_TOKEN>` when a Bearer token is configured, and provides `npx -y mcp-remote ... --allow-http` bridge snippets for Claude Desktop and ChatGPT Desktop when connected to a NAS/server.
+
 ## [0.4.1] - 2026-12-31
 
 ### Fixed
