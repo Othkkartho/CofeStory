@@ -161,7 +161,7 @@ jobs:
       - name: Create or update GitHub Release
         uses: softprops/action-gh-release@v3
         with:
-          tag_name: ${{ needs.prepare_release.outputs.tag }}
-          name: CofeStory ${{ needs.prepare_release.outputs.tag }}
+          tag_name: ${{ needs.prepare-release.outputs.tag }}
+          name: CofeStory ${{ needs.prepare-release.outputs.tag }}
           generate_release_notes: true
           files: release-assets/*
