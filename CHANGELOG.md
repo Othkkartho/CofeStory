@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.1] - 2026-12-31
+
+### Fixed
+- **Static Linux (`musl`) Server Binary**: switched `cofestory-server` Linux builds in CI, Release, and Docker to a fully static `x86_64-unknown-linux-musl` binary (`+crt-static`) with `ring` replacing `aws-lc-rs`/`aws-lc-sys` (`rustls` + `tokio-rustls`). Fixes runtime failures such as `GLIBC_2.38 not found` on older Linux distributions and NAS environments.
+- **CI/CD Zero Node 20 Warnings**: upgraded GitHub Actions to current Node 24 / composite releases (`actions/checkout@v7`, `actions/upload-artifact@v7`, `actions/download-artifact@v8`, `softprops/action-gh-release@v3`, and `taiki-e/install-action@v2` replacing `jetli/trunk-action@v0.4.0`).
+- **Docker Base Images**: upgraded `docker/Dockerfile` from Debian Bookworm to `rust:1-alpine` (builder) and `alpine:3` (runtime).
+- **WASM-only UI Dependency Warnings**: moved `console_error_panic_hook` and `gloo-timers` under `[target.'cfg(target_arch = "wasm32")'.dependencies]` in `crates/cofestory-ui/Cargo.toml` to eliminate `unused_dependencies` warnings on host targets.
+
+### Changed
+- Upgraded `rand` (`0.8` → `0.9`) and updated compatible crates in `Cargo.lock` to their latest releases while keeping zero `openssl-sys`/`native-tls`/`aws-lc-sys` dependencies.
+
 ## [0.4.0] - 2026-12-31
 
 ### Added

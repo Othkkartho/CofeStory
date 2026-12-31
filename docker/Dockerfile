@@ -1,34 +1,32 @@
-# Stage 1: Build WASM frontend and Axum server binary
-FROM rust:1-bookworm AS builder
+# Stage 1: Build WASM frontend and fully static musl Axum server binary
+FROM rust:1-alpine AS builder
 
 WORKDIR /app
 
-RUN apt-get update && \
-    apt-get install -y --no-install-recommends pkg-config libssl-dev && \
-    rm -rf /var/lib/apt/lists/* && \
+RUN apk add --no-cache musl-dev build-base && \
     rustup target add wasm32-unknown-unknown && \
     cargo install trunk --locked
 
+COPY .cargo ./.cargo
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
 
 # Build Leptos CSR WASM assets (web mode) so rust-embed bundles them into cofestory-server
 RUN cd crates/cofestory-ui && trunk build --release --no-default-features --features web
 
-# Build cofestory-server release binary
-RUN cargo build --release -p cofestory-server
+# Build static cofestory-server release binary (musl, no glibc dependency)
+RUN RUSTFLAGS="-C target-feature=+crt-static" cargo build --release -p cofestory-server
 
-# Stage 2: Minimal runtime image
-FROM debian:bookworm-slim AS runtime
+# Stage 2: Minimal Alpine runtime image
+FROM alpine:3 AS runtime
 
-RUN apt-get update && \
-    apt-get install -y --no-install-recommends ca-certificates curl && \
-    rm -rf /var/lib/apt/lists/* && \
-    useradd --system --create-home --home-dir /data --shell /usr/sbin/nologin cofestory
+RUN apk add --no-cache ca-certificates curl && \
+    adduser -S -D -H -h /data cofestory && \
+    mkdir -p /data && \
+    chown -R cofestory:cofestory /data
 
 WORKDIR /data
 COPY --from=builder /app/target/release/cofestory-server /usr/local/bin/cofestory-server
-RUN chown -R cofestory:cofestory /data
 
 USER cofestory
 
