@@ -2,8 +2,8 @@ use chrono::NaiveDate;
 use cofestory_core::{
     Bean, BeanFieldConfig, BeanFilterState, BeanSortBy, BeanType, BlendComponent,
     CreateBeanRequest, CreateEquipmentRequest, DripperShape, EquipmentItem, EquipmentKind,
-    FilterShape, RoastLevel, Roastery, UpdateBeanRequest, UpdateEquipmentRequest, UserPreferences,
-    reorder_custom_ids, sort_beans,
+    FilterShape, GrinderCalibrationPoint, GrinderClickCalibration, RoastLevel, Roastery,
+    UpdateBeanRequest, UpdateEquipmentRequest, UserPreferences, reorder_custom_ids, sort_beans,
 };
 use leptos::prelude::*;
 use uuid::Uuid;
@@ -13,6 +13,58 @@ use crate::components::confirm_dialog::ConfirmDialog;
 use crate::components::date_input::DateInput;
 use crate::components::info_tip::InfoTip;
 use crate::components::roastery_combobox::RoasteryComboBox;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BeanFieldCategory {
+    Crop,
+    Roast,
+    Quality,
+    Description,
+}
+
+impl BeanFieldCategory {
+    const fn title_ko(self) -> &'static str {
+        match self {
+            Self::Crop => "생두 · 산지 정보 (Crop Info)",
+            Self::Roast => "로스팅 정보 (Roast Info)",
+            Self::Quality => "원두 품질 지표 (Bean Qualities)",
+            Self::Description => "설명 · 메모 (Description)",
+        }
+    }
+}
+
+fn has_any_bean_crop_visible(bf: &BeanFieldConfig) -> bool {
+    bf.crop_country
+        || bf.crop_region
+        || bf.crop_farm_producer
+        || bf.crop_variety
+        || bf.crop_process
+        || bf.crop_altitude
+        || bf.crop_lot_id
+        || bf.crop_year
+        || bf.crop_harvest_date
+}
+
+fn has_any_bean_roast_visible(bf: &BeanFieldConfig) -> bool {
+    bf.roast_date
+        || bf.roast_roaster_name
+        || bf.roast_roaster_type
+        || bf.roast_level
+        || bf.roast_lot_id
+        || bf.roast_duration
+        || bf.roast_recommended_degassing_date
+}
+
+fn has_any_bean_quality_visible(bf: &BeanFieldConfig) -> bool {
+    bf.quality_roaster_indicators
+        || bf.quality_roast_color
+        || bf.quality_moisture
+        || bf.quality_bulk_density
+        || bf.quality_true_density
+        || bf.quality_avg_bean_diameter
+        || bf.quality_screen_size
+        || bf.quality_size_grade
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BeanListFilter {
@@ -148,8 +200,22 @@ pub fn EquipmentView(
     let is_switch = RwSignal::new(false);
     let dripper_shape = RwSignal::new(String::new());
     let filter_shape = RwSignal::new(String::new());
+    let max_clicks_str = RwSignal::new(String::new());
+    let cal_c1 = RwSignal::new(String::new());
+    let cal_m1 = RwSignal::new(String::new());
+    let cal_c2 = RwSignal::new(String::new());
+    let cal_m2 = RwSignal::new(String::new());
+    let cal_c3 = RwSignal::new(String::new());
+    let cal_m3 = RwSignal::new(String::new());
     let memo = RwSignal::new(String::new());
     let saving = RwSignal::new(false);
+
+    // Grinder detail modal & interactive click <-> micron calculator state
+    let detail_grinder = RwSignal::new(Option::<EquipmentItem>::None);
+    let grinder_detail_dialog_ref = NodeRef::<leptos::html::Dialog>::new();
+    let calc_click_str = RwSignal::new(String::new());
+    let calc_micron_str = RwSignal::new(String::new());
+    let calc_exact_info = RwSignal::new(Option::<(f64, u32, u32, bool)>::None);
 
     let (confirm_open, set_confirm_open) = signal(false);
     let (confirm_title, set_confirm_title) = signal(String::new());
@@ -163,11 +229,122 @@ pub fn EquipmentView(
         is_switch.set(false);
         dripper_shape.set(String::new());
         filter_shape.set(String::new());
+        max_clicks_str.set(String::new());
+        cal_c1.set(String::new());
+        cal_m1.set(String::new());
+        cal_c2.set(String::new());
+        cal_m2.set(String::new());
+        cal_c3.set(String::new());
+        cal_m3.set(String::new());
         memo.set(String::new());
         #[cfg(target_arch = "wasm32")]
         if let Some(form) = form_ref.get_untracked() {
             form.reset();
         }
+    };
+
+    let populate_eq_form = move |item: EquipmentItem| {
+        editing_id.set(Some(item.id));
+        kind.set(item.kind);
+        name.set(item.name);
+        is_switch.set(item.is_switch);
+        dripper_shape.set(
+            item.dripper_shape
+                .map(|s| s.as_str().to_string())
+                .unwrap_or_default(),
+        );
+        filter_shape.set(
+            item.filter_shape
+                .map(|s| s.as_str().to_string())
+                .unwrap_or_default(),
+        );
+        if let Some(cal) = item.grinder_calibration {
+            max_clicks_str.set(cal.max_clicks.map(|v| v.to_string()).unwrap_or_default());
+            let mut pts = cal.calibration_points;
+            pts.sort_by_key(|p| p.click);
+            if let Some(p0) = pts.first() {
+                cal_c1.set(p0.click.to_string());
+                cal_m1.set(p0.micron.to_string());
+            } else {
+                cal_c1.set(String::new());
+                cal_m1.set(String::new());
+            }
+            if let Some(p1) = pts.get(1) {
+                cal_c2.set(p1.click.to_string());
+                cal_m2.set(p1.micron.to_string());
+            } else {
+                cal_c2.set(String::new());
+                cal_m2.set(String::new());
+            }
+            if let Some(p2) = pts.get(2) {
+                cal_c3.set(p2.click.to_string());
+                cal_m3.set(p2.micron.to_string());
+            } else {
+                cal_c3.set(String::new());
+                cal_m3.set(String::new());
+            }
+        } else {
+            max_clicks_str.set(String::new());
+            cal_c1.set(String::new());
+            cal_m1.set(String::new());
+            cal_c2.set(String::new());
+            cal_m2.set(String::new());
+            cal_c3.set(String::new());
+            cal_m3.set(String::new());
+        }
+        memo.set(item.memo.unwrap_or_default());
+    };
+
+    let open_grinder_detail = move |item: EquipmentItem| {
+        if let Some(ref cal) = item.grinder_calibration
+            && cal.is_calculable()
+        {
+            let mut pts = cal.calibration_points.clone();
+            pts.sort_by_key(|p| p.click);
+            let initial_click = pts.get(1).map(|p| p.click).unwrap_or(0);
+            calc_click_str.set(initial_click.to_string());
+            calc_micron_str.set(
+                cal.micron_for_click_rounded(initial_click)
+                    .map(|m| m.to_string())
+                    .unwrap_or_default(),
+            );
+        } else {
+            calc_click_str.set("0".to_string());
+            calc_micron_str.set(String::new());
+        }
+        calc_exact_info.set(None);
+        detail_grinder.set(Some(item));
+        if let Some(el) = grinder_detail_dialog_ref.get() {
+            #[cfg(target_arch = "wasm32")]
+            {
+                let dialog: &web_sys::HtmlDialogElement = &el;
+                let _ = dialog.set_attribute("closedby", "any");
+                if !dialog.open() {
+                    let _ = dialog.show_modal();
+                }
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let _ = el;
+            }
+        }
+    };
+
+    let close_grinder_detail = move || {
+        if let Some(el) = grinder_detail_dialog_ref.get() {
+            #[cfg(target_arch = "wasm32")]
+            {
+                let dialog: &web_sys::HtmlDialogElement = &el;
+                if dialog.open() {
+                    dialog.close();
+                }
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let _ = el;
+            }
+        }
+        detail_grinder.set(None);
     };
 
     let handle_submit = move |ev: leptos::ev::SubmitEvent| {
@@ -200,6 +377,86 @@ pub fn EquipmentView(
         } else {
             None
         };
+        let grinder_calibration = if k == EquipmentKind::Grinder {
+            let max_raw = max_clicks_str.get_untracked();
+            let raw_pairs = [
+                (cal_c1.get_untracked(), cal_m1.get_untracked()),
+                (cal_c2.get_untracked(), cal_m2.get_untracked()),
+                (cal_c3.get_untracked(), cal_m3.get_untracked()),
+            ];
+            let any_point = raw_pairs
+                .iter()
+                .any(|(c, m)| !c.trim().is_empty() || !m.trim().is_empty());
+            let max_opt = if max_raw.trim().is_empty() {
+                None
+            } else {
+                match max_raw.trim().parse::<u32>() {
+                    Ok(v) if v >= 1 => Some(v),
+                    _ => {
+                        on_notify
+                            .run(("최대 클릭 수는 1 이상의 정수여야 합니다.".to_string(), true));
+                        return;
+                    }
+                }
+            };
+            if max_opt.is_none() && !any_point {
+                None
+            } else if !any_point {
+                Some(GrinderClickCalibration {
+                    max_clicks: max_opt,
+                    calibration_points: Vec::new(),
+                })
+            } else {
+                let Some(max_c) = max_opt else {
+                    on_notify.run((
+                        "기준점을 입력할 때 최대 클릭 수도 함께 입력해 주세요.".to_string(),
+                        true,
+                    ));
+                    return;
+                };
+                let mut pts = Vec::with_capacity(3);
+                for (i, (c_raw, m_raw)) in raw_pairs.iter().enumerate() {
+                    if c_raw.trim().is_empty() || m_raw.trim().is_empty() {
+                        on_notify.run((
+                            "캘리브레이션을 저장하려면 기준점 3개의 클릭 수와 마이크론을 모두 입력해 주세요."
+                                .to_string(),
+                            true,
+                        ));
+                        return;
+                    }
+                    let Ok(click) = c_raw.trim().parse::<u32>() else {
+                        on_notify.run((
+                            format!("기준점 {}의 클릭 수는 0 이상의 정수여야 합니다.", i + 1),
+                            true,
+                        ));
+                        return;
+                    };
+                    let Ok(micron) = m_raw.trim().parse::<u32>() else {
+                        on_notify.run((
+                            format!("기준점 {}의 마이크론은 0 이상의 정수여야 합니다.", i + 1),
+                            true,
+                        ));
+                        return;
+                    };
+                    pts.push(GrinderCalibrationPoint { click, micron });
+                }
+                let cal = GrinderClickCalibration {
+                    max_clicks: Some(max_c),
+                    calibration_points: pts,
+                };
+                if cal.validate().is_err() {
+                    on_notify.run((
+                        "기준점 3개의 클릭 수는 서로 다르고 최대 클릭 수 이하여야 하며, 클릭 수가 커질수록 마이크론도 커져야 합니다."
+                            .to_string(),
+                        true,
+                    ));
+                    return;
+                }
+                cal.normalized()
+            }
+        } else {
+            None
+        };
         let memo_opt = non_empty(memo.get_untracked());
         let target = editing_id.get_untracked();
         let client = api.get_untracked();
@@ -214,6 +471,7 @@ pub fn EquipmentView(
                         is_switch: sw,
                         dripper_shape: d_shape,
                         filter_shape: f_shape,
+                        grinder_calibration,
                         memo: memo_opt,
                     })
                     .await
@@ -227,6 +485,7 @@ pub fn EquipmentView(
                             is_switch: sw,
                             dripper_shape: d_shape,
                             filter_shape: f_shape,
+                            grinder_calibration,
                             memo: memo_opt,
                         },
                     )
@@ -510,9 +769,22 @@ pub fn EquipmentView(
                                     {items
                                         .into_iter()
                                         .map(|item| {
+                                            let detail_item = item.clone();
                                             let edit_item = item.clone();
                                             let del_id = item.id;
                                             let del_name = item.name.clone();
+                                            let is_grinder = item.kind == EquipmentKind::Grinder;
+                                            let cal_chip = if is_grinder {
+                                                item.grinder_calibration.as_ref().and_then(|c| {
+                                                    if c.is_calculable() {
+                                                        c.max_clicks.map(|max_c| (format!("최대 {max_c}클릭 · 캘리브레이션됨"), true))
+                                                    } else {
+                                                        c.max_clicks.map(|max_c| (format!("최대 {max_c}클릭"), false))
+                                                    }
+                                                })
+                                            } else {
+                                                None
+                                            };
                                             view! {
                                                 <article class="card stack" style="gap: 0.65rem;">
                                                     <div class="metric-strip">
@@ -526,22 +798,28 @@ pub fn EquipmentView(
                                                         {item.is_switch.then(|| view! {
                                                             <span class="metric-chip warn">"스위치"</span>
                                                         })}
+                                                        {cal_chip.map(|(txt, ready)| view! {
+                                                            <span class=if ready { "metric-chip positive" } else { "metric-chip" }>{txt}</span>
+                                                        })}
                                                     </div>
                                                     <h3 class="card-title">{item.name}</h3>
                                                     {item.memo.map(|m| view! { <p class="card-meta" style="margin: 0;">{m}</p> })}
                                                     <div class="row" style="margin-block-start: auto;">
+                                                        {is_grinder.then(|| view! {
+                                                            <button
+                                                                type="button"
+                                                                class="btn btn-sm btn-primary"
+                                                                on:click=move |_| open_grinder_detail(detail_item.clone())
+                                                            >
+                                                                "자세히 보기"
+                                                            </button>
+                                                        })}
                                                         <button
                                                             type="button"
                                                             class="btn btn-sm"
                                                             on:click=move |_| {
                                                                 on_clear_notify.run(());
-                                                                editing_id.set(Some(edit_item.id));
-                                                                kind.set(edit_item.kind);
-                                                                name.set(edit_item.name.clone());
-                                                                is_switch.set(edit_item.is_switch);
-                                                                dripper_shape.set(edit_item.dripper_shape.map(|s| s.as_str().to_string()).unwrap_or_default());
-                                                                filter_shape.set(edit_item.filter_shape.map(|s| s.as_str().to_string()).unwrap_or_default());
-                                                                memo.set(edit_item.memo.clone().unwrap_or_default());
+                                                                populate_eq_form(edit_item.clone());
                                                                 show_form.set(true);
                                                             }
                                                         >
@@ -674,6 +952,63 @@ pub fn EquipmentView(
                         </div>
                     </div>
 
+                    <Show when=move || kind.get() == EquipmentKind::Grinder>
+                        <div class="sub-panel stack" style="gap: 0.7rem;">
+                            <div class="stack" style="gap: 0.15rem;">
+                                <strong>"클릭 · 마이크론 캘리브레이션 (선택)"</strong>
+                                <span class="hint">"최대 클릭 수와 3개의 (클릭 수, 마이크론) 기준점을 입력하면 자세히 보기에서 클릭↔마이크론을 양방향으로 역산할 수 있습니다. 입력하지 않아도 저장됩니다."</span>
+                            </div>
+                            <div class="field" style="max-width: 220px;">
+                                <label for="eq-grinder-max-clicks">"최대 클릭 수"</label>
+                                <input
+                                    id="eq-grinder-max-clicks"
+                                    type="number"
+                                    autocomplete="off"
+                                    min="1"
+                                    step="1"
+                                    placeholder="예: 60"
+                                    prop:value=move || max_clicks_str.get()
+                                    on:input=move |ev| max_clicks_str.set(event_target_value(&ev))
+                                />
+                            </div>
+                            <div class="grinder-cal-grid">
+                                <div class="grinder-cal-row">
+                                    <span class="grinder-cal-label">"기준점 1"</span>
+                                    <div class="field">
+                                        <label for="eq-cal-c1">"클릭 수"</label>
+                                        <input id="eq-cal-c1" type="number" autocomplete="off" min="0" step="1" placeholder="예: 10" prop:value=move || cal_c1.get() on:input=move |ev| cal_c1.set(event_target_value(&ev)) />
+                                    </div>
+                                    <div class="field">
+                                        <label for="eq-cal-m1">"마이크론 (µm)"</label>
+                                        <input id="eq-cal-m1" type="number" autocomplete="off" min="0" step="1" placeholder="예: 300" prop:value=move || cal_m1.get() on:input=move |ev| cal_m1.set(event_target_value(&ev)) />
+                                    </div>
+                                </div>
+                                <div class="grinder-cal-row">
+                                    <span class="grinder-cal-label">"기준점 2"</span>
+                                    <div class="field">
+                                        <label for="eq-cal-c2">"클릭 수"</label>
+                                        <input id="eq-cal-c2" type="number" autocomplete="off" min="0" step="1" placeholder="예: 25" prop:value=move || cal_c2.get() on:input=move |ev| cal_c2.set(event_target_value(&ev)) />
+                                    </div>
+                                    <div class="field">
+                                        <label for="eq-cal-m2">"마이크론 (µm)"</label>
+                                        <input id="eq-cal-m2" type="number" autocomplete="off" min="0" step="1" placeholder="예: 750" prop:value=move || cal_m2.get() on:input=move |ev| cal_m2.set(event_target_value(&ev)) />
+                                    </div>
+                                </div>
+                                <div class="grinder-cal-row">
+                                    <span class="grinder-cal-label">"기준점 3"</span>
+                                    <div class="field">
+                                        <label for="eq-cal-c3">"클릭 수"</label>
+                                        <input id="eq-cal-c3" type="number" autocomplete="off" min="0" step="1" placeholder="예: 40" prop:value=move || cal_c3.get() on:input=move |ev| cal_c3.set(event_target_value(&ev)) />
+                                    </div>
+                                    <div class="field">
+                                        <label for="eq-cal-m3">"마이크론 (µm)"</label>
+                                        <input id="eq-cal-m3" type="number" autocomplete="off" min="0" step="1" placeholder="예: 1200" prop:value=move || cal_m3.get() on:input=move |ev| cal_m3.set(event_target_value(&ev)) />
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    </Show>
+
                     <Show when=move || kind.get() == EquipmentKind::Dripper>
                         <label class="checkbox-inline" for="eq-is-switch">
                             <input
@@ -697,6 +1032,238 @@ pub fn EquipmentView(
                     </div>
                 </form>
             </Show>
+
+            <dialog
+                node_ref=grinder_detail_dialog_ref
+                class="confirm-dialog grinder-detail-dialog"
+                aria-labelledby="grinder-detail-title"
+                on:click=move |ev| {
+                    #[cfg(target_arch = "wasm32")]
+                    {
+                        use wasm_bindgen::JsCast;
+                        if let Some(target) = ev.target()
+                            && let Some(dlg) = grinder_detail_dialog_ref.get()
+                        {
+                            let dlg_el: &web_sys::Element = dlg.as_ref();
+                            if target.dyn_ref::<web_sys::Element>() == Some(dlg_el) {
+                                close_grinder_detail();
+                            }
+                        }
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    let _ = ev;
+                }
+                on:close=move |_| detail_grinder.set(None)
+            >
+                {move || detail_grinder.get().map(|item| {
+                    let edit_target = item.clone();
+                    let cal_opt = item.grinder_calibration.clone();
+                    let max_clicks = cal_opt.as_ref().and_then(|c| c.max_clicks);
+                    let is_calculable = cal_opt.as_ref().is_some_and(GrinderClickCalibration::is_calculable);
+                    let cal_for_click = cal_opt.clone();
+                    let cal_for_slider = cal_opt.clone();
+                    let cal_for_micron = cal_opt.clone();
+                    let range_chip = cal_opt.as_ref().and_then(|c| c.micron_range());
+                    let sorted_pts = cal_opt
+                        .as_ref()
+                        .filter(|c| c.is_calculable())
+                        .map(|c| {
+                            let mut pts = c.calibration_points.clone();
+                            pts.sort_by_key(|p| p.click);
+                            pts
+                        });
+
+                    let update_from_click = move |raw: String, cal_ref: &Option<GrinderClickCalibration>| {
+                        calc_click_str.set(raw.clone());
+                        calc_exact_info.set(None);
+                        if let Some(cal) = cal_ref.as_ref().filter(|c| c.is_calculable())
+                            && let Ok(c_val) = raw.trim().parse::<u32>()
+                            && let Some(m) = cal.micron_for_click_rounded(c_val)
+                        {
+                            calc_micron_str.set(m.to_string());
+                        } else {
+                            calc_micron_str.set(String::new());
+                        }
+                    };
+
+                    view! {
+                        <div class="row-between">
+                            <h1 id="grinder-detail-title">{item.name.clone()}</h1>
+                            <button type="button" class="btn btn-sm" on:click=move |_| close_grinder_detail()>
+                                "닫기"
+                            </button>
+                        </div>
+
+                        <div class="metric-strip">
+                            <span class="metric-chip">{item.kind.label_ko()}</span>
+                            {max_clicks.map(|mc| view! {
+                                <span class="metric-chip">{format!("최대 {mc}클릭")}</span>
+                            })}
+                            {range_chip.map(|(lo, hi)| view! {
+                                <span class="metric-chip positive">{format!("{lo} ~ {hi} µm")}</span>
+                            })}
+                        </div>
+
+                        {item.memo.map(|m| view! {
+                            <p class="card-meta" style="margin: 0;">{m}</p>
+                        })}
+
+                        <div class="sub-panel stack grinder-calc-panel">
+                            <strong>"클릭 ↔ 마이크론 변환"</strong>
+                            <div class="grinder-calc-grid">
+                                <div class="field">
+                                    <label for="grinder-calc-click">
+                                        {match max_clicks {
+                                            Some(mc) => format!("클릭 수 (0 ~ {mc})"),
+                                            None => "클릭 수".to_string(),
+                                        }}
+                                    </label>
+                                    <input
+                                        id="grinder-calc-click"
+                                        type="number"
+                                        autocomplete="off"
+                                        min="0"
+                                        max=max_clicks.map(|v| v.to_string())
+                                        step="1"
+                                        placeholder="예: 24"
+                                        prop:value=move || calc_click_str.get()
+                                        on:input=move |ev| {
+                                            let raw = event_target_value(&ev);
+                                            update_from_click(raw, &cal_for_click);
+                                        }
+                                    />
+                                    {max_clicks.map(|mc| view! {
+                                        <input
+                                            id="grinder-calc-slider"
+                                            class="grinder-calc-slider"
+                                            type="range"
+                                            min="0"
+                                            max=mc.to_string()
+                                            step="1"
+                                            aria-label="클릭 수 슬라이더"
+                                            prop:value=move || {
+                                                calc_click_str
+                                                    .get()
+                                                    .trim()
+                                                    .parse::<u32>()
+                                                    .map(|v| v.min(mc).to_string())
+                                                    .unwrap_or_else(|_| "0".to_string())
+                                            }
+                                            on:input=move |ev| {
+                                                let raw = event_target_value(&ev);
+                                                update_from_click(raw, &cal_for_slider);
+                                            }
+                                        />
+                                    })}
+                                </div>
+
+                                <div class="field">
+                                    <label for="grinder-calc-micron">"마이크론 (µm)"</label>
+                                    <input
+                                        id="grinder-calc-micron"
+                                        type="number"
+                                        autocomplete="off"
+                                        min="0"
+                                        step="1"
+                                        disabled=!is_calculable
+                                        placeholder=if is_calculable { "예: 700" } else { "캘리브레이션 필요" }
+                                        prop:value=move || calc_micron_str.get()
+                                        on:input=move |ev| {
+                                            let raw = event_target_value(&ev);
+                                            calc_micron_str.set(raw.clone());
+                                            if let Some(cal) = cal_for_micron.as_ref().filter(|c| c.is_calculable())
+                                                && let Ok(m_val) = raw.trim().parse::<f64>()
+                                                && m_val.is_finite()
+                                                && m_val >= 0.0
+                                                && let Some(matched) = cal.click_for_micron(m_val)
+                                            {
+                                                calc_click_str.set(matched.nearest_click.to_string());
+                                                calc_exact_info.set(Some((
+                                                    matched.exact_click,
+                                                    matched.nearest_click,
+                                                    matched.nearest_click_micron,
+                                                    matched.clamped,
+                                                )));
+                                            } else {
+                                                calc_exact_info.set(None);
+                                            }
+                                        }
+                                    />
+                                </div>
+                            </div>
+
+                            <div class="grinder-calc-result">
+                                {move || {
+                                    if !is_calculable {
+                                        return view! {
+                                            <div class="stack" style="gap: 0.2rem;">
+                                                <strong class="grinder-calc-result-main">"마이크론: —"</strong>
+                                                <span class="hint">"캘리브레이션이 설정되지 않아 마이크론이 계산되지 않습니다. '수정'에서 최대 클릭 수와 기준점 3개를 입력해 보세요."</span>
+                                            </div>
+                                        }.into_any();
+                                    }
+                                    if let Some((exact, nearest, near_m, clamped)) = calc_exact_info.get() {
+                                        view! {
+                                            <div class="stack" style="gap: 0.2rem;">
+                                                <strong class="grinder-calc-result-main">
+                                                    {format!("정확히 약 {exact:.1} 클릭 → 가장 가까운 {nearest} 클릭 ({near_m} µm)")}
+                                                </strong>
+                                                {clamped.then(|| view! {
+                                                    <span class="hint-warn">"입력한 마이크론이 이 그라인더의 설정 가능 범위를 벗어나 최소/최대 클릭으로 조정되었습니다."</span>
+                                                })}
+                                            </div>
+                                        }.into_any()
+                                    } else {
+                                        let c_txt = calc_click_str.get();
+                                        let m_txt = calc_micron_str.get();
+                                        if m_txt.trim().is_empty() {
+                                            view! {
+                                                <span class="hint">"유효한 클릭 수(0 ~ 최대 클릭 수)를 입력하거나 선택하세요."</span>
+                                            }.into_any()
+                                        } else {
+                                            view! {
+                                                <strong class="grinder-calc-result-main">
+                                                    {format!("{} 클릭 → 약 {} µm", c_txt.trim(), m_txt.trim())}
+                                                </strong>
+                                            }.into_any()
+                                        }
+                                    }
+                                }}
+                            </div>
+
+                            {sorted_pts.map(|pts| view! {
+                                <div class="metric-strip">
+                                    {pts.into_iter().map(|p| view! {
+                                        <span class="metric-chip">{format!("{}클릭 = {}µm", p.click, p.micron)}</span>
+                                    }).collect_view()}
+                                </div>
+                            })}
+                        </div>
+
+                        <div class="dialog-actions">
+                            <button
+                                type="button"
+                                class="btn btn-sm"
+                                on:click=move |_| {
+                                    close_grinder_detail();
+                                    on_clear_notify.run(());
+                                    populate_eq_form(edit_target.clone());
+                                    show_form.set(true);
+                                }
+                            >
+                                "수정"
+                            </button>
+                            <button
+                                type="button"
+                                class="btn btn-primary btn-sm"
+                                on:click=move |_| close_grinder_detail()
+                            >
+                                "닫기"
+                            </button>
+                        </div>
+                    }
+                })}
+            </dialog>
 
             <ConfirmDialog
                 open=confirm_open
@@ -783,15 +1350,25 @@ pub fn BeansView(
         });
     });
 
-    let reset_field_cfg = move || {
+    let active_field_category = RwSignal::new(Option::<BeanFieldCategory>::None);
+
+    let reset_field_category = move || {
+        let Some(cat) = active_field_category.get_untracked() else {
+            return;
+        };
         let mut prefs = user_prefs.get_untracked();
-        prefs.bean_fields = BeanFieldConfig::default();
+        match cat {
+            BeanFieldCategory::Crop => prefs.bean_fields.reset_crop_info(),
+            BeanFieldCategory::Roast => prefs.bean_fields.reset_roast_info(),
+            BeanFieldCategory::Quality => prefs.bean_fields.reset_qualities(),
+            BeanFieldCategory::Description => prefs.bean_fields.reset_description(),
+        }
         let _ = user_prefs.try_set(prefs.clone());
         let client = api.get_untracked();
         leptos::task::spawn_local(async move {
             match client.save_user_preferences(&prefs).await {
                 Ok(_) => on_notify.run((
-                    "필드 표시 설정을 기본값으로 복원했습니다.".to_string(),
+                    format!("'{}' 필드 설정을 기본값으로 복원했습니다.", cat.title_ko()),
                     false,
                 )),
                 Err(err) => on_notify.run((format!("필드 설정 저장 실패: {err}"), true)),
@@ -860,7 +1437,8 @@ pub fn BeansView(
     let lightbox_img = RwSignal::new(Option::<(String, String)>::None);
     let lightbox_dialog_ref = NodeRef::<leptos::html::Dialog>::new();
 
-    let open_field_editor = move || {
+    let open_field_editor = move |cat: BeanFieldCategory| {
+        active_field_category.set(Some(cat));
         if let Some(el) = field_editor_dialog_ref.get() {
             #[cfg(target_arch = "wasm32")]
             {
@@ -891,6 +1469,7 @@ pub fn BeansView(
                 let _ = el;
             }
         }
+        active_field_category.set(None);
     };
 
     let (confirm_open, set_confirm_open) = signal(false);
@@ -2090,37 +2669,37 @@ pub fn BeansView(
                     </summary>
                     <div class="bean-category-body stack">
                         <div class="form-grid-3">
-                            <Show when=move || user_prefs.get().bean_fields.crop_country || !country.get().trim().is_empty()>
+                            <Show when=move || user_prefs.get().bean_fields.crop_country>
                                 <div class="field">
                                     <label for="bean-country">"국가"</label>
                                     <input id="bean-country" type="text" autocomplete="off" placeholder="예: 에티오피아" prop:value=move || country.get() on:input=move |ev| country.set(event_target_value(&ev)) />
                                 </div>
                             </Show>
-                            <Show when=move || user_prefs.get().bean_fields.crop_region || !region.get().trim().is_empty()>
+                            <Show when=move || user_prefs.get().bean_fields.crop_region>
                                 <div class="field">
                                     <label for="bean-region">"지역"</label>
                                     <input id="bean-region" type="text" autocomplete="off" placeholder="예: Gedeb, Yirgacheffe" prop:value=move || region.get() on:input=move |ev| region.set(event_target_value(&ev)) />
                                 </div>
                             </Show>
-                            <Show when=move || user_prefs.get().bean_fields.crop_variety || !variety.get().trim().is_empty()>
+                            <Show when=move || user_prefs.get().bean_fields.crop_variety>
                                 <div class="field">
                                     <label for="bean-variety">"품종"</label>
                                     <input id="bean-variety" type="text" autocomplete="off" placeholder="예: SL28, 게이샤" prop:value=move || variety.get() on:input=move |ev| variety.set(event_target_value(&ev)) />
                                 </div>
                             </Show>
-                            <Show when=move || user_prefs.get().bean_fields.crop_process || !process.get().trim().is_empty()>
+                            <Show when=move || user_prefs.get().bean_fields.crop_process>
                                 <div class="field">
                                     <label for="bean-process">"가공 방식"</label>
                                     <input id="bean-process" type="text" autocomplete="off" placeholder="예: 워시드, 내추럴" prop:value=move || process.get() on:input=move |ev| process.set(event_target_value(&ev)) />
                                 </div>
                             </Show>
-                            <Show when=move || user_prefs.get().bean_fields.crop_altitude || !altitude.get().trim().is_empty()>
+                            <Show when=move || user_prefs.get().bean_fields.crop_altitude>
                                 <div class="field">
                                     <label for="bean-altitude">"고도"</label>
                                     <input id="bean-altitude" type="text" autocomplete="off" placeholder="예: 1,950 - 2,100m" prop:value=move || altitude.get() on:input=move |ev| altitude.set(event_target_value(&ev)) />
                                 </div>
                             </Show>
-                            <Show when=move || user_prefs.get().bean_fields.crop_farm_producer || !farm.get().trim().is_empty() || !washing_station.get().trim().is_empty() || !producer.get().trim().is_empty()>
+                            <Show when=move || user_prefs.get().bean_fields.crop_farm_producer>
                                 <div class="field">
                                     <label for="bean-farm">"농장"</label>
                                     <input id="bean-farm" type="text" autocomplete="off" placeholder="예: Finca La Palma" prop:value=move || farm.get() on:input=move |ev| farm.set(event_target_value(&ev)) />
@@ -2134,7 +2713,7 @@ pub fn BeansView(
                                     <input id="bean-producer" type="text" autocomplete="off" placeholder="예: 생산자 이름" prop:value=move || producer.get() on:input=move |ev| producer.set(event_target_value(&ev)) />
                                 </div>
                             </Show>
-                            <Show when=move || user_prefs.get().bean_fields.crop_lot_id || !crop_lot_id.get().trim().is_empty()>
+                            <Show when=move || user_prefs.get().bean_fields.crop_lot_id>
                                 <div class="field">
                                     <div class="label-with-tip">
                                         <label for="bean-crop-lot">"생두 로트 번호"</label>
@@ -2143,18 +2722,26 @@ pub fn BeansView(
                                     <input id="bean-crop-lot" type="text" autocomplete="off" placeholder="예: LOT-2026-01" prop:value=move || crop_lot_id.get() on:input=move |ev| crop_lot_id.set(event_target_value(&ev)) />
                                 </div>
                             </Show>
-                            <Show when=move || user_prefs.get().bean_fields.crop_year || !crop_year.get().trim().is_empty()>
+                            <Show when=move || user_prefs.get().bean_fields.crop_year>
                                 <div class="field">
                                     <label for="bean-crop-year">"수확 연도"</label>
                                     <input id="bean-crop-year" type="text" autocomplete="off" placeholder="예: 2026" prop:value=move || crop_year.get() on:input=move |ev| crop_year.set(event_target_value(&ev)) />
                                 </div>
                             </Show>
-                            <Show when=move || user_prefs.get().bean_fields.crop_harvest_date || !harvest_date.get().trim().is_empty()>
+                            <Show when=move || user_prefs.get().bean_fields.crop_harvest_date>
                                 <div class="field">
                                     <label for="bean-harvest-date">"수확일"</label>
                                     <DateInput id="bean-harvest-date" value=harvest_date aria_label="수확일" />
                                 </div>
                             </Show>
+                        </div>
+                        <Show when=move || !has_any_bean_crop_visible(&user_prefs.get().bean_fields)>
+                            <p class="hint" style="margin: 0;">"표시 중인 필드가 없습니다. 아래 '필드 편집'에서 항목을 켤 수 있습니다."</p>
+                        </Show>
+                        <div class="category-field-editor-bar">
+                            <button id="btn-bean-fields-crop" type="button" class="btn btn-sm field-editor-inline-btn" on:click=move |_| open_field_editor(BeanFieldCategory::Crop)>
+                                "필드 편집"
+                            </button>
                         </div>
                     </div>
                 </details>
@@ -2165,7 +2752,7 @@ pub fn BeansView(
                     </summary>
                     <div class="bean-category-body stack">
                         <div class="form-grid-3">
-                            <Show when=move || user_prefs.get().bean_fields.roast_roaster_name || !roastery.get().trim().is_empty()>
+                            <Show when=move || user_prefs.get().bean_fields.roast_roaster_name>
                                 <div class="field">
                                     <label for="bean-roastery">"로스팅 업체"</label>
                                     <RoasteryComboBox
@@ -2179,7 +2766,7 @@ pub fn BeansView(
                                     />
                                 </div>
                             </Show>
-                            <Show when=move || user_prefs.get().bean_fields.roast_level || !roast_level.get().trim().is_empty()>
+                            <Show when=move || user_prefs.get().bean_fields.roast_level>
                                 <div class="field">
                                     <label for="bean-roast-level">"배전도"</label>
                                     <select id="bean-roast-level" prop:value=move || roast_level.get() on:change=move |ev| roast_level.set(event_target_value(&ev))>
@@ -2190,19 +2777,19 @@ pub fn BeansView(
                                     </select>
                                 </div>
                             </Show>
-                            <Show when=move || user_prefs.get().bean_fields.roast_date || !roast_date.get().trim().is_empty()>
+                            <Show when=move || user_prefs.get().bean_fields.roast_date>
                                 <div class="field">
                                     <label for="bean-roast-date">"로스팅 날짜"</label>
                                     <DateInput id="bean-roast-date" value=roast_date aria_label="로스팅 날짜" />
                                 </div>
                             </Show>
-                            <Show when=move || user_prefs.get().bean_fields.roast_recommended_degassing_date || !recommended_degassing_date.get().trim().is_empty()>
+                            <Show when=move || user_prefs.get().bean_fields.roast_recommended_degassing_date>
                                 <div class="field">
                                     <label for="bean-degassing-date">"권장 디게싱 날짜"</label>
                                     <DateInput id="bean-degassing-date" value=recommended_degassing_date aria_label="권장 디게싱 날짜" />
                                 </div>
                             </Show>
-                            <Show when=move || user_prefs.get().bean_fields.roast_roaster_type || !roaster_type.get().trim().is_empty()>
+                            <Show when=move || user_prefs.get().bean_fields.roast_roaster_type>
                                 <div class="field">
                                     <div class="label-with-tip">
                                         <label for="bean-roaster-type">"로스터기 종류"</label>
@@ -2211,7 +2798,7 @@ pub fn BeansView(
                                     <input id="bean-roaster-type" type="text" autocomplete="off" placeholder="예: Loring S15 (열풍)" prop:value=move || roaster_type.get() on:input=move |ev| roaster_type.set(event_target_value(&ev)) />
                                 </div>
                             </Show>
-                            <Show when=move || user_prefs.get().bean_fields.roast_lot_id || !roast_lot_id.get().trim().is_empty()>
+                            <Show when=move || user_prefs.get().bean_fields.roast_lot_id>
                                 <div class="field">
                                     <div class="label-with-tip">
                                         <label for="bean-roast-lot">"로스팅 로트 번호"</label>
@@ -2220,12 +2807,20 @@ pub fn BeansView(
                                     <input id="bean-roast-lot" type="text" autocomplete="off" placeholder="예: R-2026-118" prop:value=move || roast_lot_id.get() on:input=move |ev| roast_lot_id.set(event_target_value(&ev)) />
                                 </div>
                             </Show>
-                            <Show when=move || user_prefs.get().bean_fields.roast_duration || !roast_duration.get().trim().is_empty()>
+                            <Show when=move || user_prefs.get().bean_fields.roast_duration>
                                 <div class="field">
                                     <label for="bean-roast-duration">"로스팅 시간"</label>
                                     <input id="bean-roast-duration" type="text" autocomplete="off" placeholder="예: 09:45" prop:value=move || roast_duration.get() on:input=move |ev| roast_duration.set(event_target_value(&ev)) />
                                 </div>
                             </Show>
+                        </div>
+                        <Show when=move || !has_any_bean_roast_visible(&user_prefs.get().bean_fields)>
+                            <p class="hint" style="margin: 0;">"표시 중인 필드가 없습니다. 아래 '필드 편집'에서 항목을 켤 수 있습니다."</p>
+                        </Show>
+                        <div class="category-field-editor-bar">
+                            <button id="btn-bean-fields-roast" type="button" class="btn btn-sm field-editor-inline-btn" on:click=move |_| open_field_editor(BeanFieldCategory::Roast)>
+                                "필드 편집"
+                            </button>
                         </div>
                     </div>
                 </details>
@@ -2235,7 +2830,7 @@ pub fn BeansView(
                         <span class="bean-category-title">"원두 품질 지표 (Bean Qualities)"</span>
                     </summary>
                     <div class="bean-category-body stack">
-                        <Show when=move || user_prefs.get().bean_fields.quality_roaster_indicators || acidity.get().is_some() || body.get().is_some() || fermentation.get().is_some()>
+                        <Show when=move || user_prefs.get().bean_fields.quality_roaster_indicators>
                             <div class="form-grid-3">
                                 <SphereRatingInput label="산미 (Acidity)" value=acidity />
                                 <SphereRatingInput label="무게감 / 바디감 (Body)" value=body />
@@ -2244,7 +2839,7 @@ pub fn BeansView(
                         </Show>
 
                         <div class="form-grid-3">
-                            <Show when=move || user_prefs.get().bean_fields.quality_size_grade || !size_grade.get().trim().is_empty()>
+                            <Show when=move || user_prefs.get().bean_fields.quality_size_grade>
                                 <div class="field">
                                     <div class="label-with-tip">
                                         <label for="bean-size-grade">"크기 등급"</label>
@@ -2253,7 +2848,7 @@ pub fn BeansView(
                                     <input id="bean-size-grade" type="text" autocomplete="off" placeholder="예: AA, Supremo, G1" prop:value=move || size_grade.get() on:input=move |ev| size_grade.set(event_target_value(&ev)) />
                                 </div>
                             </Show>
-                            <Show when=move || user_prefs.get().bean_fields.quality_roast_color || !roast_color.get().trim().is_empty()>
+                            <Show when=move || user_prefs.get().bean_fields.quality_roast_color>
                                 <div class="field">
                                     <div class="label-with-tip">
                                         <label for="bean-roast-color">"로스팅 색도"</label>
@@ -2262,7 +2857,7 @@ pub fn BeansView(
                                     <input id="bean-roast-color" type="text" autocomplete="off" placeholder="예: Agtron 68" prop:value=move || roast_color.get() on:input=move |ev| roast_color.set(event_target_value(&ev)) />
                                 </div>
                             </Show>
-                            <Show when=move || user_prefs.get().bean_fields.quality_moisture || !moisture.get().trim().is_empty()>
+                            <Show when=move || user_prefs.get().bean_fields.quality_moisture>
                                 <div class="field">
                                     <div class="label-with-tip">
                                         <label for="bean-moisture">"수분율"</label>
@@ -2271,7 +2866,7 @@ pub fn BeansView(
                                     <input id="bean-moisture" type="text" autocomplete="off" placeholder="예: 10.8%" prop:value=move || moisture.get() on:input=move |ev| moisture.set(event_target_value(&ev)) />
                                 </div>
                             </Show>
-                            <Show when=move || user_prefs.get().bean_fields.quality_bulk_density || !bulk_density.get().trim().is_empty()>
+                            <Show when=move || user_prefs.get().bean_fields.quality_bulk_density>
                                 <div class="field">
                                     <div class="label-with-tip">
                                         <label for="bean-bulk-density">"겉보기 밀도"</label>
@@ -2280,7 +2875,7 @@ pub fn BeansView(
                                     <input id="bean-bulk-density" type="text" autocomplete="off" placeholder="예: 0.71 g/mL" prop:value=move || bulk_density.get() on:input=move |ev| bulk_density.set(event_target_value(&ev)) />
                                 </div>
                             </Show>
-                            <Show when=move || user_prefs.get().bean_fields.quality_true_density || !true_density.get().trim().is_empty()>
+                            <Show when=move || user_prefs.get().bean_fields.quality_true_density>
                                 <div class="field">
                                     <div class="label-with-tip">
                                         <label for="bean-true-density">"진밀도"</label>
@@ -2289,13 +2884,13 @@ pub fn BeansView(
                                     <input id="bean-true-density" type="text" autocomplete="off" placeholder="예: 1.22 g/mL" prop:value=move || true_density.get() on:input=move |ev| true_density.set(event_target_value(&ev)) />
                                 </div>
                             </Show>
-                            <Show when=move || user_prefs.get().bean_fields.quality_avg_bean_diameter || !avg_bean_diameter.get().trim().is_empty()>
+                            <Show when=move || user_prefs.get().bean_fields.quality_avg_bean_diameter>
                                 <div class="field">
                                     <label for="bean-avg-dia">"평균 원두 직경"</label>
                                     <input id="bean-avg-dia" type="text" autocomplete="off" placeholder="예: 6.8mm" prop:value=move || avg_bean_diameter.get() on:input=move |ev| avg_bean_diameter.set(event_target_value(&ev)) />
                                 </div>
                             </Show>
-                            <Show when=move || user_prefs.get().bean_fields.quality_screen_size || !screen_size.get().trim().is_empty()>
+                            <Show when=move || user_prefs.get().bean_fields.quality_screen_size>
                                 <div class="field">
                                     <div class="label-with-tip">
                                         <label for="bean-screen-size">"스크린 사이즈"</label>
@@ -2305,6 +2900,14 @@ pub fn BeansView(
                                 </div>
                             </Show>
                         </div>
+                        <Show when=move || !has_any_bean_quality_visible(&user_prefs.get().bean_fields)>
+                            <p class="hint" style="margin: 0;">"표시 중인 필드가 없습니다. 아래 '필드 편집'에서 항목을 켤 수 있습니다."</p>
+                        </Show>
+                        <div class="category-field-editor-bar">
+                            <button id="btn-bean-fields-quality" type="button" class="btn btn-sm field-editor-inline-btn" on:click=move |_| open_field_editor(BeanFieldCategory::Quality)>
+                                "필드 편집"
+                            </button>
+                        </div>
                     </div>
                 </details>
 
@@ -2312,31 +2915,32 @@ pub fn BeansView(
                     <summary class="bean-category-summary">
                         <span class="bean-category-title">"설명 · 메모 (Description)"</span>
                     </summary>
-                    <div class="bean-category-body">
-                        <div class="field">
-                            <label for="bean-memo">"자유 메모"</label>
-                            <textarea
-                                id="bean-memo"
-                                autocomplete="off"
-                                rows="4"
-                                placeholder="추출 팁, 보관 상태, 향미 변화, 로스터 설명 등을 자유롭게 작성하세요..."
-                                prop:value=move || memo.get()
-                                on:input=move |ev| memo.set(event_target_value(&ev))
-                            ></textarea>
+                    <div class="bean-category-body stack">
+                        <Show
+                            when=move || user_prefs.get().bean_fields.desc_memo
+                            fallback=move || view! {
+                                <p class="hint" style="margin: 0;">"표시 중인 필드가 없습니다. 아래 '필드 편집'에서 항목을 켤 수 있습니다."</p>
+                            }
+                        >
+                            <div class="field">
+                                <label for="bean-memo">"자유 메모"</label>
+                                <textarea
+                                    id="bean-memo"
+                                    autocomplete="off"
+                                    rows="4"
+                                    placeholder="추출 팁, 보관 상태, 향미 변화, 로스터 설명 등을 자유롭게 작성하세요..."
+                                    prop:value=move || memo.get()
+                                    on:input=move |ev| memo.set(event_target_value(&ev))
+                                ></textarea>
+                            </div>
+                        </Show>
+                        <div class="category-field-editor-bar">
+                            <button id="btn-bean-fields-desc" type="button" class="btn btn-sm field-editor-inline-btn" on:click=move |_| open_field_editor(BeanFieldCategory::Description)>
+                                "필드 편집"
+                            </button>
                         </div>
                     </div>
                 </details>
-
-                <div class="field-editor-trigger-row">
-                    <button
-                        id="btn-bean-field-editor"
-                        type="button"
-                        class="btn field-editor-trigger-btn"
-                        on:click=move |_| open_field_editor()
-                    >
-                        "필드 편집"
-                    </button>
-                </div>
 
                 <div class="row-between">
                     <label class="checkbox-inline" for="bean-archived">
@@ -2369,40 +2973,51 @@ pub fn BeansView(
                 on:close=move |_| detail_bean.set(None)
             >
                 {move || detail_bean.get().map(|bean| {
+                    let bf = user_prefs.get().bean_fields;
                     let today = today_local_date();
                     let elapsed = bean.days_since_roast(today).map(format_roast_elapsed);
                     let degas = bean.days_until_degassing(today).map(format_degassing_status);
                     let has_blend = bean.bean_type == BeanType::Blend && !bean.blend_components.is_empty();
-                    let has_crop = bean.country.is_some()
-                        || bean.region.is_some()
-                        || bean.farm.is_some()
-                        || bean.washing_station.is_some()
-                        || bean.producer.is_some()
-                        || bean.variety.is_some()
-                        || bean.process.is_some()
-                        || bean.altitude.is_some()
-                        || bean.crop_lot_id.is_some()
-                        || bean.crop_year.is_some()
-                        || bean.harvest_date.is_some();
-                    let has_roast = bean.roast_date.is_some()
-                        || bean.roastery.is_some()
-                        || bean.roaster_type.is_some()
-                        || bean.roast_level.is_some()
-                        || bean.roast_lot_id.is_some()
-                        || bean.roast_duration.is_some()
-                        || bean.recommended_degassing_date.is_some();
-                    let has_quality = bean.acidity.is_some()
-                        || bean.body.is_some()
-                        || bean.fermentation.is_some()
-                        || bean.roast_color.is_some()
-                        || bean.moisture.is_some()
-                        || bean.bulk_density.is_some()
-                        || bean.true_density.is_some()
-                        || bean.avg_bean_diameter.is_some()
-                        || bean.screen_size.is_some()
-                        || bean.size_grade.is_some();
+                    let has_crop = (bf.crop_country && bean.country.is_some())
+                        || (bf.crop_region && bean.region.is_some())
+                        || (bf.crop_farm_producer
+                            && (bean.farm.is_some()
+                                || bean.washing_station.is_some()
+                                || bean.producer.is_some()))
+                        || (bf.crop_variety && bean.variety.is_some())
+                        || (bf.crop_process && bean.process.is_some())
+                        || (bf.crop_altitude && bean.altitude.is_some())
+                        || (bf.crop_lot_id && bean.crop_lot_id.is_some())
+                        || (bf.crop_year && bean.crop_year.is_some())
+                        || (bf.crop_harvest_date && bean.harvest_date.is_some());
+                    let has_roast = (bf.roast_date && bean.roast_date.is_some())
+                        || (bf.roast_roaster_name && bean.roastery.is_some())
+                        || (bf.roast_roaster_type && bean.roaster_type.is_some())
+                        || (bf.roast_level && bean.roast_level.is_some())
+                        || (bf.roast_lot_id && bean.roast_lot_id.is_some())
+                        || (bf.roast_duration && bean.roast_duration.is_some())
+                        || (bf.roast_recommended_degassing_date
+                            && bean.recommended_degassing_date.is_some());
+                    let has_quality = (bf.quality_roaster_indicators
+                        && (bean.acidity.is_some()
+                            || bean.body.is_some()
+                            || bean.fermentation.is_some()))
+                        || (bf.quality_roast_color && bean.roast_color.is_some())
+                        || (bf.quality_moisture && bean.moisture.is_some())
+                        || (bf.quality_bulk_density && bean.bulk_density.is_some())
+                        || (bf.quality_true_density && bean.true_density.is_some())
+                        || (bf.quality_avg_bean_diameter && bean.avg_bean_diameter.is_some())
+                        || (bf.quality_screen_size && bean.screen_size.is_some())
+                        || (bf.quality_size_grade && bean.size_grade.is_some());
+                    let visible_memo = bf.desc_memo.then_some(bean.memo).flatten();
                     let safe_url = bean.purchase_url.as_deref().and_then(safe_external_url);
-                    let has_any_detail = bean.has_detail_info();
+                    let has_any_detail = has_blend
+                        || has_crop
+                        || has_roast
+                        || has_quality
+                        || visible_memo.is_some()
+                        || bean.image_data_url.is_some()
+                        || safe_url.is_some();
                     view! {
                         <div class="row-between">
                             <h1 id="bean-detail-title">{bean.name.clone()}</h1>
@@ -2442,11 +3057,11 @@ pub fn BeansView(
 
                         <div class="metric-strip">
                             <span class="metric-chip positive">{bean.bean_type.label_ko()}</span>
-                            {bean.roastery.clone().map(|r| view! { <span class="metric-chip">{r}</span> })}
-                            {bean.roast_date.clone().map(|d| view! { <span class="metric-chip">{format!("로스팅 {d}")}</span> })}
-                            {elapsed.map(|el| view! { <span class="metric-chip positive">{el}</span> })}
-                            {bean.roast_level.map(|rl| view! { <span class="metric-chip">{rl.label_ko()}</span> })}
-                            {bean.recommended_degassing_date.clone().zip(degas).map(|(dd, dl)| view! {
+                            {bf.roast_roaster_name.then_some(bean.roastery.clone()).flatten().map(|r| view! { <span class="metric-chip">{r}</span> })}
+                            {bf.roast_date.then_some(bean.roast_date.clone()).flatten().map(|d| view! { <span class="metric-chip">{format!("로스팅 {d}")}</span> })}
+                            {(bf.roast_date && elapsed.is_some()).then_some(elapsed).flatten().map(|el| view! { <span class="metric-chip positive">{el}</span> })}
+                            {bf.roast_level.then_some(bean.roast_level).flatten().map(|rl| view! { <span class="metric-chip">{rl.label_ko()}</span> })}
+                            {bf.roast_recommended_degassing_date.then(|| bean.recommended_degassing_date.clone().zip(degas)).flatten().map(|(dd, dl)| view! {
                                 <span class="metric-chip warn">{format!("{dl} ({dd})")}</span>
                             })}
                         </div>
@@ -2483,17 +3098,17 @@ pub fn BeansView(
                                 <summary class="bean-category-summary"><span class="bean-category-title">"생두 · 산지 정보 (Crop Info)"</span></summary>
                                 <div class="bean-category-body">
                                     <dl class="detail-dl">
-                                        {bean.country.map(|v| view! { <div><dt>"국가"</dt><dd>{v}</dd></div> })}
-                                        {bean.region.map(|v| view! { <div><dt>"지역"</dt><dd>{v}</dd></div> })}
-                                        {bean.farm.map(|v| view! { <div><dt>"농장"</dt><dd>{v}</dd></div> })}
-                                        {bean.washing_station.map(|v| view! { <div><dt>"워싱스테이션"</dt><dd>{v}</dd></div> })}
-                                        {bean.producer.map(|v| view! { <div><dt>"프로듀서"</dt><dd>{v}</dd></div> })}
-                                        {bean.variety.map(|v| view! { <div><dt>"품종"</dt><dd>{v}</dd></div> })}
-                                        {bean.process.map(|v| view! { <div><dt>"가공 방식"</dt><dd>{v}</dd></div> })}
-                                        {bean.altitude.map(|v| view! { <div><dt>"고도"</dt><dd>{v}</dd></div> })}
-                                        {bean.crop_lot_id.map(|v| view! { <div><dt>"생두 로트 번호"</dt><dd>{v}</dd></div> })}
-                                        {bean.crop_year.map(|v| view! { <div><dt>"수확 연도"</dt><dd>{v}</dd></div> })}
-                                        {bean.harvest_date.map(|v| view! { <div><dt>"수확일"</dt><dd>{v}</dd></div> })}
+                                        {bf.crop_country.then_some(bean.country).flatten().map(|v| view! { <div><dt>"국가"</dt><dd>{v}</dd></div> })}
+                                        {bf.crop_region.then_some(bean.region).flatten().map(|v| view! { <div><dt>"지역"</dt><dd>{v}</dd></div> })}
+                                        {bf.crop_farm_producer.then_some(bean.farm).flatten().map(|v| view! { <div><dt>"농장"</dt><dd>{v}</dd></div> })}
+                                        {bf.crop_farm_producer.then_some(bean.washing_station).flatten().map(|v| view! { <div><dt>"워싱스테이션"</dt><dd>{v}</dd></div> })}
+                                        {bf.crop_farm_producer.then_some(bean.producer).flatten().map(|v| view! { <div><dt>"프로듀서"</dt><dd>{v}</dd></div> })}
+                                        {bf.crop_variety.then_some(bean.variety).flatten().map(|v| view! { <div><dt>"품종"</dt><dd>{v}</dd></div> })}
+                                        {bf.crop_process.then_some(bean.process).flatten().map(|v| view! { <div><dt>"가공 방식"</dt><dd>{v}</dd></div> })}
+                                        {bf.crop_altitude.then_some(bean.altitude).flatten().map(|v| view! { <div><dt>"고도"</dt><dd>{v}</dd></div> })}
+                                        {bf.crop_lot_id.then_some(bean.crop_lot_id).flatten().map(|v| view! { <div><dt>"생두 로트 번호"</dt><dd>{v}</dd></div> })}
+                                        {bf.crop_year.then_some(bean.crop_year).flatten().map(|v| view! { <div><dt>"수확 연도"</dt><dd>{v}</dd></div> })}
+                                        {bf.crop_harvest_date.then_some(bean.harvest_date).flatten().map(|v| view! { <div><dt>"수확일"</dt><dd>{v}</dd></div> })}
                                     </dl>
                                 </div>
                             </details>
@@ -2504,13 +3119,13 @@ pub fn BeansView(
                                 <summary class="bean-category-summary"><span class="bean-category-title">"로스팅 정보 (Roast Info)"</span></summary>
                                 <div class="bean-category-body">
                                     <dl class="detail-dl">
-                                        {bean.roastery.map(|v| view! { <div><dt>"로스팅 업체"</dt><dd>{v}</dd></div> })}
-                                        {bean.roast_date.map(|v| view! { <div><dt>"로스팅 날짜"</dt><dd>{v}</dd></div> })}
-                                        {bean.roaster_type.map(|v| view! { <div><dt>"로스터기 종류"</dt><dd>{v}</dd></div> })}
-                                        {bean.roast_level.map(|rl| view! { <div><dt>"배전도"</dt><dd>{rl.label_ko()}</dd></div> })}
-                                        {bean.roast_lot_id.map(|v| view! { <div><dt>"로스팅 로트 번호"</dt><dd>{v}</dd></div> })}
-                                        {bean.roast_duration.map(|v| view! { <div><dt>"로스팅 시간"</dt><dd>{v}</dd></div> })}
-                                        {bean.recommended_degassing_date.map(|v| view! { <div><dt>"권장 디게싱 날짜"</dt><dd>{v}</dd></div> })}
+                                        {bf.roast_roaster_name.then_some(bean.roastery).flatten().map(|v| view! { <div><dt>"로스팅 업체"</dt><dd>{v}</dd></div> })}
+                                        {bf.roast_date.then_some(bean.roast_date).flatten().map(|v| view! { <div><dt>"로스팅 날짜"</dt><dd>{v}</dd></div> })}
+                                        {bf.roast_roaster_type.then_some(bean.roaster_type).flatten().map(|v| view! { <div><dt>"로스터기 종류"</dt><dd>{v}</dd></div> })}
+                                        {bf.roast_level.then_some(bean.roast_level).flatten().map(|rl| view! { <div><dt>"배전도"</dt><dd>{rl.label_ko()}</dd></div> })}
+                                        {bf.roast_lot_id.then_some(bean.roast_lot_id).flatten().map(|v| view! { <div><dt>"로스팅 로트 번호"</dt><dd>{v}</dd></div> })}
+                                        {bf.roast_duration.then_some(bean.roast_duration).flatten().map(|v| view! { <div><dt>"로스팅 시간"</dt><dd>{v}</dd></div> })}
+                                        {bf.roast_recommended_degassing_date.then_some(bean.recommended_degassing_date).flatten().map(|v| view! { <div><dt>"권장 디게싱 날짜"</dt><dd>{v}</dd></div> })}
                                     </dl>
                                 </div>
                             </details>
@@ -2520,23 +3135,23 @@ pub fn BeansView(
                             <details class="bean-category-details" open>
                                 <summary class="bean-category-summary"><span class="bean-category-title">"원두 품질 지표 (Bean Qualities)"</span></summary>
                                 <div class="bean-category-body stack" style="gap: 0.55rem;">
-                                    {bean.acidity.map(|v| view! { <RatingBar label="산미" value=v /> })}
-                                    {bean.body.map(|v| view! { <RatingBar label="무게감 / 바디감" value=v /> })}
-                                    {bean.fermentation.map(|v| view! { <RatingBar label="발효도" value=v /> })}
+                                    {bf.quality_roaster_indicators.then_some(bean.acidity).flatten().map(|v| view! { <RatingBar label="산미" value=v /> })}
+                                    {bf.quality_roaster_indicators.then_some(bean.body).flatten().map(|v| view! { <RatingBar label="무게감 / 바디감" value=v /> })}
+                                    {bf.quality_roaster_indicators.then_some(bean.fermentation).flatten().map(|v| view! { <RatingBar label="발효도" value=v /> })}
                                     <dl class="detail-dl">
-                                        {bean.roast_color.map(|v| view! { <div><dt>"로스팅 색도"</dt><dd>{v}</dd></div> })}
-                                        {bean.moisture.map(|v| view! { <div><dt>"수분율"</dt><dd>{v}</dd></div> })}
-                                        {bean.bulk_density.map(|v| view! { <div><dt>"겉보기 밀도"</dt><dd>{v}</dd></div> })}
-                                        {bean.true_density.map(|v| view! { <div><dt>"진밀도"</dt><dd>{v}</dd></div> })}
-                                        {bean.avg_bean_diameter.map(|v| view! { <div><dt>"평균 원두 직경"</dt><dd>{v}</dd></div> })}
-                                        {bean.screen_size.map(|v| view! { <div><dt>"스크린 사이즈"</dt><dd>{v}</dd></div> })}
-                                        {bean.size_grade.map(|v| view! { <div><dt>"크기 등급"</dt><dd>{v}</dd></div> })}
+                                        {bf.quality_roast_color.then_some(bean.roast_color).flatten().map(|v| view! { <div><dt>"로스팅 색도"</dt><dd>{v}</dd></div> })}
+                                        {bf.quality_moisture.then_some(bean.moisture).flatten().map(|v| view! { <div><dt>"수분율"</dt><dd>{v}</dd></div> })}
+                                        {bf.quality_bulk_density.then_some(bean.bulk_density).flatten().map(|v| view! { <div><dt>"겉보기 밀도"</dt><dd>{v}</dd></div> })}
+                                        {bf.quality_true_density.then_some(bean.true_density).flatten().map(|v| view! { <div><dt>"진밀도"</dt><dd>{v}</dd></div> })}
+                                        {bf.quality_avg_bean_diameter.then_some(bean.avg_bean_diameter).flatten().map(|v| view! { <div><dt>"평균 원두 직경"</dt><dd>{v}</dd></div> })}
+                                        {bf.quality_screen_size.then_some(bean.screen_size).flatten().map(|v| view! { <div><dt>"스크린 사이즈"</dt><dd>{v}</dd></div> })}
+                                        {bf.quality_size_grade.then_some(bean.size_grade).flatten().map(|v| view! { <div><dt>"크기 등급"</dt><dd>{v}</dd></div> })}
                                     </dl>
                                 </div>
                             </details>
                         })}
 
-                        {bean.memo.map(|m| view! {
+                        {visible_memo.map(|m| view! {
                             <details class="bean-category-details" open>
                                 <summary class="bean-category-summary"><span class="bean-category-title">"설명 · 메모 (Description)"</span></summary>
                                 <div class="bean-category-body">
@@ -2640,55 +3255,71 @@ pub fn BeansView(
                 }
             >
                 <div class="row-between">
-                    <h1 id="bean-field-editor-title">"원두 입력 필드 편집"</h1>
+                    <h1 id="bean-field-editor-title">
+                        {move || match active_field_category.get() {
+                            Some(cat) => format!("{} — 필드 편집", cat.title_ko()),
+                            None => "필드 편집".to_string(),
+                        }}
+                    </h1>
                     <button type="button" class="btn btn-sm" on:click=move |_| close_field_editor()>
                         "닫기"
                     </button>
                 </div>
-                <p class="hint" style="margin: 0;">"표시할 항목을 선택하세요. 변경 사항은 즉시 저장되어 앱·서버 재시작 후에도 유지됩니다."</p>
+                <p class="hint" style="margin: 0;">"표시할 항목을 선택하세요. 숨긴 항목의 기존 값은 DB에 그대로 보존되며, 다시 켜면 바로 표시됩니다."</p>
 
                 <div class="stack" style="gap: 0.9rem;">
-                    <section class="field-editor-section">
-                        <h2 class="field-editor-section-title">"생두 · 산지 정보 (Crop Info)"</h2>
-                        <div class="field-editor-grid">
-                            <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.crop_country on:change=move |ev| update_field_cfg(|c, v| c.crop_country = v, event_target_checked(&ev)) /><span>"국가"</span></label>
-                            <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.crop_region on:change=move |ev| update_field_cfg(|c, v| c.crop_region = v, event_target_checked(&ev)) /><span>"지역"</span></label>
-                            <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.crop_farm_producer on:change=move |ev| update_field_cfg(|c, v| c.crop_farm_producer = v, event_target_checked(&ev)) /><span>"농장 / 생산자"</span></label>
-                            <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.crop_variety on:change=move |ev| update_field_cfg(|c, v| c.crop_variety = v, event_target_checked(&ev)) /><span>"품종"</span></label>
-                            <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.crop_process on:change=move |ev| update_field_cfg(|c, v| c.crop_process = v, event_target_checked(&ev)) /><span>"가공 방식"</span></label>
-                            <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.crop_altitude on:change=move |ev| update_field_cfg(|c, v| c.crop_altitude = v, event_target_checked(&ev)) /><span>"고도"</span></label>
-                            <label class="checkbox-inline"><input id="bean-field-opt-crop-lot" type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.crop_lot_id on:change=move |ev| update_field_cfg(|c, v| c.crop_lot_id = v, event_target_checked(&ev)) /><span>"생두 로트 번호"</span></label>
-                            <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.crop_year on:change=move |ev| update_field_cfg(|c, v| c.crop_year = v, event_target_checked(&ev)) /><span>"수확 연도"</span></label>
-                            <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.crop_harvest_date on:change=move |ev| update_field_cfg(|c, v| c.crop_harvest_date = v, event_target_checked(&ev)) /><span>"수확일"</span></label>
-                        </div>
-                    </section>
-
-                    <section class="field-editor-section">
-                        <h2 class="field-editor-section-title">"로스팅 정보 (Roast Info)"</h2>
-                        <div class="field-editor-grid">
-                            <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.roast_date on:change=move |ev| update_field_cfg(|c, v| c.roast_date = v, event_target_checked(&ev)) /><span>"로스팅 날짜"</span></label>
-                            <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.roast_roaster_name on:change=move |ev| update_field_cfg(|c, v| c.roast_roaster_name = v, event_target_checked(&ev)) /><span>"로스팅 업체"</span></label>
-                            <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.roast_roaster_type on:change=move |ev| update_field_cfg(|c, v| c.roast_roaster_type = v, event_target_checked(&ev)) /><span>"로스터기 종류"</span></label>
-                            <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.roast_level on:change=move |ev| update_field_cfg(|c, v| c.roast_level = v, event_target_checked(&ev)) /><span>"배전도"</span></label>
-                            <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.roast_lot_id on:change=move |ev| update_field_cfg(|c, v| c.roast_lot_id = v, event_target_checked(&ev)) /><span>"로스팅 로트 번호"</span></label>
-                            <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.roast_duration on:change=move |ev| update_field_cfg(|c, v| c.roast_duration = v, event_target_checked(&ev)) /><span>"로스팅 시간"</span></label>
-                            <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.roast_recommended_degassing_date on:change=move |ev| update_field_cfg(|c, v| c.roast_recommended_degassing_date = v, event_target_checked(&ev)) /><span>"권장 디게싱 날짜"</span></label>
-                        </div>
-                    </section>
-
-                    <section class="field-editor-section">
-                        <h2 class="field-editor-section-title">"원두 품질 지표 (Bean Qualities)"</h2>
-                        <div class="field-editor-grid">
-                            <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.quality_roaster_indicators on:change=move |ev| update_field_cfg(|c, v| c.quality_roaster_indicators = v, event_target_checked(&ev)) /><span>"로스터 지표 (산미·바디·발효도)"</span></label>
-                            <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.quality_roast_color on:change=move |ev| update_field_cfg(|c, v| c.quality_roast_color = v, event_target_checked(&ev)) /><span>"로스팅 색도"</span></label>
-                            <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.quality_moisture on:change=move |ev| update_field_cfg(|c, v| c.quality_moisture = v, event_target_checked(&ev)) /><span>"수분율"</span></label>
-                            <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.quality_bulk_density on:change=move |ev| update_field_cfg(|c, v| c.quality_bulk_density = v, event_target_checked(&ev)) /><span>"겉보기 밀도"</span></label>
-                            <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.quality_true_density on:change=move |ev| update_field_cfg(|c, v| c.quality_true_density = v, event_target_checked(&ev)) /><span>"진밀도"</span></label>
-                            <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.quality_avg_bean_diameter on:change=move |ev| update_field_cfg(|c, v| c.quality_avg_bean_diameter = v, event_target_checked(&ev)) /><span>"평균 원두 직경"</span></label>
-                            <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.quality_screen_size on:change=move |ev| update_field_cfg(|c, v| c.quality_screen_size = v, event_target_checked(&ev)) /><span>"스크린 사이즈"</span></label>
-                            <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.quality_size_grade on:change=move |ev| update_field_cfg(|c, v| c.quality_size_grade = v, event_target_checked(&ev)) /><span>"크기 등급"</span></label>
-                        </div>
-                    </section>
+                    {move || match active_field_category.get() {
+                        Some(BeanFieldCategory::Crop) => view! {
+                            <section class="field-editor-section">
+                                <div class="field-editor-grid">
+                                    <label class="checkbox-inline"><input id="bean-field-opt-crop-country" type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.crop_country on:change=move |ev| update_field_cfg(|c, v| c.crop_country = v, event_target_checked(&ev)) /><span>"국가"</span></label>
+                                    <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.crop_region on:change=move |ev| update_field_cfg(|c, v| c.crop_region = v, event_target_checked(&ev)) /><span>"지역"</span></label>
+                                    <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.crop_farm_producer on:change=move |ev| update_field_cfg(|c, v| c.crop_farm_producer = v, event_target_checked(&ev)) /><span>"농장 / 생산자"</span></label>
+                                    <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.crop_variety on:change=move |ev| update_field_cfg(|c, v| c.crop_variety = v, event_target_checked(&ev)) /><span>"품종"</span></label>
+                                    <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.crop_process on:change=move |ev| update_field_cfg(|c, v| c.crop_process = v, event_target_checked(&ev)) /><span>"가공 방식"</span></label>
+                                    <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.crop_altitude on:change=move |ev| update_field_cfg(|c, v| c.crop_altitude = v, event_target_checked(&ev)) /><span>"고도"</span></label>
+                                    <label class="checkbox-inline"><input id="bean-field-opt-crop-lot" type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.crop_lot_id on:change=move |ev| update_field_cfg(|c, v| c.crop_lot_id = v, event_target_checked(&ev)) /><span>"생두 로트 번호"</span></label>
+                                    <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.crop_year on:change=move |ev| update_field_cfg(|c, v| c.crop_year = v, event_target_checked(&ev)) /><span>"수확 연도"</span></label>
+                                    <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.crop_harvest_date on:change=move |ev| update_field_cfg(|c, v| c.crop_harvest_date = v, event_target_checked(&ev)) /><span>"수확일"</span></label>
+                                </div>
+                            </section>
+                        }.into_any(),
+                        Some(BeanFieldCategory::Roast) => view! {
+                            <section class="field-editor-section">
+                                <div class="field-editor-grid">
+                                    <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.roast_date on:change=move |ev| update_field_cfg(|c, v| c.roast_date = v, event_target_checked(&ev)) /><span>"로스팅 날짜"</span></label>
+                                    <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.roast_roaster_name on:change=move |ev| update_field_cfg(|c, v| c.roast_roaster_name = v, event_target_checked(&ev)) /><span>"로스팅 업체"</span></label>
+                                    <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.roast_roaster_type on:change=move |ev| update_field_cfg(|c, v| c.roast_roaster_type = v, event_target_checked(&ev)) /><span>"로스터기 종류"</span></label>
+                                    <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.roast_level on:change=move |ev| update_field_cfg(|c, v| c.roast_level = v, event_target_checked(&ev)) /><span>"배전도"</span></label>
+                                    <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.roast_lot_id on:change=move |ev| update_field_cfg(|c, v| c.roast_lot_id = v, event_target_checked(&ev)) /><span>"로스팅 로트 번호"</span></label>
+                                    <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.roast_duration on:change=move |ev| update_field_cfg(|c, v| c.roast_duration = v, event_target_checked(&ev)) /><span>"로스팅 시간"</span></label>
+                                    <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.roast_recommended_degassing_date on:change=move |ev| update_field_cfg(|c, v| c.roast_recommended_degassing_date = v, event_target_checked(&ev)) /><span>"권장 디게싱 날짜"</span></label>
+                                </div>
+                            </section>
+                        }.into_any(),
+                        Some(BeanFieldCategory::Quality) => view! {
+                            <section class="field-editor-section">
+                                <div class="field-editor-grid">
+                                    <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.quality_roaster_indicators on:change=move |ev| update_field_cfg(|c, v| c.quality_roaster_indicators = v, event_target_checked(&ev)) /><span>"로스터 지표 (산미·바디·발효도)"</span></label>
+                                    <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.quality_roast_color on:change=move |ev| update_field_cfg(|c, v| c.quality_roast_color = v, event_target_checked(&ev)) /><span>"로스팅 색도"</span></label>
+                                    <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.quality_moisture on:change=move |ev| update_field_cfg(|c, v| c.quality_moisture = v, event_target_checked(&ev)) /><span>"수분율"</span></label>
+                                    <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.quality_bulk_density on:change=move |ev| update_field_cfg(|c, v| c.quality_bulk_density = v, event_target_checked(&ev)) /><span>"겉보기 밀도"</span></label>
+                                    <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.quality_true_density on:change=move |ev| update_field_cfg(|c, v| c.quality_true_density = v, event_target_checked(&ev)) /><span>"진밀도"</span></label>
+                                    <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.quality_avg_bean_diameter on:change=move |ev| update_field_cfg(|c, v| c.quality_avg_bean_diameter = v, event_target_checked(&ev)) /><span>"평균 원두 직경"</span></label>
+                                    <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.quality_screen_size on:change=move |ev| update_field_cfg(|c, v| c.quality_screen_size = v, event_target_checked(&ev)) /><span>"스크린 사이즈"</span></label>
+                                    <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.quality_size_grade on:change=move |ev| update_field_cfg(|c, v| c.quality_size_grade = v, event_target_checked(&ev)) /><span>"크기 등급"</span></label>
+                                </div>
+                            </section>
+                        }.into_any(),
+                        Some(BeanFieldCategory::Description) => view! {
+                            <section class="field-editor-section">
+                                <div class="field-editor-grid">
+                                    <label class="checkbox-inline"><input id="bean-field-opt-desc-memo" type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.desc_memo on:change=move |ev| update_field_cfg(|c, v| c.desc_memo = v, event_target_checked(&ev)) /><span>"자유 메모"</span></label>
+                                </div>
+                            </section>
+                        }.into_any(),
+                        None => view! { <div /> }.into_any(),
+                    }}
                 </div>
 
                 <div class="dialog-actions">
@@ -2696,9 +3327,9 @@ pub fn BeansView(
                         id="btn-bean-field-reset"
                         type="button"
                         class="btn btn-sm"
-                        on:click=move |_| reset_field_cfg()
+                        on:click=move |_| reset_field_category()
                     >
-                        "기본값 복원"
+                        "이 분류 기본값 복원"
                     </button>
                     <button
                         type="button"
