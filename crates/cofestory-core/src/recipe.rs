@@ -80,6 +80,138 @@ impl SwitchState {
     }
 }
 
+/// Pouring pattern style for a single pour step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PourMethod {
+    Center,
+    Circle,
+}
+
+impl PourMethod {
+    pub const fn all() -> [Self; 2] {
+        [Self::Center, Self::Circle]
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Center => "center",
+            Self::Circle => "circle",
+        }
+    }
+
+    pub const fn label_ko(self) -> &'static str {
+        match self {
+            Self::Center => "센터푸어",
+            Self::Circle => "서클푸어",
+        }
+    }
+}
+
+impl fmt::Display for PourMethod {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for PourMethod {
+    type Err = CoreError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "center" | "center_pour" | "센터푸어" => Ok(Self::Center),
+            "circle" | "circle_pour" | "서클푸어" => Ok(Self::Circle),
+            other => Err(CoreError::InvalidPourMethod {
+                value: other.to_string(),
+            }),
+        }
+    }
+}
+
+/// Kind of recommended brewing water specification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WaterRecommendationKind {
+    Ppm,
+    Blend,
+}
+
+impl WaterRecommendationKind {
+    pub const fn all() -> [Self; 2] {
+        [Self::Ppm, Self::Blend]
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Ppm => "ppm",
+            Self::Blend => "blend",
+        }
+    }
+
+    pub const fn label_ko(self) -> &'static str {
+        match self {
+            Self::Ppm => "PPM (경도)",
+            Self::Blend => "생수 블렌드",
+        }
+    }
+}
+
+impl fmt::Display for WaterRecommendationKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for WaterRecommendationKind {
+    type Err = CoreError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "ppm" => Ok(Self::Ppm),
+            "blend" | "water_blend" | "bottled_blend" => Ok(Self::Blend),
+            other => Err(CoreError::InvalidWaterRecommendationKind {
+                value: other.to_string(),
+            }),
+        }
+    }
+}
+
+/// Optional recommended brewing water (either target PPM or free-form bottled water blend).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WaterRecommendation {
+    pub kind: WaterRecommendationKind,
+    pub value: String,
+}
+
+impl WaterRecommendation {
+    pub fn normalize(mut self) -> Option<Self> {
+        self.value = self.value.trim().to_string();
+        if self.value.is_empty() {
+            None
+        } else {
+            Some(self)
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), CoreError> {
+        validate_non_empty("water_recommendation.value", &self.value)
+    }
+
+    pub fn formatted(&self) -> String {
+        let trimmed = self.value.trim();
+        match self.kind {
+            WaterRecommendationKind::Ppm => {
+                if trimmed.to_ascii_lowercase().contains("ppm") {
+                    trimmed.to_string()
+                } else {
+                    format!("{trimmed} ppm")
+                }
+            }
+            WaterRecommendationKind::Blend => trimmed.to_string(),
+        }
+    }
+}
+
 /// Optional grind setting range and particle size (micron) guidance for a recipe.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GrindSpec {
@@ -159,6 +291,25 @@ pub struct PourStep {
     pub switch_open_after_sec: Option<u32>,
     #[serde(default)]
     pub water_temp_c: Option<f64>,
+    #[serde(default)]
+    pub flow_rate_g_per_sec: Option<f64>,
+    #[serde(default)]
+    pub pour_method: Option<PourMethod>,
+}
+
+impl PourStep {
+    /// Duration (seconds) spent actively pouring this step based on `flow_rate_g_per_sec`.
+    pub fn pour_duration_sec(&self) -> Option<u32> {
+        let rate = self.flow_rate_g_per_sec?;
+        if !rate.is_finite() || rate <= 0.0 || !self.water_g.is_finite() || self.water_g <= 0.0 {
+            return None;
+        }
+        let secs = (self.water_g / rate).round();
+        if !secs.is_finite() || secs <= 0.0 {
+            return Some(1);
+        }
+        Some((secs as u32).max(1))
+    }
 }
 
 /// Derived point in a cumulative pour schedule used by the brew timer.
@@ -179,6 +330,143 @@ pub struct PourSchedulePoint {
     pub switch_open_after_sec: Option<u32>,
     #[serde(default)]
     pub water_temp_c: Option<f64>,
+    #[serde(default)]
+    pub flow_rate_g_per_sec: Option<f64>,
+    #[serde(default)]
+    pub pour_method: Option<PourMethod>,
+    #[serde(default)]
+    pub pour_duration_sec: Option<u32>,
+    #[serde(default)]
+    pub wait_duration_sec: Option<u32>,
+}
+
+/// Active drip phase rendered by the brew timer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BrewPhase {
+    /// Actively pouring water (when step flow rate is defined).
+    Pour,
+    /// Waiting / drawdown after pouring (when step flow rate is defined).
+    Wait,
+    /// Combined step when flow rate is not specified.
+    Step,
+}
+
+impl BrewPhase {
+    pub const fn label_ko(self) -> &'static str {
+        match self {
+            Self::Pour => "푸어",
+            Self::Wait => "대기",
+            Self::Step => "추출",
+        }
+    }
+}
+
+/// A single contiguous drip segment on row 1 of the synchronized brew timer.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BrewPhaseSegment {
+    pub step_order: u8,
+    pub phase: BrewPhase,
+    pub start_sec: u32,
+    pub end_sec: u32,
+    pub water_g: f64,
+    pub cumulative_water_g: f64,
+    pub pour_method: Option<PourMethod>,
+    pub flow_rate_g_per_sec: Option<f64>,
+    pub water_temp_c: Option<f64>,
+    pub agitate: bool,
+    pub agitation_note: Option<String>,
+}
+
+impl BrewPhaseSegment {
+    pub const fn duration_sec(&self) -> u32 {
+        self.end_sec.saturating_sub(self.start_sec)
+    }
+}
+
+/// A single contiguous switch valve state span on row 2 of the brew timer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SwitchInterval {
+    pub state: SwitchState,
+    pub start_sec: u32,
+    pub end_sec: u32,
+}
+
+impl SwitchInterval {
+    pub const fn duration_sec(&self) -> u32 {
+        self.end_sec.saturating_sub(self.start_sec)
+    }
+}
+
+/// A switch state change timestamp used for timer countdown alerts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SwitchTransitionEvent {
+    pub at_sec: u32,
+    pub to_state: SwitchState,
+}
+
+/// Countdown alert triggered within `lead_sec` seconds before a switch transition.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SwitchPreAlert {
+    pub target_state: SwitchState,
+    pub at_sec: u32,
+    pub seconds_remaining: u32,
+}
+
+/// Complete synchronized 2-track timer plan derived from a [`Recipe`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BrewTimerPlan {
+    pub total_duration_sec: u32,
+    pub has_flow_rates: bool,
+    pub is_switch_dripper: bool,
+    pub segments: Vec<BrewPhaseSegment>,
+    pub switch_intervals: Vec<SwitchInterval>,
+    pub switch_events: Vec<SwitchTransitionEvent>,
+}
+
+impl BrewTimerPlan {
+    pub fn current_segment(&self, elapsed_sec: u32) -> Option<&BrewPhaseSegment> {
+        if self.segments.is_empty() {
+            return None;
+        }
+        self.segments
+            .iter()
+            .find(|s| elapsed_sec >= s.start_sec && elapsed_sec < s.end_sec)
+            .or_else(|| self.segments.last())
+    }
+
+    pub fn next_segment(&self, elapsed_sec: u32) -> Option<&BrewPhaseSegment> {
+        let idx = self
+            .segments
+            .iter()
+            .position(|s| elapsed_sec >= s.start_sec && elapsed_sec < s.end_sec)?;
+        self.segments.get(idx + 1)
+    }
+
+    pub fn current_switch_state(&self, elapsed_sec: u32) -> Option<SwitchState> {
+        if !self.is_switch_dripper || self.switch_intervals.is_empty() {
+            return None;
+        }
+        self.switch_intervals
+            .iter()
+            .find(|i| elapsed_sec >= i.start_sec && elapsed_sec < i.end_sec)
+            .or_else(|| self.switch_intervals.last())
+            .map(|i| i.state)
+    }
+
+    pub fn upcoming_switch_alert(&self, elapsed_sec: u32, lead_sec: u32) -> Option<SwitchPreAlert> {
+        if !self.is_switch_dripper {
+            return None;
+        }
+        self.switch_events
+            .iter()
+            .find(|ev| ev.at_sec > elapsed_sec && ev.at_sec - elapsed_sec <= lead_sec)
+            .map(|ev| SwitchPreAlert {
+                target_state: ev.to_state,
+                at_sec: ev.at_sec,
+                seconds_remaining: ev.at_sec - elapsed_sec,
+            })
+    }
 }
 
 /// Fixed pour-over brewing recipe.
@@ -215,6 +503,12 @@ pub struct Recipe {
     #[serde(default)]
     pub total_time_max_sec: Option<u32>,
     pub pours: Vec<PourStep>,
+    /// Short single-line summary shown on recipe list cards (distinct from unlimited `memo`).
+    #[serde(default)]
+    pub description: Option<String>,
+    /// Optional water recommendation (PPM or bottled water blend string).
+    #[serde(default)]
+    pub water_recommendation: Option<WaterRecommendation>,
     pub memo: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -252,6 +546,10 @@ pub struct CreateRecipeRequest {
     #[serde(default)]
     pub total_time_max_sec: Option<u32>,
     pub pours: Vec<PourStep>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub water_recommendation: Option<WaterRecommendation>,
     pub memo: Option<String>,
 }
 
@@ -286,6 +584,10 @@ pub struct UpdateRecipeRequest {
     #[serde(default)]
     pub total_time_max_sec: Option<u32>,
     pub pours: Vec<PourStep>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub water_recommendation: Option<WaterRecommendation>,
     pub memo: Option<String>,
 }
 
@@ -333,6 +635,8 @@ impl Recipe {
             total_time_min_sec: req.total_time_min_sec,
             total_time_max_sec: req.total_time_max_sec,
             pours,
+            description: normalize_single_line(req.description),
+            water_recommendation: req.water_recommendation.and_then(|w| w.normalize()),
             memo: normalize_optional(req.memo),
             created_at: now,
             updated_at: now,
@@ -382,6 +686,8 @@ impl Recipe {
                 step
             })
             .collect();
+        candidate.description = normalize_single_line(req.description);
+        candidate.water_recommendation = req.water_recommendation.and_then(|w| w.normalize());
         candidate.memo = normalize_optional(req.memo);
         candidate.updated_at = now;
         candidate.reconcile_timing_fields();
@@ -489,6 +795,12 @@ impl Recipe {
             if let Some(t) = step.water_temp_c {
                 validate_water_temp(t)?;
             }
+            if let Some(rate) = step.flow_rate_g_per_sec {
+                validate_positive("pours.flow_rate_g_per_sec", rate)?;
+            }
+        }
+        if let Some(ref wr) = self.water_recommendation {
+            wr.validate()?;
         }
 
         if let Some(min_total) = self.total_time_min_sec.or(self.total_time_max_sec)
@@ -679,6 +991,13 @@ impl Recipe {
                 let start_sec = elapsed_sec;
                 elapsed_sec = elapsed_sec.saturating_add(step.interval_sec);
                 cumulative_water_g += step.water_g;
+                let pour_duration_sec = step.pour_duration_sec();
+                let wait_duration_sec = match (pour_duration_sec, step.interval_sec) {
+                    (Some(pour_s), interval) if interval > 0 => {
+                        Some(interval.saturating_sub(pour_s))
+                    }
+                    _ => None,
+                };
                 PourSchedulePoint {
                     step_order: step.step_order,
                     start_sec,
@@ -690,9 +1009,161 @@ impl Recipe {
                     switch_state: step.switch_state,
                     switch_open_after_sec: step.switch_open_after_sec,
                     water_temp_c: step.water_temp_c,
+                    flow_rate_g_per_sec: step.flow_rate_g_per_sec,
+                    pour_method: step.pour_method,
+                    pour_duration_sec,
+                    wait_duration_sec,
                 }
             })
             .collect()
+    }
+
+    /// Builds a synchronized 2-track timer plan (Row 1: drip Pour/Wait, Row 2: switch Open/Closed).
+    pub fn build_timer_plan(&self) -> BrewTimerPlan {
+        let schedule = self.cumulative_water_schedule();
+        let has_flow_rates = schedule.iter().any(|p| p.pour_duration_sec.is_some());
+        let mut segments = Vec::new();
+        let mut raw_switches: Vec<SwitchInterval> = Vec::new();
+        let total_len = schedule.len();
+        let mut max_end = 0u32;
+
+        for (idx, pt) in schedule.iter().enumerate() {
+            let is_last = idx + 1 == total_len;
+            let slot_end = if pt.interval_sec > 0 {
+                pt.start_sec.saturating_add(pt.interval_sec)
+            } else if is_last {
+                let target = self.total_time_min_sec.or(self.total_time_max_sec);
+                let min_pour = pt.pour_duration_sec.unwrap_or(0);
+                match target {
+                    Some(t) if t > pt.start_sec => t,
+                    _ if min_pour > 0 => pt.start_sec.saturating_add(min_pour),
+                    _ => pt.start_sec.saturating_add(45),
+                }
+            } else {
+                pt.start_sec
+            };
+            let end_sec = slot_end.max(pt.start_sec);
+            max_end = max_end.max(end_sec);
+
+            if let Some(pour_dur) = pt.pour_duration_sec {
+                let raw_pour_end = pt.start_sec.saturating_add(pour_dur);
+                let pour_end = if end_sec > pt.start_sec {
+                    raw_pour_end.min(end_sec)
+                } else {
+                    raw_pour_end
+                };
+                max_end = max_end.max(pour_end);
+                segments.push(BrewPhaseSegment {
+                    step_order: pt.step_order,
+                    phase: BrewPhase::Pour,
+                    start_sec: pt.start_sec,
+                    end_sec: pour_end,
+                    water_g: pt.water_g,
+                    cumulative_water_g: pt.cumulative_water_g,
+                    pour_method: pt.pour_method,
+                    flow_rate_g_per_sec: pt.flow_rate_g_per_sec,
+                    water_temp_c: pt.water_temp_c,
+                    agitate: pt.agitate,
+                    agitation_note: pt.agitation_note.clone(),
+                });
+                if end_sec > pour_end {
+                    segments.push(BrewPhaseSegment {
+                        step_order: pt.step_order,
+                        phase: BrewPhase::Wait,
+                        start_sec: pour_end,
+                        end_sec,
+                        water_g: pt.water_g,
+                        cumulative_water_g: pt.cumulative_water_g,
+                        pour_method: None,
+                        flow_rate_g_per_sec: None,
+                        water_temp_c: pt.water_temp_c,
+                        agitate: pt.agitate,
+                        agitation_note: pt.agitation_note.clone(),
+                    });
+                }
+            } else {
+                segments.push(BrewPhaseSegment {
+                    step_order: pt.step_order,
+                    phase: BrewPhase::Step,
+                    start_sec: pt.start_sec,
+                    end_sec,
+                    water_g: pt.water_g,
+                    cumulative_water_g: pt.cumulative_water_g,
+                    pour_method: pt.pour_method,
+                    flow_rate_g_per_sec: pt.flow_rate_g_per_sec,
+                    water_temp_c: pt.water_temp_c,
+                    agitate: pt.agitate,
+                    agitation_note: pt.agitation_note.clone(),
+                });
+            }
+
+            if self.is_switch_dripper && end_sec > pt.start_sec {
+                match (pt.switch_state, pt.switch_open_after_sec) {
+                    (Some(SwitchState::Closed), Some(open_after)) => {
+                        let open_at = pt.start_sec.saturating_add(open_after).min(end_sec);
+                        if open_at > pt.start_sec {
+                            raw_switches.push(SwitchInterval {
+                                state: SwitchState::Closed,
+                                start_sec: pt.start_sec,
+                                end_sec: open_at,
+                            });
+                        }
+                        if end_sec > open_at {
+                            raw_switches.push(SwitchInterval {
+                                state: SwitchState::Open,
+                                start_sec: open_at,
+                                end_sec,
+                            });
+                        }
+                    }
+                    (Some(SwitchState::Closed), None) => {
+                        raw_switches.push(SwitchInterval {
+                            state: SwitchState::Closed,
+                            start_sec: pt.start_sec,
+                            end_sec,
+                        });
+                    }
+                    _ => {
+                        raw_switches.push(SwitchInterval {
+                            state: SwitchState::Open,
+                            start_sec: pt.start_sec,
+                            end_sec,
+                        });
+                    }
+                }
+            }
+        }
+
+        let mut switch_intervals: Vec<SwitchInterval> = Vec::new();
+        for span in raw_switches {
+            if let Some(last) = switch_intervals.last_mut()
+                && last.state == span.state
+                && last.end_sec == span.start_sec
+            {
+                last.end_sec = span.end_sec;
+            } else {
+                switch_intervals.push(span);
+            }
+        }
+
+        let mut switch_events = Vec::new();
+        for pair in switch_intervals.windows(2) {
+            if pair[0].state != pair[1].state {
+                switch_events.push(SwitchTransitionEvent {
+                    at_sec: pair[1].start_sec,
+                    to_state: pair[1].state,
+                });
+            }
+        }
+
+        BrewTimerPlan {
+            total_duration_sec: max_end,
+            has_flow_rates,
+            is_switch_dripper: self.is_switch_dripper,
+            segments,
+            switch_intervals,
+            switch_events,
+        }
     }
 
     /// Marks the recipe as soft-deleted using the provided UTC timestamp.
@@ -733,6 +1204,17 @@ pub(crate) fn normalize_optional(value: Option<String>) -> Option<String> {
             None
         } else {
             Some(trimmed.to_string())
+        }
+    })
+}
+
+pub(crate) fn normalize_single_line(value: Option<String>) -> Option<String> {
+    value.and_then(|raw| {
+        let collapsed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+        if collapsed.is_empty() {
+            None
+        } else {
+            Some(collapsed)
         }
     })
 }

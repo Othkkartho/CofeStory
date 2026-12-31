@@ -1,13 +1,19 @@
 //! Pure Rust domain models, brewing calculations, and LWW sync merge logic for CofeStory.
 
+pub mod ai;
 pub mod bean;
 pub mod cupping_note;
 pub mod equipment;
 pub mod error;
+pub mod preferences;
 pub mod recipe;
 pub mod roastery;
 pub mod sync;
 
+pub use ai::{
+    AiChatMessage, AiChatRequest, AiChatResponse, AiChatRole, AiConfigDto, AiProvider,
+    AiToolAction, UpdateAiConfigRequest,
+};
 pub use bean::{Bean, BeanType, BlendComponent, CreateBeanRequest, UpdateBeanRequest};
 pub use cupping_note::{
     BrewMetrics, CoeScores, CreateCuppingNoteRequest, CuppingNote, CuppingScores, NoteFilter,
@@ -19,9 +25,11 @@ pub use equipment::{
     UpdateEquipmentRequest,
 };
 pub use error::CoreError;
+pub use preferences::{BeanFieldConfig, BeanFilterState, UserPreferences};
 pub use recipe::{
-    BrewStyle, CreateRecipeRequest, GrindSpec, PourSchedulePoint, PourStep, Recipe, SwitchState,
-    UpdateRecipeRequest,
+    BrewPhase, BrewPhaseSegment, BrewStyle, BrewTimerPlan, CreateRecipeRequest, GrindSpec,
+    PourMethod, PourSchedulePoint, PourStep, Recipe, SwitchInterval, SwitchPreAlert, SwitchState,
+    SwitchTransitionEvent, UpdateRecipeRequest, WaterRecommendation, WaterRecommendationKind,
 };
 pub use roastery::{CreateRoasteryRequest, Roastery, UpdateRoasteryRequest};
 pub use sync::{
@@ -52,6 +60,8 @@ mod tests {
             switch_state: None,
             switch_open_after_sec: None,
             water_temp_c: None,
+            flow_rate_g_per_sec: None,
+            pour_method: None,
         }
     }
 
@@ -98,6 +108,8 @@ mod tests {
                     },
                 ],
                 memo: Some("Balanced hybrid cup".to_string()),
+                description: None,
+                water_recommendation: None,
             },
             now,
         )
@@ -152,6 +164,8 @@ mod tests {
                 total_time_min_sec: None,
                 total_time_max_sec: None,
                 pours: vec![simple_pour(1, 225.5, 0)],
+                description: None,
+                water_recommendation: None,
                 memo: None,
             },
             sample_time(),
@@ -187,6 +201,8 @@ mod tests {
                 total_time_min_sec: None,
                 total_time_max_sec: None,
                 pours: vec![simple_pour(1, 240.0, 0)],
+                description: None,
+                water_recommendation: None,
                 memo: None,
             },
             now,
@@ -216,6 +232,8 @@ mod tests {
                 total_time_min_sec: None,
                 total_time_max_sec: None,
                 pours: vec![simple_pour(1, 240.0, 0)],
+                description: None,
+                water_recommendation: None,
                 memo: None,
             },
             now,
@@ -249,6 +267,8 @@ mod tests {
                     simple_pour(2, 100.0, 45),
                     simple_pour(3, 90.0, 0),
                 ],
+                description: None,
+                water_recommendation: None,
                 memo: None,
             },
             now,
@@ -442,6 +462,7 @@ mod tests {
                 washing_station: None,
                 producer: Some("Peterson".to_string()),
                 altitude: Some("1800m".to_string()),
+                ..CreateBeanRequest::default()
             },
             t0,
         )
@@ -735,6 +756,8 @@ mod tests {
                 total_time_min_sec: None,
                 total_time_max_sec: None,
                 pours: vec![simple_pour(1, 240.0, 0)],
+                description: None,
+                water_recommendation: None,
                 memo: None,
             },
             now,
@@ -818,6 +841,8 @@ mod tests {
                 total_time_min_sec: None,
                 total_time_max_sec: None,
                 pours: vec![simple_pour(1, 240.0, 0)],
+                description: None,
+                water_recommendation: None,
                 memo: None,
             },
             now,
@@ -847,6 +872,8 @@ mod tests {
                 total_time_min_sec: None,
                 total_time_max_sec: None,
                 pours: vec![simple_pour(1, 240.0, 0)],
+                description: None,
+                water_recommendation: None,
                 memo: None,
             },
             now,
@@ -886,6 +913,8 @@ mod tests {
             total_time_min_sec: min_s,
             total_time_max_sec: max_s,
             pours: vec![simple_pour(1, 240.0, 0)],
+            description: None,
+            water_recommendation: None,
             memo: None,
         };
 
@@ -948,6 +977,8 @@ mod tests {
                 simple_pour(2, 60.0, 40),
                 simple_pour(3, 60.0, 0),
             ],
+            description: None,
+            water_recommendation: None,
             memo: None,
         };
 
@@ -1040,6 +1071,8 @@ mod tests {
                     total_time_min_sec: min_s,
                     total_time_max_sec: max_s,
                     pours,
+                    description: None,
+                    water_recommendation: None,
                     memo: None,
                 },
                 now,
@@ -1338,5 +1371,214 @@ mod tests {
         assert_eq!(legacy.system, ScoreSystem::Standard);
         assert!(legacy.coe.is_none());
         assert!((legacy.overall_score - 87.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn v030_recipe_description_water_rec_flow_rate_and_timer_plan() {
+        let now = sample_time();
+        assert_eq!("center".parse::<PourMethod>().unwrap(), PourMethod::Center);
+        assert_eq!(
+            "서클푸어".parse::<PourMethod>().unwrap(),
+            PourMethod::Circle
+        );
+        assert_eq!(
+            WaterRecommendation {
+                kind: WaterRecommendationKind::Ppm,
+                value: "80".to_string(),
+            }
+            .formatted(),
+            "80 ppm"
+        );
+        assert_eq!(
+            WaterRecommendation {
+                kind: WaterRecommendationKind::Ppm,
+                value: "80 ppm".to_string(),
+            }
+            .formatted(),
+            "80 ppm"
+        );
+        assert_eq!(
+            WaterRecommendation {
+                kind: WaterRecommendationKind::Blend,
+                value: "평창수 8 : 딥스 골드 2".to_string(),
+            }
+            .formatted(),
+            "평창수 8 : 딥스 골드 2"
+        );
+
+        let recipe = Recipe::from_create_request(
+            CreateRecipeRequest {
+                name: "Switch Flow Test".to_string(),
+                grinder: Some("C40".to_string()),
+                dripper: "Hario Switch".to_string(),
+                filter: Some("Cafec T-90".to_string()),
+                brew_style: BrewStyle::Hot,
+                ice_g: None,
+                is_switch_dripper: true,
+                grind: GrindSpec::default(),
+                water_temp_min_c: Some(92.0),
+                water_temp_max_c: None,
+                ref_coffee_g: 15.0,
+                ref_yield_g: None,
+                ref_yield_max_g: None,
+                total_time_min_sec: None,
+                total_time_max_sec: None,
+                pours: vec![
+                    PourStep {
+                        step_order: 1,
+                        water_g: 60.0,
+                        interval_sec: 45,
+                        agitate: false,
+                        agitation_note: None,
+                        switch_state: Some(SwitchState::Open),
+                        switch_open_after_sec: None,
+                        water_temp_c: Some(93.0),
+                        flow_rate_g_per_sec: Some(6.0), // 10s pour + 35s wait
+                        pour_method: Some(PourMethod::Circle),
+                    },
+                    PourStep {
+                        step_order: 2,
+                        water_g: 100.0,
+                        interval_sec: 60,
+                        agitate: false,
+                        agitation_note: None,
+                        switch_state: Some(SwitchState::Closed),
+                        switch_open_after_sec: Some(40), // closed 45..85, open 85..105
+                        water_temp_c: Some(88.0),
+                        flow_rate_g_per_sec: Some(10.0), // 10s pour + 50s wait
+                        pour_method: Some(PourMethod::Center),
+                    },
+                ],
+                description: Some("  Clean  \n  hybrid switch  ".to_string()),
+                water_recommendation: Some(WaterRecommendation {
+                    kind: WaterRecommendationKind::Blend,
+                    value: "평창수 8 : 딥스 골드 2".to_string(),
+                }),
+                memo: Some("Line 1\nLine 2".to_string()),
+            },
+            now,
+        )
+        .unwrap();
+
+        assert_eq!(recipe.description.as_deref(), Some("Clean hybrid switch"));
+        assert_eq!(recipe.memo.as_deref(), Some("Line 1\nLine 2"));
+
+        let plan = recipe.build_timer_plan();
+        assert!(plan.has_flow_rates);
+        assert!(plan.is_switch_dripper);
+        assert_eq!(plan.total_duration_sec, 105);
+        assert_eq!(plan.segments.len(), 4);
+        assert_eq!(plan.segments[0].phase, BrewPhase::Pour);
+        assert_eq!(plan.segments[0].start_sec, 0);
+        assert_eq!(plan.segments[0].end_sec, 10);
+        assert_eq!(plan.segments[0].pour_method, Some(PourMethod::Circle));
+        assert_eq!(plan.segments[1].phase, BrewPhase::Wait);
+        assert_eq!(plan.segments[1].start_sec, 10);
+        assert_eq!(plan.segments[1].end_sec, 45);
+        assert_eq!(plan.segments[2].phase, BrewPhase::Pour);
+        assert_eq!(plan.segments[2].start_sec, 45);
+        assert_eq!(plan.segments[2].end_sec, 55);
+        assert_eq!(plan.segments[2].pour_method, Some(PourMethod::Center));
+        assert_eq!(plan.segments[3].phase, BrewPhase::Wait);
+        assert_eq!(plan.segments[3].start_sec, 55);
+        assert_eq!(plan.segments[3].end_sec, 105);
+
+        // Switch track: Open [0,45], Closed [45,85], Open [85,105]
+        assert_eq!(plan.switch_intervals.len(), 3);
+        assert_eq!(plan.current_switch_state(20), Some(SwitchState::Open));
+        assert_eq!(plan.current_switch_state(50), Some(SwitchState::Closed));
+        assert_eq!(plan.current_switch_state(90), Some(SwitchState::Open));
+        assert_eq!(plan.switch_events.len(), 2);
+        assert_eq!(plan.switch_events[0].at_sec, 45);
+        assert_eq!(plan.switch_events[0].to_state, SwitchState::Closed);
+        assert_eq!(plan.switch_events[1].at_sec, 85);
+        assert_eq!(plan.switch_events[1].to_state, SwitchState::Open);
+
+        // 10-second pre-alerts
+        assert_eq!(plan.upcoming_switch_alert(34, 10), None);
+        assert_eq!(
+            plan.upcoming_switch_alert(35, 10),
+            Some(SwitchPreAlert {
+                target_state: SwitchState::Closed,
+                at_sec: 45,
+                seconds_remaining: 10
+            })
+        );
+        assert_eq!(
+            plan.upcoming_switch_alert(80, 10),
+            Some(SwitchPreAlert {
+                target_state: SwitchState::Open,
+                at_sec: 85,
+                seconds_remaining: 5
+            })
+        );
+    }
+
+    #[test]
+    fn v030_bean_extended_fields_preferences_and_ai_provider() {
+        let now = sample_time();
+        let bad_harvest = Bean::from_create_request(
+            CreateBeanRequest {
+                name: "Bad Harvest".to_string(),
+                harvest_date: Some("2026/05/01".to_string()),
+                ..CreateBeanRequest::default()
+            },
+            now,
+        );
+        assert!(matches!(
+            bad_harvest,
+            Err(CoreError::InvalidDateFormat {
+                field: "bean.harvest_date",
+                ..
+            })
+        ));
+
+        let bean = Bean::from_create_request(
+            CreateBeanRequest {
+                name: "Pink Bourbon".to_string(),
+                country: Some("Colombia".to_string()),
+                variety: Some("Pink Bourbon".to_string()),
+                process: Some("Washed".to_string()),
+                crop_lot_id: Some("LOT-2026-01".to_string()),
+                crop_year: Some("2026".to_string()),
+                harvest_date: Some("2026-04-12".to_string()),
+                roaster_type: Some("Giesen W15A".to_string()),
+                roast_lot_id: Some("R-118".to_string()),
+                roast_duration: Some("09:45".to_string()),
+                roast_color: Some("Agtron 68".to_string()),
+                moisture: Some("10.8%".to_string()),
+                bulk_density: Some("0.71 g/mL".to_string()),
+                true_density: Some("1.22 g/mL".to_string()),
+                avg_bean_diameter: Some("6.8mm".to_string()),
+                screen_size: Some("16/18".to_string()),
+                size_grade: Some("Supremo".to_string()),
+                ..CreateBeanRequest::default()
+            },
+            now,
+        )
+        .unwrap();
+        assert!(bean.has_detail_info());
+        assert_eq!(bean.country.as_deref(), Some("Colombia"));
+        assert_eq!(bean.size_grade.as_deref(), Some("Supremo"));
+
+        let prefs = UserPreferences::default();
+        assert!(prefs.bean_fields.crop_country);
+        assert!(prefs.bean_fields.crop_variety);
+        assert!(!prefs.bean_fields.crop_lot_id);
+        assert!(!prefs.bean_fields.quality_roast_color);
+        assert!(prefs.bean_fields.quality_size_grade);
+        let roundtrip: UserPreferences =
+            serde_json::from_str(&serde_json::to_string(&prefs).unwrap()).unwrap();
+        assert_eq!(roundtrip, prefs);
+
+        for provider in AiProvider::all() {
+            assert_eq!(provider.as_str().parse::<AiProvider>().unwrap(), provider);
+            assert!(!provider.default_model().is_empty());
+        }
+        assert_eq!(
+            "claude".parse::<AiProvider>().unwrap(),
+            AiProvider::Anthropic
+        );
+        assert_eq!("chatgpt".parse::<AiProvider>().unwrap(), AiProvider::OpenAi);
     }
 }

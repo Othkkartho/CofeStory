@@ -4,6 +4,7 @@ use cofestory_core::{
     CreateRoasteryRequest, CuppingNote, DbImportRequest, DbImportResultDto, EquipmentItem,
     EquipmentKind, NoteFilter, Recipe, Roastery, SyncSettings, SyncSnapshot, UpdateBeanRequest,
     UpdateCuppingNoteRequest, UpdateEquipmentRequest, UpdateRecipeRequest, UpdateRoasteryRequest,
+    UserPreferences,
 };
 use uuid::Uuid;
 
@@ -92,4 +93,19 @@ pub trait StorageRepository: Send + Sync {
 
     /// Persists non-secret local sync settings.
     async fn save_sync_settings(&self, settings: &SyncSettings) -> Result<(), StorageError>;
+
+    /// Loads persisted cross-restart user preferences (bean filters, field visibility).
+    async fn load_user_preferences(&self) -> Result<UserPreferences, StorageError>;
+
+    /// Saves persisted cross-restart user preferences.
+    async fn save_user_preferences(
+        &self,
+        prefs: &UserPreferences,
+    ) -> Result<UserPreferences, StorageError>;
+
+    /// Loads an arbitrary JSON preference value by key.
+    async fn load_pref_json(&self, key: &str) -> Result<Option<String>, StorageError>;
+
+    /// Saves an arbitrary JSON preference value by key.
+    async fn save_pref_json(&self, key: &str, value_json: &str) -> Result<(), StorageError>;
 }

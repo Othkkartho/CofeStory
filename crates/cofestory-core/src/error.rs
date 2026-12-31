@@ -59,6 +59,15 @@ pub enum CoreError {
     #[error("Invalid brew style value: '{value}'.")]
     InvalidBrewStyle { value: String },
 
+    #[error("Invalid pour method value: '{value}'.")]
+    InvalidPourMethod { value: String },
+
+    #[error("Invalid water recommendation kind value: '{value}'.")]
+    InvalidWaterRecommendationKind { value: String },
+
+    #[error("Invalid AI provider value: '{value}'.")]
+    InvalidAiProvider { value: String },
+
     #[error("Blend component percentages must sum to 100% (got {total:.1}%).")]
     InvalidBlendRatio { total: f64 },
 

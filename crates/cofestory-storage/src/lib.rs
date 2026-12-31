@@ -1,13 +1,18 @@
 //! Storage repository trait, SQLite (`sqlx`) implementation, secure secret vault,
 //! Google Drive `drive.appdata` OAuth client, and OpenDAL cloud sync for CofeStory.
 
+pub mod ai_client;
+pub mod ai_tools;
 pub mod error;
 pub mod gdrive;
+pub mod mcp;
 pub mod repository;
 pub mod secrets;
 pub mod sqlite;
 pub mod sync;
 
+pub use ai_client::{AiProviderEndpoints, AiService};
+pub use ai_tools::{ToolExecutionOutcome, ToolSpec, cofestory_tool_specs, execute_cofestory_tool};
 pub use error::StorageError;
 pub use gdrive::{
     APPDATA_SNAPSHOT_NAME, DRIVE_APPDATA_SCOPE, GoogleOAuthEndpoints, build_google_auth_status,
@@ -15,9 +20,11 @@ pub use gdrive::{
     ensure_valid_access_token, load_google_credentials, save_google_credentials,
     sync_google_drive_appdata,
 };
+pub use mcp::{MCP_PROTOCOL_VERSION, McpDispatchResult, handle_mcp_request};
 pub use repository::StorageRepository;
 pub use secrets::{
-    EncryptedFileSecretStore, MemorySecretStore, PlatformSecretStore, SecretStore, mask_client_id,
+    EncryptedFileSecretStore, KEY_AI_ANTHROPIC_KEY, KEY_AI_GEMINI_KEY, KEY_AI_OPENAI_KEY,
+    MemorySecretStore, PlatformSecretStore, SecretStore, mask_client_id,
 };
 pub use sqlite::SqliteRepository;
 pub use sync::{CloudSyncService, SNAPSHOT_PATH, SyncManager, today_local_date_str};
@@ -41,6 +48,8 @@ mod tests {
             switch_state: None,
             switch_open_after_sec: None,
             water_temp_c: None,
+            flow_rate_g_per_sec: None,
+            pour_method: None,
         }
     }
 
@@ -80,6 +89,8 @@ mod tests {
                 simple_pour(4, 75.0, 5),
             ],
             memo: Some("4:6 hybrid".to_string()),
+            description: None,
+            water_recommendation: None,
         }
     }
 
@@ -157,6 +168,8 @@ mod tests {
                     total_time_max_sec: None,
                     pours: recipe.pours.clone(),
                     memo: Some("Updated".to_string()),
+                    description: None,
+                    water_recommendation: None,
                 },
             )
             .await
@@ -192,6 +205,7 @@ mod tests {
                 washing_station: Some("Worka".to_string()),
                 producer: Some("Smallholders".to_string()),
                 altitude: Some("2100m".to_string()),
+                ..CreateBeanRequest::default()
             })
             .await
             .unwrap();
@@ -1094,5 +1108,312 @@ mod tests {
         assert_eq!(imported.extraction_yield_percent, Some(20.27));
         assert_eq!(imported.scores.system, cofestory_core::ScoreSystem::Coe);
         assert_eq!(imported.scores.coe, Some(coe));
+    }
+
+    #[tokio::test]
+    async fn v030_migration_persists_recipe_bean_fields_and_preferences_across_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("v030_prefs.db");
+
+        {
+            let repo = SqliteRepository::connect_path(&db_path).await.unwrap();
+            let mut req = sample_recipe_req("Switch Flow");
+            req.description = Some("Clean immersion hybrid".to_string());
+            req.water_recommendation = Some(cofestory_core::WaterRecommendation {
+                kind: cofestory_core::WaterRecommendationKind::Blend,
+                value: "평창수 8 : 딥스 골드 2".to_string(),
+            });
+            req.pours[0].flow_rate_g_per_sec = Some(5.0);
+            req.pours[0].pour_method = Some(cofestory_core::PourMethod::Center);
+            let recipe = repo.create_recipe(req).await.unwrap();
+            assert_eq!(
+                recipe.description.as_deref(),
+                Some("Clean immersion hybrid")
+            );
+            assert_eq!(recipe.pours[0].flow_rate_g_per_sec, Some(5.0));
+
+            let bean = repo
+                .create_bean(CreateBeanRequest {
+                    name: "Gesha Village".to_string(),
+                    country: Some("Ethiopia".to_string()),
+                    variety: Some("Gori Gesha".to_string()),
+                    process: Some("Natural".to_string()),
+                    crop_lot_id: Some("GV-2026-09".to_string()),
+                    crop_year: Some("2026".to_string()),
+                    harvest_date: Some("2026-01-15".to_string()),
+                    roaster_type: Some("Loring S15".to_string()),
+                    roast_lot_id: Some("RL-42".to_string()),
+                    roast_duration: Some("08:30".to_string()),
+                    roast_color: Some("Agtron 72".to_string()),
+                    moisture: Some("10.5%".to_string()),
+                    bulk_density: Some("0.70".to_string()),
+                    true_density: Some("1.21".to_string()),
+                    avg_bean_diameter: Some("6.5mm".to_string()),
+                    screen_size: Some("15/16".to_string()),
+                    size_grade: Some("G1".to_string()),
+                    ..CreateBeanRequest::default()
+                })
+                .await
+                .unwrap();
+            assert_eq!(bean.country.as_deref(), Some("Ethiopia"));
+
+            let mut prefs = cofestory_core::UserPreferences::default();
+            prefs.bean_fields.crop_lot_id = true;
+            prefs.bean_fields.quality_roast_color = true;
+            prefs.bean_filter.search_q = "gesha".to_string();
+            prefs.bean_filter.list_filter = "all".to_string();
+            repo.save_user_preferences(&prefs).await.unwrap();
+        }
+
+        // Reconnect from scratch to simulate full app/server restart
+        let repo2 = SqliteRepository::connect_path(&db_path).await.unwrap();
+        let recipes = repo2.list_recipes().await.unwrap();
+        assert_eq!(recipes.len(), 1);
+        assert_eq!(
+            recipes[0].description.as_deref(),
+            Some("Clean immersion hybrid")
+        );
+        assert_eq!(
+            recipes[0]
+                .water_recommendation
+                .as_ref()
+                .map(|w| w.formatted())
+                .as_deref(),
+            Some("평창수 8 : 딥스 골드 2")
+        );
+        assert_eq!(recipes[0].pours[0].flow_rate_g_per_sec, Some(5.0));
+        assert_eq!(
+            recipes[0].pours[0].pour_method,
+            Some(cofestory_core::PourMethod::Center)
+        );
+
+        let beans = repo2.list_beans().await.unwrap();
+        assert_eq!(beans.len(), 1);
+        assert_eq!(beans[0].country.as_deref(), Some("Ethiopia"));
+        assert_eq!(beans[0].variety.as_deref(), Some("Gori Gesha"));
+        assert_eq!(beans[0].crop_lot_id.as_deref(), Some("GV-2026-09"));
+        assert_eq!(beans[0].harvest_date.as_deref(), Some("2026-01-15"));
+        assert_eq!(beans[0].roaster_type.as_deref(), Some("Loring S15"));
+        assert_eq!(beans[0].roast_color.as_deref(), Some("Agtron 72"));
+        assert_eq!(beans[0].size_grade.as_deref(), Some("G1"));
+
+        let loaded_prefs = repo2.load_user_preferences().await.unwrap();
+        assert!(loaded_prefs.bean_fields.crop_lot_id);
+        assert!(loaded_prefs.bean_fields.quality_roast_color);
+        assert_eq!(loaded_prefs.bean_filter.search_q, "gesha");
+        assert_eq!(loaded_prefs.bean_filter.list_filter, "all");
+
+        // replace_snapshot must preserve user_preferences
+        let empty = cofestory_core::SyncSnapshot::empty(chrono::Utc::now());
+        repo2.replace_snapshot(&empty).await.unwrap();
+        assert!(repo2.list_beans().await.unwrap().is_empty());
+        assert_eq!(
+            repo2
+                .load_user_preferences()
+                .await
+                .unwrap()
+                .bean_filter
+                .search_q,
+            "gesha"
+        );
+    }
+
+    #[tokio::test]
+    async fn mcp_protocol_lists_tools_and_creates_equipment_bean_recipe() {
+        let repo = SqliteRepository::connect_in_memory().await.unwrap();
+
+        let init = handle_mcp_request(
+            &repo,
+            &serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize" }),
+        )
+        .await;
+        assert!(!init.mutated);
+        assert_eq!(
+            init.response.unwrap()["result"]["protocolVersion"],
+            MCP_PROTOCOL_VERSION
+        );
+
+        let notif = handle_mcp_request(
+            &repo,
+            &serde_json::json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
+        )
+        .await;
+        assert!(notif.response.is_none());
+
+        let list = handle_mcp_request(
+            &repo,
+            &serde_json::json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }),
+        )
+        .await;
+        let tools = list.response.unwrap()["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .len();
+        assert_eq!(tools, 9);
+
+        let eq = handle_mcp_request(
+            &repo,
+            &serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {
+                    "name": "create_equipment",
+                    "arguments": { "kind": "dripper", "name": "Origami S", "dripper_shape": "cone" }
+                }
+            }),
+        )
+        .await;
+        assert!(eq.mutated);
+        assert_eq!(eq.response.unwrap()["result"]["isError"], false);
+
+        let bean = handle_mcp_request(
+            &repo,
+            &serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "tools/call",
+                "params": {
+                    "name": "create_bean",
+                    "arguments": { "name": "Kenya Nyeri", "country": "Kenya", "roast_level": "light" }
+                }
+            }),
+        )
+        .await;
+        assert!(bean.mutated);
+
+        let recipe = handle_mcp_request(
+            &repo,
+            &serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 5,
+                "method": "tools/call",
+                "params": {
+                    "name": "create_recipe",
+                    "arguments": {
+                        "name": "AI V60 15g",
+                        "dripper": "Origami S",
+                        "ref_coffee_g": 15.0,
+                        "description": "Bright floral cup",
+                        "water_recommendation": { "kind": "ppm", "value": "75" },
+                        "pours": [
+                            { "water_g": 50, "interval_sec": 40, "flow_rate_g_per_sec": 5.0, "pour_method": "circle" },
+                            { "water_g": 190, "interval_sec": 80, "flow_rate_g_per_sec": 7.0, "pour_method": "center" }
+                        ]
+                    }
+                }
+            }),
+        )
+        .await;
+        assert!(recipe.mutated);
+
+        assert_eq!(repo.list_equipment(None).await.unwrap().len(), 1);
+        assert_eq!(repo.list_beans().await.unwrap().len(), 1);
+        assert_eq!(repo.list_recipes().await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn ai_service_executes_tool_calls_across_anthropic_gemini_and_openai() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let base = format!("http://127.0.0.1:{port}");
+        let anthropic_turn = std::sync::Arc::new(AtomicUsize::new(0));
+        let gemini_turn = std::sync::Arc::new(AtomicUsize::new(0));
+        let openai_turn = std::sync::Arc::new(AtomicUsize::new(0));
+        let (a_t, g_t, o_t) = (
+            anthropic_turn.clone(),
+            gemini_turn.clone(),
+            openai_turn.clone(),
+        );
+
+        let srv = tokio::spawn(async move {
+            for _ in 0..6 {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = vec![0u8; 65536];
+                let n = stream.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                let first = req.lines().next().unwrap_or("");
+                let body = if first.starts_with("POST /anthropic") {
+                    if a_t.fetch_add(1, Ordering::SeqCst) == 0 {
+                        r#"{"content":[{"type":"tool_use","id":"tu_1","name":"create_bean","input":{"name":"Anthropic Bean","country":"Colombia"}}]}"#
+                    } else {
+                        r#"{"content":[{"type":"text","text":"Anthropic Bean 등록 완료"}]}"#
+                    }
+                } else if first.starts_with("POST /gemini/") {
+                    if g_t.fetch_add(1, Ordering::SeqCst) == 0 {
+                        r#"{"candidates":[{"content":{"parts":[{"functionCall":{"name":"create_bean","args":{"name":"Gemini Bean","country":"Ethiopia"}}}]}}]}"#
+                    } else {
+                        r#"{"candidates":[{"content":{"parts":[{"text":"Gemini Bean 등록 완료"}]}}]}"#
+                    }
+                } else if o_t.fetch_add(1, Ordering::SeqCst) == 0 {
+                    r#"{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"call_1","type":"function","function":{"name":"create_bean","arguments":"{\"name\":\"OpenAI Bean\",\"country\":\"Kenya\"}"}}]}}]}"#
+                } else {
+                    r#"{"choices":[{"message":{"role":"assistant","content":"OpenAI Bean 등록 완료"}}]}"#
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let repo = std::sync::Arc::new(SqliteRepository::connect_in_memory().await.unwrap());
+        let secrets = std::sync::Arc::new(MemorySecretStore::new());
+        let service = AiService::new(
+            std::sync::Arc::clone(&repo),
+            secrets,
+            AiProviderEndpoints {
+                anthropic_messages_url: format!("{base}/anthropic"),
+                gemini_api_base: format!("{base}/gemini"),
+                openai_chat_url: format!("{base}/openai"),
+            },
+        );
+
+        for (provider, expected_reply) in [
+            (
+                cofestory_core::AiProvider::Anthropic,
+                "Anthropic Bean 등록 완료",
+            ),
+            (cofestory_core::AiProvider::Gemini, "Gemini Bean 등록 완료"),
+            (cofestory_core::AiProvider::OpenAi, "OpenAI Bean 등록 완료"),
+        ] {
+            let cfg = service
+                .update_config(cofestory_core::UpdateAiConfigRequest {
+                    active_provider: provider,
+                    model: None,
+                    api_key: Some("sk-secret-value".to_string()),
+                    key_provider: Some(provider),
+                })
+                .await
+                .unwrap();
+            assert!(cfg.has_key_for(provider));
+
+            let res = service
+                .chat(cofestory_core::AiChatRequest {
+                    messages: vec![cofestory_core::AiChatMessage {
+                        role: cofestory_core::AiChatRole::User,
+                        content: "원두 등록해줘".to_string(),
+                    }],
+                    provider: Some(provider),
+                    model: None,
+                })
+                .await
+                .unwrap();
+            assert!(res.mutated);
+            assert_eq!(res.reply, expected_reply);
+            assert_eq!(res.tool_actions.len(), 1);
+            assert_eq!(res.tool_actions[0].tool_name, "create_bean");
+        }
+
+        let beans = repo.list_beans().await.unwrap();
+        assert_eq!(beans.len(), 3);
+        srv.abort();
     }
 }
