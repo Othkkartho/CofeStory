@@ -165,10 +165,6 @@ impl FromStr for BeanSortBy {
     }
 }
 
-const fn default_true() -> bool {
-    true
-}
-
 /// Controls which optional bean metadata fields are visible in forms and detail views.
 ///
 /// Defaults reflect fields that everyday home-brewing consumers commonly check,
@@ -205,10 +201,6 @@ pub struct BeanFieldConfig {
     pub quality_avg_bean_diameter: bool,
     pub quality_screen_size: bool,
     pub quality_size_grade: bool,
-
-    // Description (설명 · 메모)
-    #[serde(default = "default_true")]
-    pub desc_memo: bool,
 }
 
 impl BeanFieldConfig {
@@ -250,11 +242,6 @@ impl BeanFieldConfig {
         self.quality_screen_size = d.quality_screen_size;
         self.quality_size_grade = d.quality_size_grade;
     }
-
-    /// Restores only the Description category visibility flag to default.
-    pub fn reset_description(&mut self) {
-        self.desc_memo = Self::default().desc_memo;
-    }
 }
 
 impl Default for BeanFieldConfig {
@@ -289,9 +276,6 @@ impl Default for BeanFieldConfig {
             quality_avg_bean_diameter: false,
             quality_screen_size: false,
             quality_size_grade: true,
-
-            // Description
-            desc_memo: true,
         }
     }
 }
@@ -320,9 +304,6 @@ pub struct RecipeFieldConfig {
     pub pour_method: bool,
     pub pour_agitate: bool,
     pub pour_timeline_preview: bool,
-
-    // Memo (메모)
-    pub memo_text: bool,
 }
 
 impl Default for RecipeFieldConfig {
@@ -343,7 +324,6 @@ impl Default for RecipeFieldConfig {
             pour_method: true,
             pour_agitate: true,
             pour_timeline_preview: true,
-            memo_text: true,
         }
     }
 }
@@ -377,11 +357,6 @@ impl RecipeFieldConfig {
         self.pour_method = d.pour_method;
         self.pour_agitate = d.pour_agitate;
         self.pour_timeline_preview = d.pour_timeline_preview;
-    }
-
-    /// Restores only the Memo category visibility flag to default.
-    pub fn reset_memo(&mut self) {
-        self.memo_text = Self::default().memo_text;
     }
 }
 

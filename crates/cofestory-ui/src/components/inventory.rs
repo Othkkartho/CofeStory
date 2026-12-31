@@ -19,7 +19,6 @@ enum BeanFieldCategory {
     Crop,
     Roast,
     Quality,
-    Description,
 }
 
 impl BeanFieldCategory {
@@ -28,7 +27,6 @@ impl BeanFieldCategory {
             Self::Crop => "생두 · 산지 정보 (Crop Info)",
             Self::Roast => "로스팅 정보 (Roast Info)",
             Self::Quality => "원두 품질 지표 (Bean Qualities)",
-            Self::Description => "설명 · 메모 (Description)",
         }
     }
 }
@@ -1361,7 +1359,6 @@ pub fn BeansView(
             BeanFieldCategory::Crop => prefs.bean_fields.reset_crop_info(),
             BeanFieldCategory::Roast => prefs.bean_fields.reset_roast_info(),
             BeanFieldCategory::Quality => prefs.bean_fields.reset_qualities(),
-            BeanFieldCategory::Description => prefs.bean_fields.reset_description(),
         }
         let _ = user_prefs.try_set(prefs.clone());
         let client = api.get_untracked();
@@ -2916,28 +2913,16 @@ pub fn BeansView(
                         <span class="bean-category-title">"설명 · 메모 (Description)"</span>
                     </summary>
                     <div class="bean-category-body stack">
-                        <Show
-                            when=move || user_prefs.get().bean_fields.desc_memo
-                            fallback=move || view! {
-                                <p class="hint" style="margin: 0;">"표시 중인 필드가 없습니다. 아래 '필드 편집'에서 항목을 켤 수 있습니다."</p>
-                            }
-                        >
-                            <div class="field">
-                                <label for="bean-memo">"자유 메모"</label>
-                                <textarea
-                                    id="bean-memo"
-                                    autocomplete="off"
-                                    rows="4"
-                                    placeholder="추출 팁, 보관 상태, 향미 변화, 로스터 설명 등을 자유롭게 작성하세요..."
-                                    prop:value=move || memo.get()
-                                    on:input=move |ev| memo.set(event_target_value(&ev))
-                                ></textarea>
-                            </div>
-                        </Show>
-                        <div class="category-field-editor-bar">
-                            <button id="btn-bean-fields-desc" type="button" class="btn btn-sm field-editor-inline-btn" on:click=move |_| open_field_editor(BeanFieldCategory::Description)>
-                                "필드 편집"
-                            </button>
+                        <div class="field">
+                            <label for="bean-memo">"자유 메모"</label>
+                            <textarea
+                                id="bean-memo"
+                                autocomplete="off"
+                                rows="4"
+                                placeholder="추출 팁, 보관 상태, 향미 변화, 로스터 설명 등을 자유롭게 작성하세요..."
+                                prop:value=move || memo.get()
+                                on:input=move |ev| memo.set(event_target_value(&ev))
+                            ></textarea>
                         </div>
                     </div>
                 </details>
@@ -3009,7 +2994,7 @@ pub fn BeansView(
                         || (bf.quality_avg_bean_diameter && bean.avg_bean_diameter.is_some())
                         || (bf.quality_screen_size && bean.screen_size.is_some())
                         || (bf.quality_size_grade && bean.size_grade.is_some());
-                    let visible_memo = bf.desc_memo.then_some(bean.memo).flatten();
+                    let visible_memo = bean.memo;
                     let safe_url = bean.purchase_url.as_deref().and_then(safe_external_url);
                     let has_any_detail = has_blend
                         || has_crop
@@ -3308,13 +3293,6 @@ pub fn BeansView(
                                     <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.quality_avg_bean_diameter on:change=move |ev| update_field_cfg(|c, v| c.quality_avg_bean_diameter = v, event_target_checked(&ev)) /><span>"평균 원두 직경"</span></label>
                                     <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.quality_screen_size on:change=move |ev| update_field_cfg(|c, v| c.quality_screen_size = v, event_target_checked(&ev)) /><span>"스크린 사이즈"</span></label>
                                     <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.quality_size_grade on:change=move |ev| update_field_cfg(|c, v| c.quality_size_grade = v, event_target_checked(&ev)) /><span>"크기 등급"</span></label>
-                                </div>
-                            </section>
-                        }.into_any(),
-                        Some(BeanFieldCategory::Description) => view! {
-                            <section class="field-editor-section">
-                                <div class="field-editor-grid">
-                                    <label class="checkbox-inline"><input id="bean-field-opt-desc-memo" type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().bean_fields.desc_memo on:change=move |ev| update_field_cfg(|c, v| c.desc_memo = v, event_target_checked(&ev)) /><span>"자유 메모"</span></label>
                                 </div>
                             </section>
                         }.into_any(),

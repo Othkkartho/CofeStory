@@ -16,7 +16,6 @@ enum RecipeFieldCategory {
     Equipment,
     Parameters,
     Pours,
-    Memo,
 }
 
 impl RecipeFieldCategory {
@@ -25,7 +24,6 @@ impl RecipeFieldCategory {
             Self::Equipment => "기물 · 물 추천 (Equipment & Water)",
             Self::Parameters => "기본 추출 조건 (Brew Parameters)",
             Self::Pours => "차수별 추출 · 타임라인 (Pour Steps)",
-            Self::Memo => "메모 (Memo)",
         }
     }
 }
@@ -214,7 +212,6 @@ pub fn RecipesView(
             RecipeFieldCategory::Equipment => prefs.recipe_fields.reset_equipment(),
             RecipeFieldCategory::Parameters => prefs.recipe_fields.reset_parameters(),
             RecipeFieldCategory::Pours => prefs.recipe_fields.reset_pours(),
-            RecipeFieldCategory::Memo => prefs.recipe_fields.reset_memo(),
         }
         let _ = user_prefs.try_set(prefs.clone());
         let client = api.get_untracked();
@@ -2446,27 +2443,15 @@ pub fn RecipesView(
                             <span class="bean-category-title">"메모 (Memo)"</span>
                         </summary>
                         <div class="bean-category-body stack">
-                            <Show
-                                when=move || user_prefs.get().recipe_fields.memo_text
-                                fallback=move || view! {
-                                    <p class="hint" style="margin: 0;">"표시 중인 필드가 없습니다. 아래 '필드 편집'에서 항목을 켤 수 있습니다."</p>
-                                }
-                            >
-                                <div class="field">
-                                    <label for="recipe-memo">"자유 메모"</label>
-                                    <textarea
-                                        id="recipe-memo"
-                                        rows="4"
-                                        placeholder="푸어 스타일, 주의사항 등..."
-                                        prop:value=move || memo.get()
-                                        on:input=move |ev| memo.set(event_target_value(&ev))
-                                    ></textarea>
-                                </div>
-                            </Show>
-                            <div class="category-field-editor-bar">
-                                <button id="btn-recipe-fields-memo" type="button" class="btn btn-sm field-editor-inline-btn" on:click=move |_| open_field_editor(RecipeFieldCategory::Memo)>
-                                    "필드 편집"
-                                </button>
+                            <div class="field">
+                                <label for="recipe-memo">"자유 메모"</label>
+                                <textarea
+                                    id="recipe-memo"
+                                    rows="4"
+                                    placeholder="푸어 스타일, 주의사항 등..."
+                                    prop:value=move || memo.get()
+                                    on:input=move |ev| memo.set(event_target_value(&ev))
+                                ></textarea>
                             </div>
                         </div>
                     </details>
@@ -2688,7 +2673,7 @@ pub fn RecipesView(
                             />
                         </div>
 
-                        {(rf.memo_text).then_some(r.memo.clone()).flatten().map(|m| view! {
+                        {r.memo.clone().map(|m| view! {
                             <div class="sub-panel stack" style="gap: 0.3rem;">
                                 <strong style="font-size: 0.85rem; color: var(--text-muted);">"메모"</strong>
                                 <p style="margin: 0; white-space: pre-wrap;">{m}</p>
@@ -2798,13 +2783,6 @@ pub fn RecipesView(
                                     <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().recipe_fields.pour_timeline_preview on:change=move |ev| update_recipe_field_cfg(|c, v| c.pour_timeline_preview = v, event_target_checked(&ev)) /><span>"추출 타임라인 미리보기"</span></label>
                                 </div>
                                 <p class="hint" style="margin: 0.5rem 0 0;">"※ 차수별 물량은 필수 항목이라 항상 표시됩니다."</p>
-                            </section>
-                        }.into_any(),
-                        Some(RecipeFieldCategory::Memo) => view! {
-                            <section class="field-editor-section">
-                                <div class="field-editor-grid">
-                                    <label class="checkbox-inline"><input id="recipe-field-opt-memo" type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().recipe_fields.memo_text on:change=move |ev| update_recipe_field_cfg(|c, v| c.memo_text = v, event_target_checked(&ev)) /><span>"자유 메모"</span></label>
-                                </div>
                             </section>
                         }.into_any(),
                         None => view! { <div /> }.into_any(),
