@@ -7,17 +7,26 @@ use leptos::prelude::*;
 /// intermediate states such as `"16."` while typing fractional values.
 #[component]
 pub fn DecimalInput(
-    id: &'static str,
+    #[prop(into)] id: String,
     value: RwSignal<String>,
     decimals: u8,
     min: f64,
     #[prop(optional)] max: Option<f64>,
+    #[prop(optional)] step_units: Option<i64>,
     #[prop(optional)] required: bool,
     #[prop(optional)] placeholder: &'static str,
+    #[prop(optional, into)] aria_describedby: Option<String>,
 ) -> impl IntoView {
-    let step_label = format_step_label(decimals);
+    let unit_step = step_units.unwrap_or(1).max(1);
+    let step_label = format_step_label(decimals, unit_step);
     let step_by = move |delta_units: i64| {
-        let next = step_decimal_value(&value.get_untracked(), delta_units, decimals, min, max);
+        let next = step_decimal_value(
+            &value.get_untracked(),
+            delta_units.saturating_mul(unit_step),
+            decimals,
+            min,
+            max,
+        );
         value.set(next);
     };
 
@@ -32,6 +41,7 @@ pub fn DecimalInput(
                 spellcheck="false"
                 required=required
                 placeholder=placeholder
+                aria-describedby=aria_describedby
                 prop:value=move || value.get()
                 on:input=move |ev| {
                     let raw = event_target_value(&ev);
@@ -173,16 +183,14 @@ pub fn step_decimal_value(
     format!("{:.precision$}", next_units as f64 / scale_f)
 }
 
-fn format_step_label(decimals: u8) -> String {
-    match decimals {
-        0 => "1".to_string(),
-        1 => "0.1".to_string(),
-        2 => "0.01".to_string(),
-        n => {
-            let zeros = "0".repeat(usize::from(n.saturating_sub(1)));
-            format!("0.{zeros}1")
-        }
+fn format_step_label(decimals: u8, unit_step: i64) -> String {
+    let step = unit_step.max(1);
+    if decimals == 0 {
+        return step.to_string();
     }
+    let scale = 10_f64.powi(i32::from(decimals));
+    let precision = usize::from(decimals);
+    format!("{:.precision$}", step as f64 / scale)
 }
 
 #[cfg(test)]
@@ -211,6 +219,13 @@ mod tests {
             "100.00"
         );
         assert_eq!(step_decimal_value("", 1, 2, 0.01, Some(100.0)), "0.01");
+        assert_eq!(step_decimal_value("3", 5, 1, 1.0, Some(5.0)), "3.5");
+        assert_eq!(step_decimal_value("3.5", -5, 1, 1.0, Some(5.0)), "3.0");
+        assert_eq!(step_decimal_value("", 5, 1, 0.0, Some(8.0)), "0.5");
+        assert_eq!(format_step_label(1, 5), "0.5");
+        assert_eq!(format_step_label(1, 1), "0.1");
+        assert_eq!(format_step_label(2, 1), "0.01");
+        assert_eq!(sanitize_decimal_input("4.5", 1), "4.5");
     }
 
     #[test]

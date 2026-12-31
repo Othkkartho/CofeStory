@@ -1542,16 +1542,15 @@ pub fn CuppingNotesView(
                             <div class="form-grid-2">
                                 <div class="field">
                                     <label for="note-temp">"물 온도 (°C) *"</label>
-                                    <input
+                                    <DecimalInput
                                         id="note-temp"
-                                        type="number"
-                                        autocomplete="off"
-                                        step="0.5"
-                                        min="0"
-                                        max="100"
-                                        required
-                                        prop:value=move || water_temp_c.get()
-                                        on:input=move |ev| water_temp_c.set(event_target_value(&ev))
+                                        value=water_temp_c
+                                        decimals=1
+                                        step_units=5
+                                        min=0.0
+                                        max=100.0
+                                        required=true
+                                        placeholder="예: 92.5"
                                     />
                                 </div>
                                 <div class="field">
@@ -1715,87 +1714,79 @@ pub fn CuppingNotesView(
                                         <div class="form-grid-2">
                                             <div class="field">
                                                 <label for="note-overall-score">"종합 점수 (0 ~ 100)"</label>
-                                                <input
+                                                <DecimalInput
                                                     id="note-overall-score"
-                                                    type="number"
-                                                    autocomplete="off"
-                                                    min="0"
-                                                    max="100"
-                                                    step="0.1"
-                                                    required
+                                                    value=overall_score_str
+                                                    decimals=1
+                                                    min=0.0
+                                                    max=100.0
+                                                    required=true
                                                     placeholder="예: 88.5"
-                                                    prop:value=move || overall_score_str.get()
-                                                    on:input=move |ev| overall_score_str.set(event_target_value(&ev))
                                                 />
                                             </div>
                                             <div class="field">
                                                 <label for="note-score-aroma">"아로마 (1 ~ 5)"</label>
-                                                <input
+                                                <DecimalInput
                                                     id="note-score-aroma"
-                                                    type="number"
-                                                    autocomplete="off"
-                                                    min="1"
-                                                    max="5"
-                                                    step="0.5"
-                                                    required
-                                                    prop:value=move || aroma_str.get()
-                                                    on:input=move |ev| aroma_str.set(event_target_value(&ev))
+                                                    value=aroma_str
+                                                    decimals=1
+                                                    step_units=5
+                                                    min=1.0
+                                                    max=5.0
+                                                    required=true
+                                                    placeholder="예: 3.5"
                                                 />
                                             </div>
                                             <div class="field">
                                                 <label for="note-score-acidity">"산미 (1 ~ 5)"</label>
-                                                <input
+                                                <DecimalInput
                                                     id="note-score-acidity"
-                                                    type="number"
-                                                    autocomplete="off"
-                                                    min="1"
-                                                    max="5"
-                                                    step="0.5"
-                                                    required
-                                                    prop:value=move || acidity_str.get()
-                                                    on:input=move |ev| acidity_str.set(event_target_value(&ev))
+                                                    value=acidity_str
+                                                    decimals=1
+                                                    step_units=5
+                                                    min=1.0
+                                                    max=5.0
+                                                    required=true
+                                                    placeholder="예: 3.5"
                                                 />
                                             </div>
                                             <div class="field">
                                                 <label for="note-score-sweetness">"단맛 (1 ~ 5)"</label>
-                                                <input
+                                                <DecimalInput
                                                     id="note-score-sweetness"
-                                                    type="number"
-                                                    autocomplete="off"
-                                                    min="1"
-                                                    max="5"
-                                                    step="0.5"
-                                                    required
-                                                    prop:value=move || sweetness_str.get()
-                                                    on:input=move |ev| sweetness_str.set(event_target_value(&ev))
+                                                    value=sweetness_str
+                                                    decimals=1
+                                                    step_units=5
+                                                    min=1.0
+                                                    max=5.0
+                                                    required=true
+                                                    placeholder="예: 3.5"
                                                 />
                                             </div>
                                             <div class="field">
                                                 <label for="note-score-bitterness">"쓴맛 (1 ~ 5)"</label>
-                                                <input
+                                                <DecimalInput
                                                     id="note-score-bitterness"
-                                                    type="number"
-                                                    autocomplete="off"
-                                                    min="1"
-                                                    max="5"
-                                                    step="0.5"
-                                                    required
-                                                    prop:value=move || bitterness_str.get()
-                                                    on:input=move |ev| bitterness_str.set(event_target_value(&ev))
+                                                    value=bitterness_str
+                                                    decimals=1
+                                                    step_units=5
+                                                    min=1.0
+                                                    max=5.0
+                                                    required=true
+                                                    placeholder="예: 3.5"
                                                 />
                                             </div>
                                             <div class="field">
                                                 <label for="note-score-body">"바디감(무게감) (1 ~ 5)"</label>
-                                                <input
+                                                <DecimalInput
                                                     id="note-score-body"
-                                                    type="number"
-                                                    autocomplete="off"
-                                                    min="1"
-                                                    max="5"
-                                                    step="0.5"
-                                                    required
-                                                    prop:value=move || body_str.get()
-                                                    on:input=move |ev| body_str.set(event_target_value(&ev))
+                                                    value=body_str
+                                                    decimals=1
+                                                    step_units=5
+                                                    min=1.0
+                                                    max=5.0
+                                                    required=true
+                                                    placeholder="예: 3.5"
                                                 />
                                             </div>
                                         </div>
@@ -1819,17 +1810,16 @@ pub fn CuppingNotesView(
                                                     view! {
                                                         <div class="field">
                                                             <label for=input_id.clone()>{format!("{label} (0 ~ 8)")}</label>
-                                                            <input
+                                                            <DecimalInput
                                                                 id=input_id
-                                                                type="number"
-                                                                autocomplete="off"
-                                                                min="0"
-                                                                max="8"
-                                                                step="0.5"
-                                                                required
-                                                                aria-describedby=help_id.clone()
-                                                                prop:value=move || sig.get()
-                                                                on:input=move |ev| sig.set(event_target_value(&ev))
+                                                                value=sig
+                                                                decimals=1
+                                                                step_units=5
+                                                                min=0.0
+                                                                max=8.0
+                                                                required=true
+                                                                placeholder="예: 6.5"
+                                                                aria_describedby=help_id.clone()
                                                             />
                                                             <span id=help_id class="hint">{desc}</span>
                                                         </div>
