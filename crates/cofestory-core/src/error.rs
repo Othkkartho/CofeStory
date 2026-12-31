@@ -93,4 +93,13 @@ pub enum CoreError {
 
     #[error("Invalid date format for '{field}' (expected YYYY-MM-DD, got '{value}').")]
     InvalidDateFormat { field: &'static str, value: String },
+
+    #[error("Invalid AI provider value: '{value}'.")]
+    InvalidAiProvider { value: String },
+
+    #[error("Invalid AI URL value: '{value}'.")]
+    InvalidAiUrl { value: String },
+
+    #[error("Invalid local MCP port: {port} (must be between 1024 and 65535).")]
+    InvalidLocalMcpPort { port: u16 },
 }

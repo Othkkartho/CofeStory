@@ -1,13 +1,19 @@
 //! Storage repository trait, SQLite (`sqlx`) implementation, secure secret vault,
 //! Google Drive `drive.appdata` OAuth client, and OpenDAL cloud sync for CofeStory.
 
+pub mod ai_client;
+pub mod ai_tools;
 pub mod error;
 pub mod gdrive;
+pub mod mcp;
+pub mod openapi;
 pub mod repository;
 pub mod secrets;
 pub mod sqlite;
 pub mod sync;
 
+pub use ai_client::{AiProviderEndpoints, AiService};
+pub use ai_tools::{ToolExecutionOutcome, ToolSpec, cofestory_tool_specs, execute_cofestory_tool};
 pub use error::StorageError;
 pub use gdrive::{
     APPDATA_SNAPSHOT_NAME, DRIVE_APPDATA_SCOPE, GoogleOAuthEndpoints, build_google_auth_status,
@@ -15,9 +21,16 @@ pub use gdrive::{
     ensure_valid_access_token, load_google_credentials, save_google_credentials,
     sync_google_drive_appdata,
 };
+pub use mcp::{
+    MCP_PROTOCOL_VERSION_LATEST, MCP_PROTOCOL_VERSION_LEGACY, McpDispatchResult,
+    handle_mcp_request, run_mcp_stdio,
+};
+pub use openapi::build_openapi_spec;
 pub use repository::StorageRepository;
 pub use secrets::{
-    EncryptedFileSecretStore, MemorySecretStore, PlatformSecretStore, SecretStore, mask_client_id,
+    EncryptedFileSecretStore, KEY_AI_ANTHROPIC_KEY, KEY_AI_GEMINI_KEY, KEY_AI_LOCAL_LLM_KEY,
+    KEY_AI_OPENAI_KEY, KEY_AI_REMOTE_API_TOKEN, MemorySecretStore, PlatformSecretStore,
+    SecretStore, mask_client_id,
 };
 pub use sqlite::SqliteRepository;
 pub use sync::{CloudSyncService, SNAPSHOT_PATH, SyncManager, today_local_date_str};
@@ -1209,5 +1222,332 @@ mod tests {
                 .search_q,
             "gesha"
         );
+    }
+
+    #[tokio::test]
+    async fn ai_tools_crud_read_only_and_no_delete_enforcement() {
+        let repo = SqliteRepository::connect_in_memory().await.unwrap();
+
+        let rw_specs = cofestory_tool_specs(false);
+        let ro_specs = cofestory_tool_specs(true);
+        assert!(rw_specs.iter().any(|s| s.name == "create_recipe"));
+        assert!(rw_specs.iter().any(|s| s.name == "update_recipe"));
+        assert!(!rw_specs.iter().any(|s| s.name.starts_with("delete_")));
+        assert!(ro_specs.iter().all(|s| !s.is_write));
+        assert!(ro_specs.iter().any(|s| s.name == "list_recipes"));
+
+        // Create & update recipe
+        let r_out = execute_cofestory_tool(
+            &repo,
+            false,
+            "create_recipe",
+            &serde_json::json!({
+                "name": "AI V60",
+                "dripper": "Hario V60",
+                "ref_coffee_g": 15.0,
+                "description": "Sweet balanced cup",
+                "water_recommendation": { "kind": "ppm", "value": "80" },
+                "pours": [
+                    { "water_g": 45.0, "interval_sec": 45, "flow_rate_g_per_sec": 4.5, "pour_method": "center" },
+                    { "water_g": 195.0, "interval_sec": 90, "pour_method": "circle" }
+                ]
+            }),
+        )
+        .await;
+        assert!(!r_out.is_error && r_out.mutated);
+        let recipe_id = r_out.result_json["id"].as_str().unwrap().to_string();
+
+        let r_upd = execute_cofestory_tool(
+            &repo,
+            false,
+            "update_recipe",
+            &serde_json::json!({ "id": recipe_id, "description": "Updated by AI" }),
+        )
+        .await;
+        assert!(!r_upd.is_error && r_upd.mutated);
+        assert_eq!(r_upd.result_json["description"], "Updated by AI");
+        assert_eq!(r_upd.result_json["name"], "AI V60");
+
+        // Create bean with lossless image directly in repo, then update via AI preserving image
+        let img = "data:image/png;base64,iVBORw0KGgo=";
+        let bean = repo
+            .create_bean(CreateBeanRequest {
+                name: "Colombia Pink Bourbon".to_string(),
+                image_data_url: Some(img.to_string()),
+                ..CreateBeanRequest::default()
+            })
+            .await
+            .unwrap();
+        let b_upd = execute_cofestory_tool(
+            &repo,
+            false,
+            "update_bean",
+            &serde_json::json!({ "id": bean.id.to_string(), "flavor_notes": "Pink grapefruit, honey" }),
+        )
+        .await;
+        assert!(!b_upd.is_error && b_upd.mutated);
+        assert_eq!(b_upd.result_json["has_image"], true);
+        assert!(b_upd.result_json.get("image_data_url").is_none());
+        assert_eq!(
+            repo.get_bean(bean.id)
+                .await
+                .unwrap()
+                .image_data_url
+                .as_deref(),
+            Some(img)
+        );
+
+        // Read-only mode blocks writes even if invoked directly
+        let blocked = execute_cofestory_tool(
+            &repo,
+            true,
+            "create_equipment",
+            &serde_json::json!({ "kind": "dripper", "name": "Blocked Dripper" }),
+        )
+        .await;
+        assert!(blocked.is_error && !blocked.mutated);
+
+        // Delete tools are always rejected
+        let del_out = execute_cofestory_tool(
+            &repo,
+            false,
+            "delete_recipe",
+            &serde_json::json!({ "id": recipe_id }),
+        )
+        .await;
+        assert!(del_out.is_error && !del_out.mutated);
+    }
+
+    #[tokio::test]
+    async fn mcp_protocol_negotiation_and_openapi_spec() {
+        let repo = SqliteRepository::connect_in_memory().await.unwrap();
+
+        let init_new = handle_mcp_request(
+            &repo,
+            false,
+            &serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": { "protocolVersion": "2025-03-26" }
+            }),
+        )
+        .await;
+        assert_eq!(
+            init_new.response.unwrap()["result"]["protocolVersion"],
+            "2025-03-26"
+        );
+
+        let init_old = handle_mcp_request(
+            &repo,
+            false,
+            &serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "initialize",
+                "params": { "protocolVersion": "2024-11-05" }
+            }),
+        )
+        .await;
+        assert_eq!(
+            init_old.response.unwrap()["result"]["protocolVersion"],
+            "2024-11-05"
+        );
+
+        let notif = handle_mcp_request(
+            &repo,
+            false,
+            &serde_json::json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
+        )
+        .await;
+        assert!(notif.response.is_none());
+
+        let ro_tools = handle_mcp_request(
+            &repo,
+            true,
+            &serde_json::json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/list" }),
+        )
+        .await;
+        let tool_names: Vec<String> = ro_tools.response.unwrap()["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t["name"].as_str().map(ToOwned::to_owned))
+            .collect();
+        assert!(tool_names.contains(&"list_recipes".to_string()));
+        assert!(!tool_names.contains(&"create_recipe".to_string()));
+
+        let rw_spec = build_openapi_spec("https://coffee.example.com", false, true);
+        assert_eq!(rw_spec["openapi"], "3.1.0");
+        assert!(rw_spec["paths"]["/api/ai/v1/recipes"].get("post").is_some());
+        assert!(
+            rw_spec["paths"]["/api/ai/v1/recipes/{id}"]
+                .get("delete")
+                .is_none()
+        );
+        assert!(rw_spec["components"]["securitySchemes"]["bearerAuth"].is_object());
+
+        let ro_spec = build_openapi_spec("https://coffee.example.com", true, false);
+        assert!(ro_spec["paths"]["/api/ai/v1/recipes"].get("post").is_none());
+        assert!(ro_spec["paths"]["/api/ai/v1/recipes"].get("get").is_some());
+        assert!(ro_spec.get("security").is_none());
+    }
+
+    #[tokio::test]
+    async fn ai_service_local_llm_probe_tool_call_and_remote_token_vault() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let mock = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = mock.local_addr().unwrap().port();
+        let base_url = format!("http://127.0.0.1:{port}/v1");
+
+        let server_task = tokio::spawn(async move {
+            let mut chat_round = 0usize;
+            for _ in 0..4 {
+                let Ok((mut stream, _)) = mock.accept().await else {
+                    break;
+                };
+                let mut buf = vec![0u8; 65536];
+                let mut total = 0usize;
+                let mut header_end: Option<usize> = None;
+                let mut content_len: usize = 0;
+                loop {
+                    let n = stream.read(&mut buf[total..]).await.unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    total += n;
+                    if header_end.is_none()
+                        && let Some(pos) = buf[..total].windows(4).position(|w| w == b"\r\n\r\n")
+                    {
+                        header_end = Some(pos + 4);
+                        let hdr = String::from_utf8_lossy(&buf[..pos]);
+                        for line in hdr.lines() {
+                            if let Some((k, v)) = line.split_once(':')
+                                && k.eq_ignore_ascii_case("content-length")
+                            {
+                                content_len = v.trim().parse().unwrap_or(0);
+                            }
+                        }
+                    }
+                    if let Some(he) = header_end
+                        && total >= he + content_len
+                    {
+                        break;
+                    }
+                }
+                let req = String::from_utf8_lossy(&buf[..total]).to_string();
+                let first = req.lines().next().unwrap_or("");
+                let resp_body = if first.starts_with("GET /v1/models ") {
+                    r#"{"data":[{"id":"llama3.2"},{"id":"qwen2.5:7b"}]}"#.to_string()
+                } else if first.starts_with("POST /v1/chat/completions ") {
+                    chat_round += 1;
+                    if chat_round == 1 {
+                        // Return JSON object arguments (common in Ollama/LM Studio)
+                        serde_json::json!({
+                            "choices": [{
+                                "message": {
+                                    "role": "assistant",
+                                    "tool_calls": [{
+                                        "id": "call_1",
+                                        "type": "function",
+                                        "function": {
+                                            "name": "create_equipment",
+                                            "arguments": { "kind": "dripper", "name": "Origami S" }
+                                        }
+                                    }]
+                                }
+                            }]
+                        })
+                        .to_string()
+                    } else {
+                        serde_json::json!({
+                            "choices": [{
+                                "message": {
+                                    "role": "assistant",
+                                    "content": "Origami S 드리퍼를 등록했습니다."
+                                }
+                            }]
+                        })
+                        .to_string()
+                    }
+                } else {
+                    "{}".to_string()
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
+                    resp_body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let repo = std::sync::Arc::new(SqliteRepository::connect_in_memory().await.unwrap());
+        let secrets = std::sync::Arc::new(MemorySecretStore::new());
+        let ai = AiService::new(
+            std::sync::Arc::clone(&repo),
+            secrets,
+            AiProviderEndpoints::default(),
+        );
+
+        let probe = ai
+            .probe_local_llm(cofestory_core::LocalLlmProbeRequest {
+                base_url: base_url.clone(),
+                api_key: None,
+            })
+            .await
+            .unwrap();
+        assert!(probe.reachable);
+        assert_eq!(probe.models, vec!["llama3.2", "qwen2.5:7b"]);
+
+        let updated = ai
+            .update_config(
+                cofestory_core::UpdateAiConfigRequest {
+                    active_provider: Some(cofestory_core::AiProvider::LocalLlm),
+                    model: Some("qwen2.5:7b".to_string()),
+                    local_llm_base_url: Some(base_url),
+                    ..Default::default()
+                },
+                cofestory_core::AiRuntimeInfoDto::default(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(updated.local_llm_model, "qwen2.5:7b");
+
+        let chat = ai
+            .chat(cofestory_core::AiChatRequest {
+                messages: vec![cofestory_core::AiChatMessage {
+                    role: cofestory_core::AiChatRole::User,
+                    content: "Origami S 드리퍼 등록해줘".to_string(),
+                }],
+                provider: Some(cofestory_core::AiProvider::LocalLlm),
+                model: None,
+            })
+            .await
+            .unwrap();
+        assert!(chat.mutated);
+        assert_eq!(chat.reply, "Origami S 드리퍼를 등록했습니다.");
+        assert_eq!(repo.list_equipment(None).await.unwrap().len(), 1);
+
+        // Remote Bearer token generation & masking (never returned from get_config)
+        let generated = ai
+            .generate_remote_api_token(cofestory_core::AiRuntimeInfoDto::default())
+            .await
+            .unwrap();
+        assert!(generated.token.starts_with("cofestory_"));
+        assert!(generated.config.runtime.has_remote_api_token);
+        let cfg_json = serde_json::to_string(&generated.config).unwrap();
+        assert!(!cfg_json.contains(&generated.token));
+        assert_eq!(
+            ai.effective_remote_api_token(None).unwrap().as_str(),
+            generated.token
+        );
+        ai.delete_remote_api_token(cofestory_core::AiRuntimeInfoDto::default())
+            .await
+            .unwrap();
+        assert!(ai.effective_remote_api_token(None).is_none());
+
+        server_task.abort();
     }
 }
