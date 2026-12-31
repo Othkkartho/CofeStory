@@ -135,7 +135,7 @@ impl EncryptedFileSecretStore {
         }
 
         let mut key = Zeroizing::new([0u8; 32]);
-        rand::thread_rng().fill_bytes(&mut *key);
+        rand::rng().fill_bytes(&mut *key);
         write_restricted_file(&self.key_path, &*key)?;
         Ok(key)
     }
@@ -173,7 +173,7 @@ impl EncryptedFileSecretStore {
             .map_err(|_| StorageError::SecretStore("failed to initialize cipher".to_string()))?;
         let plaintext = Zeroizing::new(serde_json::to_vec(map)?);
         let mut nonce_bytes = [0u8; 12];
-        rand::thread_rng().fill_bytes(&mut nonce_bytes);
+        rand::rng().fill_bytes(&mut nonce_bytes);
         let nonce = Nonce::from_slice(&nonce_bytes);
         let ciphertext = cipher
             .encrypt(nonce, plaintext.as_ref())

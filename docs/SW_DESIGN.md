@@ -294,7 +294,7 @@ GitHub Actions로 PR 검증(CI) 및 `main` 브랜치 병합 시 릴리즈 빌드
 | **Windows** | `cargo tauri build --target x86_64-pc-windows-msvc` | `.msi`, `.zip` |
 | **Android** | `cargo tauri android build` | `.apk` |
 | **iOS** | `cargo tauri ios build` | `.ipa` (macOS 러너 + 서명 필요) |
-| **NAS / Web** | `docker build -f docker/Dockerfile` (`linux/amd64`, `linux/arm64`) | Docker Image / Server 바이너리 (`COFESTORY_SERVER_MODE=web` 또는 `api`/`app`) |
+| **NAS / Web** | `cargo build --release -p cofestory-server --target x86_64-unknown-linux-musl` / `docker build -f docker/Dockerfile` (`rust:1-alpine` + `alpine:3`) | 완전 정적(Static musl) Linux 바이너리(`.tar.gz`, `glibc` 비의존) & Alpine Docker Image (`COFESTORY_SERVER_MODE=web` 또는 `api`/`app`) |
 
 **서버 실행 모드 환경 변수 (`COFESTORY_SERVER_MODE`):**
 

@@ -814,6 +814,6 @@ fn extract_google_error_message(body: &str) -> String {
 
 fn random_url_safe(byte_len: usize) -> String {
     let mut bytes = vec![0u8; byte_len];
-    rand::thread_rng().fill_bytes(&mut bytes);
+    rand::rng().fill_bytes(&mut bytes);
     URL_SAFE_NO_PAD.encode(&bytes)
 }

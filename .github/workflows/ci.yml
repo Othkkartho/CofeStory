@@ -10,18 +10,18 @@ env:
 
 jobs:
   verify-linux:
-    name: Linux (Fmt, Clippy, Test, WASM & Server Build)
+    name: Linux (Fmt, Clippy, Test, WASM & Static Musl Server)
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
-      - name: Install Linux Tauri dependencies
+      - name: Install Linux Tauri and musl dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential pkg-config libssl-dev \
+            build-essential pkg-config libssl-dev musl-tools \
             libgtk-3-dev libwebkit2gtk-4.1-dev \
             libayatana-appindicator3-dev librsvg2-dev
 
@@ -29,13 +29,15 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
-          targets: wasm32-unknown-unknown
+          targets: wasm32-unknown-unknown,x86_64-unknown-linux-musl
 
       - name: Cache Cargo registry and target
         uses: Swatinem/rust-cache@v2
 
       - name: Install Trunk
-        uses: jetli/trunk-action@v0.4.0
+        uses: taiki-e/install-action@v2
+        with:
+          tool: trunk
 
       - name: Build Leptos WASM UI (Web mode)
         working-directory: crates/cofestory-ui
@@ -56,8 +58,22 @@ jobs:
           cargo check -p cofestory-ui --target wasm32-unknown-unknown --no-default-features --features web
           cargo check -p cofestory-ui --target wasm32-unknown-unknown --no-default-features --features tauri
 
-      - name: Build cofestory-server (release)
-        run: cargo build --release -p cofestory-server
+      - name: Build static cofestory-server (x86_64-unknown-linux-musl)
+        env:
+          CC_x86_64_unknown_linux_musl: musl-gcc
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
+        run: cargo build --release -p cofestory-server --target x86_64-unknown-linux-musl
+
+      - name: Verify static linking and smoke-test server binary
+        run: |
+          BIN="target/x86_64-unknown-linux-musl/release/cofestory-server"
+          file "$BIN"
+          if readelf -d "$BIN" 2>/dev/null | grep -q 'NEEDED'; then
+            echo "ERROR: cofestory-server has dynamic library dependencies!" >&2
+            readelf -d "$BIN"
+            exit 1
+          fi
+          printf '{"jsonrpc":"2.0","id":1,"method":"ping"}\n' | "$BIN" --mcp --db /tmp/cofestory-ci-smoke.db | grep -q '"result":{}'
 
   verify-desktop:
     name: Release Env Test (${{ matrix.label }})
@@ -77,7 +93,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -88,7 +104,9 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Install Trunk
-        uses: jetli/trunk-action@v0.4.0
+        uses: taiki-e/install-action@v2
+        with:
+          tool: trunk
 
       - name: Build Leptos WASM UI (Tauri mode)
         working-directory: crates/cofestory-ui
