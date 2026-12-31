@@ -267,7 +267,7 @@ impl AiService {
         mut runtime: AiRuntimeInfoDto,
     ) -> Result<AiTokenGenerateResponse, StorageError> {
         let mut bytes = [0u8; 32];
-        rand::thread_rng().fill_bytes(&mut bytes);
+        rand::rng().fill_bytes(&mut bytes);
         let mut token = String::with_capacity(10 + 64);
         token.push_str("cofestory_");
         for b in bytes {
