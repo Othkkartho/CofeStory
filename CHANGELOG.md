@@ -5,6 +5,25 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2026-12-31
+
+### Added
+- **Unified AI Integration (PC Local Clients & External Cloud Clients)**:
+  - **PC Local Clients** (Claude Desktop, ChatGPT Desktop, Gemini CLI, Antigravity, Local LLMs):
+    - Added `--mcp [--db <path>]` stdio JSON-RPC 2.0 mode to both `cofestory-server` and `cofestory-app` (Tauri desktop binary targeting the user's real SQLite database).
+    - Added an optional loopback-only (`127.0.0.1:<port>`, default `37210`) **Local MCP HTTP + OpenAPI Bridge** in `cofestory-app` (toggleable ON/OFF in Settings).
+    - Added **Local LLM (OpenAI-compatible)** support (`Ollama`, `LM Studio`, `Open WebUI`, etc.) with quick presets, live connectivity probe & model discovery (`/models` + Ollama `/api/tags` fallback), optional API key, and graceful fallback when a local model does not support tool calling.
+  - **External Cloud Clients** (Claude, ChatGPT, Gemini):
+    - Added Streamable HTTP MCP endpoint (`POST /mcp`, `GET /mcp` → `405`, `DELETE /mcp` → `204`, `Mcp-Session-Id` header, protocol negotiation `2025-03-26` & `2024-11-05`) with native `rustls` TLS (`COFESTORY_TLS_CERT_PATH` / `COFESTORY_TLS_KEY_PATH`), HTTPS enforcement (`426` on remote non-HTTPS), and Bearer token authentication.
+    - Added OpenAPI 3.1.0 specification (`GET /api/openapi.json`) targeting AI-scoped REST routes (`/api/ai/v1/{recipes,beans,equipment,notes,roasteries}`).
+    - Added in-app cloud provider support for Claude (Anthropic), Gemini (Google), and ChatGPT (OpenAI) using OS/encrypted `SecretStore` for API keys and generated Bearer tokens.
+- **Permission Model & Read-Only Mode**:
+  - AI tools and `/api/ai/v1/*` support **Read + Create + Update** across Recipes, Beans, Equipment, and Brewing Notes (and Read for Roasteries). **Delete tools/endpoints are never exposed.**
+  - Added a global **`읽기 전용 모드`** toggle persisted in SQLite and enforced live across MCP stdio/HTTP, OpenAPI/AI-v1 REST, and In-App AI Assistant.
+- **Clean Tabbed AI Settings & AI Assistant UI**:
+  - Redesigned AI Settings into a compact, uncluttered 3-tab interface (`PC 클라이언트` | `외부 클라이언트` | `앱 내 어시스턴트`) with client selector pills, auto-populated config snippets (using actual executable/DB/URL paths), 1-click Copy buttons, and a one-time Bearer token reveal box.
+  - Added **`유틸 → AI 어시스턴트`** chat view with provider selector, starter prompts, live tool-action badges, and automatic data reload after mutations.
+
 ## [0.3.0] - 2026-12-31
 
 ### Added

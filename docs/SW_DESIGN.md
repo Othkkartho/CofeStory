@@ -209,12 +209,35 @@ CofeStoryProject/
 | `POST` | `/api/db/import` | JSON 백업 가져오기 (`merge` LWW 병합 / `replace` 트랜잭션 전체 덮어쓰기, 최대 `64 MiB`) |
 | `GET` | `/api/sync/export` | 동기화 스냅샷(JSON, Tombstone 포함) 내보내기 |
 | `POST` | `/api/sync/run` | 지정된 `CloudBackendConfig`로 OpenDAL 양방향 LWW 동기화 실행 |
+| `GET` / `PUT` | `/api/ai/config` | AI 설정(활성 제공자, 모델, 로컬 LLM URL, `read_only`, 로컬 MCP 브리지, 런타임 메타데이터) 조회·수정 |
+| `DELETE` | `/api/ai/key?provider=` | 지정된 AI 제공자의 보안 저장소 API 키 삭제 |
+| `POST` / `DELETE` | `/api/ai/token/generate`, `/api/ai/token` | 원격 AI/MCP Bearer 토큰 발급(1회 반환) 및 삭제 |
+| `POST` | `/api/ai/local-llm/probe` | 로컬 LLM(Ollama/LM Studio/OpenAI 호환) 연결 테스트 및 모델 목록 조회 |
+| `POST` | `/api/ai/chat` | 앱 내 AI 어시스턴트 대화 실행 (도구 호출 포함) |
+| `POST` / `GET` / `DELETE` | `/mcp` | Streamable HTTP MCP JSON-RPC 2.0 엔드포인트 (원격 HTTPS 필수, Bearer 인증, `2025-03-26`·`2024-11-05`) |
+| `GET` | `/api/openapi.json` | OpenAPI 3.1.0 스펙 (ChatGPT Custom GPT Actions·외부 REST용, `/api/ai/v1/*` 대상) |
+| `GET` / `POST` / `PUT` | `/api/ai/v1/{recipes,beans,equipment,notes,roasteries}` | AI 전용 REST API (HTTPS + Bearer + `read_only` 적용, **DELETE 미제공**) |
 
 > 참고: 무손실 원본 원두 이미지가 포함된 백업 JSON(`2.8 MiB+`) 및 대용량 요청을 수용하기 위해 HTTP 본문 제한(`DefaultBodyLimit`)을 **`64 MiB`**로 설정합니다.
 
 ### 4.2 Tauri v2 IPC 커맨드 (`cofestory-app`)
 
-`health_check`, `list_recipes`, `get_recipe`, `create_recipe`, `update_recipe`, `delete_recipe`, `list_cupping_notes`, `get_cupping_note`, `create_cupping_note`, `update_cupping_note`, `delete_cupping_note`, `list_equipment`, `create_equipment`, `update_equipment`, `delete_equipment`, `list_beans`, `create_bean`, `update_bean`, `delete_bean`, `list_roasteries`, `create_roastery`, `update_roastery`, `delete_roastery`, `export_sync_snapshot`, `export_database`, `import_database`, `run_cloud_sync`, `run_configured_sync`, `get_sync_overview`, `update_sync_settings`, `save_google_credentials`, `delete_google_credentials`, `connect_google_drive`, `disconnect_google_drive`, `approve_quota_override`, `open_external_url`.
+`health_check`, `list_recipes`, `get_recipe`, `create_recipe`, `update_recipe`, `delete_recipe`, `list_cupping_notes`, `get_cupping_note`, `create_cupping_note`, `update_cupping_note`, `delete_cupping_note`, `list_equipment`, `create_equipment`, `update_equipment`, `delete_equipment`, `list_beans`, `create_bean`, `update_bean`, `delete_bean`, `list_roasteries`, `create_roastery`, `update_roastery`, `delete_roastery`, `export_sync_snapshot`, `export_database`, `import_database`, `run_cloud_sync`, `run_configured_sync`, `get_sync_overview`, `update_sync_settings`, `save_google_credentials`, `delete_google_credentials`, `connect_google_drive`, `disconnect_google_drive`, `approve_quota_override`, `open_external_url`, `get_user_preferences`, `save_user_preferences`, `get_ai_config`, `update_ai_config`, `delete_ai_key`, `generate_ai_remote_token`, `delete_ai_remote_token`, `probe_local_llm`, `ai_chat`.
+
+### 4.3 v0.4.0 AI 연동 아키텍처 (PC 로컬 + 외부 클라우드 + 앱 내 어시스턴트)
+
+1. **PC 로컬 AI 클라이언트** (Claude Desktop, ChatGPT Desktop, Gemini CLI, Antigravity, 로컬 LLM):
+   * **MCP stdio (`--mcp [--db <path>]`)**: `cofestory-server`와 `cofestory-app` 바이너리 모두에서 동작하며 로그는 `stderr`로 분리하고 `stdout`은 순수 JSON-RPC 2.0 프레임만 출력합니다.
+   * **로컬 루프백 MCP HTTP 브리지 (`127.0.0.1:<port>`, 기본 `37210`)**: 데스크톱 앱(`cofestory-app`) 내 토글 가능한 HTTP MCP + OpenAPI 브리지로 PC 외부로 노출되지 않습니다.
+   * **로컬 LLM (OpenAI 호환)**: Ollama(`http://localhost:11434/v1`), LM Studio(`http://localhost:1234/v1`), Open WebUI 등 연결 테스트/모델 목록 조회 및 도구 호출 미지원 모델용 데이터 요약 폴백을 지원합니다.
+2. **외부 클라우드 AI 클라이언트** (Claude, ChatGPT, Gemini):
+   * `POST /mcp` (Streamable HTTP, `Mcp-Session-Id` 지원, 원격 접속 시 HTTPS 필수 — 자체 `rustls` TLS 또는 `X-Forwarded-Proto: https` 리버스 프록시), `GET /api/openapi.json`, `/api/ai/v1/*`를 통해 연동하며 Bearer 토큰(`COFESTORY_API_TOKEN` 또는 보안 저장소 발급 토큰)으로 인증합니다.
+3. **권한 정책**:
+   * **조회·생성·수정**만 지원하며 **삭제 도구 및 DELETE 엔드포인트는 제공하지 않습니다.**
+   * 전역 **`읽기 전용 모드`** 토글이 SQLite에 저장되며 MCP·OpenAPI/AI-v1·앱 내 어시스턴트 전반에 실시간으로 적용됩니다.
+4. **깔끔한 UI**:
+   * 설정 화면의 `AI 연동` 카드는 `읽기 전용 모드` 토글 + 3탭(`PC 클라이언트` | `외부 클라이언트` | `앱 내 어시스턴트`) + 클라이언트별 선택 필 구조로 필요한 설정 스니펫만 간결하게 표시합니다.
+   * `유틸 → AI 어시스턴트` 탭에서 로컬/클라우드 제공자를 선택해 바로 대화할 수 있습니다.
 
 ---
 
