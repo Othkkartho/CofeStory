@@ -2,17 +2,21 @@ use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderValue, StatusCode, Uri, header};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use axum::response::{Html, IntoResponse, Response};
 use cofestory_core::{
-    Bean, CloudBackendConfig, CreateBeanRequest, CreateCuppingNoteRequest, CreateEquipmentRequest,
-    CreateRecipeRequest, CreateRoasteryRequest, CuppingNote, DbImportRequest, DbImportResultDto,
-    EquipmentItem, EquipmentKind, GoogleDriveAuthStatus, HealthStatus, NoteFilter,
-    QuotaOverrideRequest, Recipe, RoastLevel, Roastery, SaveGoogleCredentialsRequest,
-    SyncOverviewDto, SyncResultDto, SyncSnapshot, UpdateBeanRequest, UpdateCuppingNoteRequest,
+    AiChatRequest, AiChatResponse, AiConfigDto, AiProvider, Bean, CloudBackendConfig,
+    CreateBeanRequest, CreateCuppingNoteRequest, CreateEquipmentRequest, CreateRecipeRequest,
+    CreateRoasteryRequest, CuppingNote, DbImportRequest, DbImportResultDto, EquipmentItem,
+    EquipmentKind, GoogleDriveAuthStatus, HealthStatus, NoteFilter, QuotaOverrideRequest, Recipe,
+    RoastLevel, Roastery, SaveGoogleCredentialsRequest, SyncOverviewDto, SyncResultDto,
+    SyncSnapshot, UpdateAiConfigRequest, UpdateBeanRequest, UpdateCuppingNoteRequest,
     UpdateEquipmentRequest, UpdateRecipeRequest, UpdateRoasteryRequest, UpdateSyncSettingsRequest,
+    UserPreferences,
 };
-use cofestory_storage::{SqliteRepository, StorageRepository, SyncManager};
+use cofestory_storage::{
+    AiService, SqliteRepository, StorageRepository, SyncManager, handle_mcp_request,
+};
 use rust_embed::RustEmbed;
 use serde::Deserialize;
 use uuid::Uuid;
@@ -24,7 +28,9 @@ use crate::error::ApiError;
 pub struct AppState {
     pub repo: Arc<SqliteRepository>,
     pub sync: Arc<SyncManager>,
+    pub ai: Arc<AiService>,
     pub server_mode: ServerMode,
+    pub api_token: Option<String>,
 }
 
 #[derive(RustEmbed)]
@@ -368,6 +374,103 @@ pub async fn approve_quota_override(
     Json(req): Json<QuotaOverrideRequest>,
 ) -> Result<Json<SyncOverviewDto>, ApiError> {
     Ok(Json(state.sync.approve_quota_override(req).await?))
+}
+
+pub async fn get_user_preferences(
+    State(state): State<AppState>,
+) -> Result<Json<UserPreferences>, ApiError> {
+    Ok(Json(state.repo.load_user_preferences().await?))
+}
+
+pub async fn save_user_preferences(
+    State(state): State<AppState>,
+    Json(prefs): Json<UserPreferences>,
+) -> Result<Json<UserPreferences>, ApiError> {
+    Ok(Json(state.repo.save_user_preferences(&prefs).await?))
+}
+
+pub async fn get_ai_config(State(state): State<AppState>) -> Result<Json<AiConfigDto>, ApiError> {
+    Ok(Json(state.ai.get_config().await?))
+}
+
+pub async fn update_ai_config(
+    State(state): State<AppState>,
+    Json(req): Json<UpdateAiConfigRequest>,
+) -> Result<Json<AiConfigDto>, ApiError> {
+    Ok(Json(state.ai.update_config(req).await?))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DeleteAiKeyQuery {
+    pub provider: String,
+}
+
+pub async fn delete_ai_key(
+    State(state): State<AppState>,
+    Query(query): Query<DeleteAiKeyQuery>,
+) -> Result<Json<AiConfigDto>, ApiError> {
+    let provider = query.provider.parse::<AiProvider>()?;
+    Ok(Json(state.ai.delete_api_key(provider).await?))
+}
+
+pub async fn ai_chat(
+    State(state): State<AppState>,
+    Json(req): Json<AiChatRequest>,
+) -> Result<Json<AiChatResponse>, ApiError> {
+    let response = state.ai.chat(req).await?;
+    if response.mutated {
+        state.sync.trigger_on_save_if_enabled();
+    }
+    Ok(Json(response))
+}
+
+/// Streamable HTTP MCP JSON-RPC 2.0 endpoint for Claude, Gemini, and ChatGPT clients.
+pub async fn mcp_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(payload): Json<serde_json::Value>,
+) -> Response {
+    if let Some(ref expected) = state.api_token {
+        let provided = headers
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.strip_prefix("Bearer "))
+            .map(str::trim);
+        if provided != Some(expected.as_str()) {
+            return (
+                StatusCode::UNAUTHORIZED,
+                Json(serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "error": { "code": -32001, "message": "Unauthorized: valid Bearer token required." }
+                })),
+            )
+                .into_response();
+        }
+    }
+
+    let result = handle_mcp_request(&state.repo, &payload).await;
+    if result.mutated {
+        state.sync.trigger_on_save_if_enabled();
+    }
+    match result.response {
+        Some(body) => (StatusCode::OK, Json(body)).into_response(),
+        None => StatusCode::ACCEPTED.into_response(),
+    }
+}
+
+/// Serves an OpenAPI 3.1.0 specification compatible with ChatGPT Custom GPT Actions.
+pub async fn openapi_spec(headers: HeaderMap) -> Json<serde_json::Value> {
+    let host = headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("localhost:3000");
+    let scheme = headers
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("http");
+    Json(crate::openapi::build_openapi_spec(&format!(
+        "{scheme}://{host}"
+    )))
 }
 
 /// Fallback handler used when `COFESTORY_SERVER_MODE=api` (Web UI disabled).

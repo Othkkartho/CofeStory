@@ -4,18 +4,28 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
-use cofestory_server::{ServerMode, build_router_with_options};
-use cofestory_storage::{GoogleOAuthEndpoints, PlatformSecretStore, SqliteRepository, SyncManager};
+use cofestory_server::{ServerMode, build_router_full};
+use cofestory_storage::{
+    AiProviderEndpoints, AiService, GoogleOAuthEndpoints, PlatformSecretStore, SqliteRepository,
+    SyncManager, handle_mcp_request,
+};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tracing_subscriber::EnvFilter;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| EnvFilter::new("cofestory_server=info,tower_http=info")),
-        )
-        .init();
+    let is_mcp_stdio = std::env::args().any(|a| a == "--mcp");
+    let env_filter = EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| EnvFilter::new("cofestory_server=info,tower_http=info"));
+    if is_mcp_stdio {
+        // Keep stdout clean for MCP JSON-RPC 2.0 frames.
+        tracing_subscriber::fmt()
+            .with_env_filter(env_filter)
+            .with_writer(std::io::stderr)
+            .init();
+    } else {
+        tracing_subscriber::fmt().with_env_filter(env_filter).init();
+    }
 
     let server_mode = ServerMode::from_env().map_err(anyhow::Error::msg)?;
     let bind_raw = std::env::var("COFESTORY_BIND").unwrap_or_else(|_| "0.0.0.0:3000".to_string());
@@ -44,11 +54,58 @@ async fn main() -> anyhow::Result<()> {
     let secrets = Arc::new(PlatformSecretStore::new(data_dir));
     let sync = Arc::new(SyncManager::new(
         Arc::clone(&repo),
-        secrets,
+        Arc::clone(&secrets) as Arc<dyn cofestory_storage::SecretStore>,
         GoogleOAuthEndpoints::default(),
     ));
 
-    let app = build_router_with_options(repo, Arc::clone(&sync), server_mode);
+    if is_mcp_stdio {
+        tracing::info!("CofeStory MCP stdio server started (db={db_url})");
+        let stdin = BufReader::new(tokio::io::stdin());
+        let mut lines = stdin.lines();
+        let mut stdout = tokio::io::stdout();
+        while let Some(line) = lines.next_line().await? {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let payload: serde_json::Value = match serde_json::from_str(trimmed) {
+                Ok(v) => v,
+                Err(err) => {
+                    let resp = serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "id": null,
+                        "error": { "code": -32700, "message": format!("Parse error: {err}") }
+                    });
+                    stdout.write_all(resp.to_string().as_bytes()).await?;
+                    stdout.write_all(b"\n").await?;
+                    stdout.flush().await?;
+                    continue;
+                }
+            };
+            let result = handle_mcp_request(&repo, &payload).await;
+            if result.mutated {
+                sync.trigger_on_save_if_enabled();
+            }
+            if let Some(resp) = result.response {
+                stdout.write_all(resp.to_string().as_bytes()).await?;
+                stdout.write_all(b"\n").await?;
+                stdout.flush().await?;
+            }
+        }
+        return Ok(());
+    }
+
+    let ai = Arc::new(AiService::new(
+        Arc::clone(&repo),
+        secrets,
+        AiProviderEndpoints::default(),
+    ));
+    let api_token = std::env::var("COFESTORY_API_TOKEN")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    let app = build_router_full(repo, Arc::clone(&sync), ai, server_mode, api_token);
     let addr: SocketAddr = bind_raw
         .parse()
         .with_context(|| format!("invalid COFESTORY_BIND address: {bind_raw}"))?;

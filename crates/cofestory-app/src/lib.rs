@@ -4,7 +4,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use cofestory_storage::{GoogleOAuthEndpoints, PlatformSecretStore, SqliteRepository, SyncManager};
+use cofestory_storage::{
+    AiProviderEndpoints, AiService, GoogleOAuthEndpoints, PlatformSecretStore, SqliteRepository,
+    SyncManager,
+};
 use tauri::Manager;
 
 use crate::commands::AppState;
@@ -32,14 +35,19 @@ pub fn run() {
             let secrets = Arc::new(PlatformSecretStore::new(&data_dir));
             let sync = Arc::new(SyncManager::new(
                 Arc::clone(&repo),
-                secrets,
+                Arc::clone(&secrets) as Arc<dyn cofestory_storage::SecretStore>,
                 GoogleOAuthEndpoints::default(),
+            ));
+            let ai = Arc::new(AiService::new(
+                Arc::clone(&repo),
+                secrets,
+                AiProviderEndpoints::default(),
             ));
             let sync_warm = Arc::clone(&sync);
             tauri::async_runtime::spawn(async move {
                 sync_warm.warm_google_token_in_background().await;
             });
-            app.manage(AppState::new(repo, sync));
+            app.manage(AppState::new(repo, sync, ai));
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -109,6 +117,12 @@ pub fn run() {
             commands::disconnect_google_drive,
             commands::approve_quota_override,
             commands::open_external_url,
+            commands::get_user_preferences,
+            commands::save_user_preferences,
+            commands::get_ai_config,
+            commands::update_ai_config,
+            commands::delete_ai_key,
+            commands::ai_chat,
         ]);
 
     if let Err(err) = builder.run(tauri::generate_context!()) {
@@ -150,10 +164,15 @@ mod tests {
         let secrets = Arc::new(cofestory_storage::MemorySecretStore::new());
         let sync = Arc::new(SyncManager::new(
             Arc::clone(&repo),
-            secrets,
+            Arc::clone(&secrets) as Arc<dyn cofestory_storage::SecretStore>,
             GoogleOAuthEndpoints::default(),
         ));
-        let state = AppState::new(repo, sync);
+        let ai = Arc::new(AiService::new(
+            Arc::clone(&repo),
+            secrets,
+            AiProviderEndpoints::default(),
+        ));
+        let state = AppState::new(repo, sync, ai);
         let recipe = state
             .repo
             .create_recipe(CreateRecipeRequest {
@@ -181,7 +200,11 @@ mod tests {
                     switch_state: None,
                     switch_open_after_sec: None,
                     water_temp_c: None,
+                    flow_rate_g_per_sec: None,
+                    pour_method: None,
                 }],
+                description: None,
+                water_recommendation: None,
                 memo: None,
             })
             .await
@@ -259,7 +282,11 @@ mod tests {
                 switch_state: None,
                 switch_open_after_sec: None,
                 water_temp_c: None,
+                flow_rate_g_per_sec: None,
+                pour_method: None,
             }],
+            description: None,
+            water_recommendation: None,
             memo: None,
         })
         .await
