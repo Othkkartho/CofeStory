@@ -5,6 +5,27 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-12-31
+
+### Added
+- **AI Integration (Official Subscribed Apps + In-App API Mode)**:
+  - Added 9 shared CofeStory tools (`list_recipes`, `get_recipe`, `create_recipe`, `list_beans`, `create_bean`, `list_equipment`, `create_equipment`, `list_brewing_notes`, `create_brewing_note`) powering both MCP and in-app chat.
+  - Added MCP JSON-RPC 2.0 server support via `cofestory-server --mcp` (stdio, logs redirected to `stderr`) and `POST /mcp` (Streamable HTTP with optional `COFESTORY_API_TOKEN` Bearer auth).
+  - Added `GET /api/openapi.json` (OpenAPI 3.1.0) for ChatGPT Custom GPT Actions.
+  - Added built-in multi-provider AI client (`Claude / Anthropic`, `Gemini / Google`, `ChatGPT / OpenAI`) storing API keys strictly in `SecretStore` (OS keychain / AES-256-GCM vault) with native tool-calling loops.
+  - Added **`AI 어시스턴트`** tab under `유틸` and **`AI 연동 및 어시스턴트`** settings card with one-click copy buttons for MCP JSON, MCP URL, and OpenAPI URL.
+- **Recipe Enhancements**:
+  - Added single-line `description` (distinct from unlimited `memo`), `water_recommendation` (`PPM` or free-form bottled water `blend`), and per-step `flow_rate_g_per_sec` + `pour_method` (`센터푸어` / `서클푸어`).
+  - Added synchronized 2-track `BrewTimerPlan` engine (`Pour`/`Wait`/`Step` segments, contiguous switch valve intervals, transition events, 10-second pre-alerts).
+- **4-Category Bean Management & Persistent User Preferences**:
+  - Added 16 optional bean fields grouped into 4 collapsible categories (`생두 · 산지 정보 (Crop Info)`, `로스팅 정보 (Roast Info)`, `원두 품질 지표 (Bean Qualities)`, `설명 · 메모 (Description)`) with everyday-consumer defaults.
+  - Added per-category `"필드 편집"` checklists and accessible `!` toggletips (`InfoTip`) only on specialist fields.
+  - Added `user_preferences` SQLite table (`0012_v0_3_0_recipes_beans_prefs.sql`) and `/api/preferences` + Tauri IPC commands so Bean filters and field visibility survive app/server restarts.
+
+### Changed
+- **Recipe List Card & Detail Modal**: simplified list cards to show only recipe title, dripper, and 1-line description; redesigned detail modal with high-contrast hero spec card (including dynamic multi-temp readout like `94/80°C`), color-coded left-accent-bar steps (`푸어` blue, `대기` orange, `밸브` dark) preserving cumulative water weights, and direct timer CTA.
+- **Brew Timer UI**: synchronized 2-row timeline (Row 1: blue Pour / orange Wait drip bar + pour method badge; Row 2: switch Closed/Open track) on a single master clock with a pulsing 10-second switch pre-alert countdown.
+
 ## [0.2.6] - 2026-12-27
 
 ### Added
