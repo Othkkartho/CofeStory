@@ -1,6 +1,7 @@
 pub mod error;
 pub mod openapi;
 pub mod routes;
+pub mod tls;
 
 use std::fmt;
 use std::str::FromStr;
@@ -99,6 +100,15 @@ pub fn build_router_with_options(
     build_router_full(repo, sync, ai, server_mode, api_token)
 }
 
+/// Security and HTTPS transport options for the Axum server.
+#[derive(Debug, Clone, Default)]
+pub struct ServerSecurityOptions {
+    pub api_token: Option<String>,
+    pub tls_enabled: bool,
+    pub public_url: Option<String>,
+    pub allow_insecure_remote_mcp: bool,
+}
+
 /// Constructs the Axum router with explicit [`ServerMode`], [`AiService`], and optional Bearer token for `/mcp`.
 pub fn build_router_full(
     repo: Arc<SqliteRepository>,
@@ -107,12 +117,35 @@ pub fn build_router_full(
     server_mode: ServerMode,
     api_token: Option<String>,
 ) -> Router {
+    build_router_with_security(
+        repo,
+        sync,
+        ai,
+        server_mode,
+        ServerSecurityOptions {
+            api_token,
+            ..ServerSecurityOptions::default()
+        },
+    )
+}
+
+/// Constructs the Axum router with full TLS / HTTPS enforcement and public URL options.
+pub fn build_router_with_security(
+    repo: Arc<SqliteRepository>,
+    sync: Arc<SyncManager>,
+    ai: Arc<AiService>,
+    server_mode: ServerMode,
+    security: ServerSecurityOptions,
+) -> Router {
     let state = AppState {
         repo,
         sync,
         ai,
         server_mode,
-        api_token,
+        api_token: security.api_token,
+        tls_enabled: security.tls_enabled,
+        public_url: security.public_url,
+        allow_insecure_remote_mcp: security.allow_insecure_remote_mcp,
     };
 
     let cors = CorsLayer::new()
@@ -807,6 +840,143 @@ mod tests {
         assert_eq!(spec_res.status(), StatusCode::OK);
         let spec: serde_json::Value = read_json(spec_res).await;
         assert_eq!(spec["openapi"], "3.1.0");
+        assert_eq!(spec["servers"][0]["url"], "https://coffee.example.com");
         assert!(spec["paths"]["/api/recipes"].is_object());
+    }
+
+    #[tokio::test]
+    async fn mcp_enforces_https_for_remote_hosts_and_sets_hsts() {
+        let repo = Arc::new(SqliteRepository::connect_in_memory().await.unwrap());
+        let sync = Arc::new(SyncManager::new(
+            Arc::clone(&repo),
+            Arc::new(MemorySecretStore::new()),
+            GoogleOAuthEndpoints::default(),
+        ));
+        let ai = Arc::new(AiService::new(
+            Arc::clone(&repo),
+            Arc::new(MemorySecretStore::new()),
+            AiProviderEndpoints::default(),
+        ));
+
+        let proxy_app = build_router_with_security(
+            Arc::clone(&repo),
+            Arc::clone(&sync),
+            Arc::clone(&ai),
+            ServerMode::Web,
+            ServerSecurityOptions::default(),
+        );
+        let init_body = serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize" });
+
+        // 1. Remote host without HTTPS -> 426 Upgrade Required
+        let res = proxy_app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/mcp")
+                    .header(header::HOST, "coffee.example.com")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(serde_json::to_vec(&init_body).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::UPGRADE_REQUIRED);
+
+        // 2. Remote host with X-Forwarded-Proto: https -> 200 + HSTS
+        let res = proxy_app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/mcp")
+                    .header(header::HOST, "coffee.example.com")
+                    .header("x-forwarded-proto", "https")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(serde_json::to_vec(&init_body).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        assert!(
+            res.headers()
+                .get(header::STRICT_TRANSPORT_SECURITY)
+                .is_some()
+        );
+
+        // 3. Remote host with Forwarded: proto=https -> 200 + HSTS
+        let res = proxy_app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/mcp")
+                    .header(header::HOST, "coffee.example.com")
+                    .header(header::FORWARDED, "for=203.0.113.10;proto=https")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(serde_json::to_vec(&init_body).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        assert!(
+            res.headers()
+                .get(header::STRICT_TRANSPORT_SECURITY)
+                .is_some()
+        );
+
+        // 4. Native TLS enabled + COFESTORY_PUBLIC_URL override on OpenAPI spec
+        let tls_app = build_router_with_security(
+            repo,
+            sync,
+            ai,
+            ServerMode::Web,
+            ServerSecurityOptions {
+                tls_enabled: true,
+                public_url: Some("https://mcp.my-nas.example".to_string()),
+                ..ServerSecurityOptions::default()
+            },
+        );
+        let res = tls_app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/mcp")
+                    .header(header::HOST, "coffee.example.com")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(serde_json::to_vec(&init_body).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        assert!(
+            res.headers()
+                .get(header::STRICT_TRANSPORT_SECURITY)
+                .is_some()
+        );
+
+        let spec_res = tls_app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/openapi.json")
+                    .header(header::HOST, "127.0.0.1:3000")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let spec: serde_json::Value = read_json(spec_res).await;
+        assert_eq!(spec["servers"][0]["url"], "https://mcp.my-nas.example");
+
+        // 5. Public URL validator strictly requires https://
+        assert!(tls::parse_public_https_url("http://coffee.example.com").is_err());
+        assert_eq!(
+            tls::parse_public_https_url("https://coffee.example.com/").unwrap(),
+            "https://coffee.example.com"
+        );
     }
 }

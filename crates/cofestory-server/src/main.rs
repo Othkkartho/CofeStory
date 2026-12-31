@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
-use cofestory_server::{ServerMode, build_router_full};
+use cofestory_server::{ServerMode, ServerSecurityOptions, build_router_with_security, tls};
 use cofestory_storage::{
     AiProviderEndpoints, AiService, GoogleOAuthEndpoints, PlatformSecretStore, SqliteRepository,
     SyncManager, handle_mcp_request,
@@ -104,8 +104,30 @@ async fn main() -> anyhow::Result<()> {
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
+    let public_url = match std::env::var("COFESTORY_PUBLIC_URL") {
+        Ok(raw) if !raw.trim().is_empty() => {
+            Some(tls::parse_public_https_url(&raw).map_err(anyhow::Error::msg)?)
+        }
+        _ => None,
+    };
+    let allow_insecure_remote_mcp = std::env::var("COFESTORY_MCP_ALLOW_INSECURE_HTTP")
+        .ok()
+        .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"));
+    let tls_paths = tls::TlsPaths::from_env().map_err(anyhow::Error::msg)?;
+    let tls_enabled = tls_paths.is_some();
 
-    let app = build_router_full(repo, Arc::clone(&sync), ai, server_mode, api_token);
+    let app = build_router_with_security(
+        repo,
+        Arc::clone(&sync),
+        ai,
+        server_mode,
+        ServerSecurityOptions {
+            api_token,
+            tls_enabled,
+            public_url,
+            allow_insecure_remote_mcp,
+        },
+    );
     let addr: SocketAddr = bind_raw
         .parse()
         .with_context(|| format!("invalid COFESTORY_BIND address: {bind_raw}"))?;
@@ -113,13 +135,22 @@ async fn main() -> anyhow::Result<()> {
         .await
         .with_context(|| format!("failed to bind TCP listener on {addr}"))?;
 
-    tracing::info!(
-        "CofeStory server listening on http://{addr} (mode={}, db={db_url})",
-        server_mode.as_str()
-    );
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
-        .await?;
+    if let Some(paths) = tls_paths {
+        let acceptor = tls::load_tls_acceptor(&paths.cert_path, &paths.key_path)?;
+        tracing::info!(
+            "CofeStory server listening on https://{addr} (mode={}, db={db_url}, tls=native)",
+            server_mode.as_str()
+        );
+        tls::serve_tls(listener, acceptor, app, shutdown_signal()).await?;
+    } else {
+        tracing::info!(
+            "CofeStory server listening on http://{addr} (mode={}, db={db_url}, tls=proxy-or-local)",
+            server_mode.as_str()
+        );
+        axum::serve(listener, app)
+            .with_graceful_shutdown(shutdown_signal())
+            .await?;
+    }
 
     let _ = tokio::time::timeout(Duration::from_secs(8), sync.sync_on_exit_if_enabled()).await;
     Ok(())

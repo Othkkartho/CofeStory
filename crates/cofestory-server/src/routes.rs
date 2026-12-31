@@ -31,6 +31,9 @@ pub struct AppState {
     pub ai: Arc<AiService>,
     pub server_mode: ServerMode,
     pub api_token: Option<String>,
+    pub tls_enabled: bool,
+    pub public_url: Option<String>,
+    pub allow_insecure_remote_mcp: bool,
 }
 
 #[derive(RustEmbed)]
@@ -424,12 +427,83 @@ pub async fn ai_chat(
     Ok(Json(response))
 }
 
+/// Returns `true` when the request arrived directly over TLS or via an HTTPS-terminating proxy.
+pub fn is_https_request(headers: &HeaderMap, tls_enabled: bool) -> bool {
+    if tls_enabled {
+        return true;
+    }
+    if let Some(proto) = headers
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok())
+    {
+        let first = proto.split(',').next().unwrap_or("").trim();
+        if first.eq_ignore_ascii_case("https") {
+            return true;
+        }
+    }
+    if let Some(ssl) = headers.get("x-forwarded-ssl").and_then(|v| v.to_str().ok())
+        && ssl.trim().eq_ignore_ascii_case("on")
+    {
+        return true;
+    }
+    if let Some(fwd) = headers.get(header::FORWARDED).and_then(|v| v.to_str().ok()) {
+        for part in fwd.split([',', ';']) {
+            let trimmed = part.trim();
+            if let Some(val) = trimmed
+                .strip_prefix("proto=")
+                .or_else(|| trimmed.strip_prefix("PROTO="))
+                && val.trim_matches('"').eq_ignore_ascii_case("https")
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Returns `true` when `Host` is absent (in-process tests) or targets a loopback interface.
+pub fn is_loopback_host(headers: &HeaderMap) -> bool {
+    let Some(raw) = headers.get(header::HOST).and_then(|v| v.to_str().ok()) else {
+        return true;
+    };
+    let trimmed = raw.trim();
+    let host_only = if let Some(rest) = trimmed.strip_prefix('[') {
+        rest.split(']').next().unwrap_or("")
+    } else if trimmed.matches(':').count() == 1 {
+        trimmed.split(':').next().unwrap_or("")
+    } else {
+        trimmed
+    };
+    matches!(
+        host_only.to_ascii_lowercase().as_str(),
+        "localhost" | "127.0.0.1" | "::1"
+    )
+}
+
 /// Streamable HTTP MCP JSON-RPC 2.0 endpoint for Claude, Gemini, and ChatGPT clients.
+///
+/// Remote (non-loopback) requests MUST use HTTPS (either native TLS or behind a TLS-terminating
+/// reverse proxy forwarding `X-Forwarded-Proto: https` / `Forwarded: proto=https`).
 pub async fn mcp_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
     Json(payload): Json<serde_json::Value>,
 ) -> Response {
+    let is_https = is_https_request(&headers, state.tls_enabled);
+    if !state.allow_insecure_remote_mcp && !is_loopback_host(&headers) && !is_https {
+        return (
+            StatusCode::UPGRADE_REQUIRED,
+            Json(serde_json::json!({
+                "jsonrpc": "2.0",
+                "error": {
+                    "code": -32002,
+                    "message": "Remote MCP endpoint requires HTTPS. Configure TLS (COFESTORY_TLS_CERT_PATH / COFESTORY_TLS_KEY_PATH) or terminate HTTPS at a reverse proxy forwarding X-Forwarded-Proto: https."
+                }
+            })),
+        )
+            .into_response();
+    }
+
     if let Some(ref expected) = state.api_token {
         let provided = headers
             .get(header::AUTHORIZATION)
@@ -452,22 +526,36 @@ pub async fn mcp_handler(
     if result.mutated {
         state.sync.trigger_on_save_if_enabled();
     }
-    match result.response {
+    let mut resp = match result.response {
         Some(body) => (StatusCode::OK, Json(body)).into_response(),
         None => StatusCode::ACCEPTED.into_response(),
+    };
+    if is_https {
+        resp.headers_mut().insert(
+            header::STRICT_TRANSPORT_SECURITY,
+            HeaderValue::from_static("max-age=31536000; includeSubDomains"),
+        );
     }
+    resp
 }
 
 /// Serves an OpenAPI 3.1.0 specification compatible with ChatGPT Custom GPT Actions.
-pub async fn openapi_spec(headers: HeaderMap) -> Json<serde_json::Value> {
+pub async fn openapi_spec(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Json<serde_json::Value> {
+    if let Some(ref public_url) = state.public_url {
+        return Json(crate::openapi::build_openapi_spec(public_url));
+    }
     let host = headers
         .get(header::HOST)
         .and_then(|v| v.to_str().ok())
         .unwrap_or("localhost:3000");
-    let scheme = headers
-        .get("x-forwarded-proto")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("http");
+    let scheme = if is_loopback_host(&headers) && !is_https_request(&headers, state.tls_enabled) {
+        "http"
+    } else {
+        "https"
+    };
     Json(crate::openapi::build_openapi_spec(&format!(
         "{scheme}://{host}"
     )))
