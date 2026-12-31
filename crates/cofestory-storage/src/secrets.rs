@@ -17,6 +17,11 @@ pub const KEY_GOOGLE_TOKEN_EXPIRES_AT: &str = "google_token_expires_at";
 pub const KEY_WEBDAV_PASSWORD: &str = "webdav_password";
 pub const KEY_ONEDRIVE_TOKEN: &str = "one_drive_access_token";
 pub const KEY_DROPBOX_TOKEN: &str = "dropbox_access_token";
+pub const KEY_AI_ANTHROPIC_KEY: &str = "ai_anthropic_api_key";
+pub const KEY_AI_GEMINI_KEY: &str = "ai_gemini_api_key";
+pub const KEY_AI_OPENAI_KEY: &str = "ai_openai_api_key";
+pub const KEY_AI_LOCAL_LLM_KEY: &str = "ai_local_llm_api_key";
+pub const KEY_AI_REMOTE_API_TOKEN: &str = "ai_remote_api_token";
 
 /// Abstraction for secure local secret storage (OS credential vault or AES-256-GCM vault file).
 /// Secret values are wrapped in [`Zeroizing`] so memory is scrubbed on drop.

@@ -19,3 +19,9 @@ services:
       # 선택: Google Drive (drive.appdata) 환경변수 자격 증명 사용 시 주석 해제
       # COFESTORY_GOOGLE_CLIENT_ID: ""
       # COFESTORY_GOOGLE_CLIENT_SECRET: ""
+      # 선택: 원격 AI/MCP HTTPS 및 Bearer 토큰 인증 설정 시 주석 해제
+      # COFESTORY_API_TOKEN: "${COFESTORY_API_TOKEN:-}"
+      # COFESTORY_PUBLIC_URL: "${COFESTORY_PUBLIC_URL:-}"
+      # COFESTORY_TLS_CERT_PATH: "${COFESTORY_TLS_CERT_PATH:-}"
+      # COFESTORY_TLS_KEY_PATH: "${COFESTORY_TLS_KEY_PATH:-}"
+      # COFESTORY_MCP_ALLOW_INSECURE_HTTP: "${COFESTORY_MCP_ALLOW_INSECURE_HTTP:-false}"

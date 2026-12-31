@@ -1,29 +1,47 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use cofestory_core::{
-    Bean, CloudBackendConfig, CreateBeanRequest, CreateCuppingNoteRequest, CreateEquipmentRequest,
-    CreateRecipeRequest, CreateRoasteryRequest, CuppingNote, DbImportRequest, DbImportResultDto,
-    EquipmentItem, EquipmentKind, GoogleDriveAuthStatus, HealthStatus, NoteFilter,
-    QuotaOverrideRequest, Recipe, Roastery, SaveGoogleCredentialsRequest, SyncOverviewDto,
-    SyncResultDto, SyncSnapshot, UpdateBeanRequest, UpdateCuppingNoteRequest,
-    UpdateEquipmentRequest, UpdateRecipeRequest, UpdateRoasteryRequest, UpdateSyncSettingsRequest,
-    UserPreferences,
+    AiChatRequest, AiChatResponse, AiConfigDto, AiProvider, AiRuntimeInfoDto,
+    AiTokenGenerateResponse, Bean, CloudBackendConfig, CreateBeanRequest, CreateCuppingNoteRequest,
+    CreateEquipmentRequest, CreateRecipeRequest, CreateRoasteryRequest, CuppingNote,
+    DbImportRequest, DbImportResultDto, EquipmentItem, EquipmentKind, GoogleDriveAuthStatus,
+    HealthStatus, LocalLlmProbeRequest, LocalLlmProbeResponse, NoteFilter, QuotaOverrideRequest,
+    Recipe, Roastery, SaveGoogleCredentialsRequest, SyncOverviewDto, SyncResultDto, SyncSnapshot,
+    UpdateAiConfigRequest, UpdateBeanRequest, UpdateCuppingNoteRequest, UpdateEquipmentRequest,
+    UpdateRecipeRequest, UpdateRoasteryRequest, UpdateSyncSettingsRequest, UserPreferences,
 };
-use cofestory_storage::{SqliteRepository, StorageRepository, SyncManager};
+use cofestory_storage::{AiService, SqliteRepository, StorageRepository, SyncManager};
 use tauri::State;
 use tauri_plugin_dialog::DialogExt;
 use uuid::Uuid;
+
+use crate::local_mcp::LocalMcpManager;
 
 #[derive(Clone)]
 pub struct AppState {
     pub repo: Arc<SqliteRepository>,
     pub sync: Arc<SyncManager>,
+    pub ai: Arc<AiService>,
+    pub local_mcp: Arc<LocalMcpManager>,
+    pub db_path: PathBuf,
 }
 
 impl AppState {
-    pub fn new(repo: Arc<SqliteRepository>, sync: Arc<SyncManager>) -> Self {
-        Self { repo, sync }
+    pub fn new(
+        repo: Arc<SqliteRepository>,
+        sync: Arc<SyncManager>,
+        ai: Arc<AiService>,
+        local_mcp: Arc<LocalMcpManager>,
+        db_path: PathBuf,
+    ) -> Self {
+        Self {
+            repo,
+            sync,
+            ai,
+            local_mcp,
+            db_path,
+        }
     }
 }
 
@@ -529,4 +547,121 @@ pub async fn save_user_preferences(
         .save_user_preferences(&prefs)
         .await
         .map_err(|e| e.to_string())
+}
+
+async fn build_desktop_runtime_info(state: &AppState) -> AiRuntimeInfoDto {
+    let executable_path = std::env::current_exe()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|_| "cofestory-app".to_string());
+    let (running, url, error) = state.local_mcp.status().await;
+    AiRuntimeInfoDto {
+        executable_path,
+        db_path: state.db_path.display().to_string(),
+        is_desktop_app: true,
+        local_mcp_running: running,
+        local_mcp_url: url,
+        local_mcp_error: error,
+        has_remote_api_token: state.ai.has_stored_remote_api_token(),
+        remote_token_from_env: false,
+        tls_enabled: false,
+        public_url_from_env: None,
+    }
+}
+
+#[tauri::command]
+pub async fn get_ai_config(state: State<'_, AppState>) -> Result<AiConfigDto, String> {
+    let rt = build_desktop_runtime_info(&state).await;
+    state.ai.get_config(rt).await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn update_ai_config(
+    state: State<'_, AppState>,
+    req: UpdateAiConfigRequest,
+) -> Result<AiConfigDto, String> {
+    let reconfigure_mcp = req.local_mcp_enabled.is_some() || req.local_mcp_port.is_some();
+    let rt_before = build_desktop_runtime_info(&state).await;
+    let updated = state
+        .ai
+        .update_config(req, rt_before)
+        .await
+        .map_err(|e| e.to_string())?;
+    if reconfigure_mcp {
+        state
+            .local_mcp
+            .start_or_reconfigure(
+                updated.local_mcp_enabled,
+                updated.local_mcp_port,
+                Arc::clone(&state.repo),
+                Arc::clone(&state.sync),
+                Arc::clone(&state.ai),
+            )
+            .await;
+        let rt_after = build_desktop_runtime_info(&state).await;
+        return state
+            .ai
+            .get_config(rt_after)
+            .await
+            .map_err(|e| e.to_string());
+    }
+    Ok(updated)
+}
+
+#[tauri::command]
+pub async fn delete_ai_key(
+    state: State<'_, AppState>,
+    provider: AiProvider,
+) -> Result<AiConfigDto, String> {
+    let rt = build_desktop_runtime_info(&state).await;
+    state
+        .ai
+        .delete_api_key(provider, rt)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn generate_ai_remote_token(
+    state: State<'_, AppState>,
+) -> Result<AiTokenGenerateResponse, String> {
+    let rt = build_desktop_runtime_info(&state).await;
+    state
+        .ai
+        .generate_remote_api_token(rt)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn delete_ai_remote_token(state: State<'_, AppState>) -> Result<AiConfigDto, String> {
+    let rt = build_desktop_runtime_info(&state).await;
+    state
+        .ai
+        .delete_remote_api_token(rt)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn probe_local_llm(
+    state: State<'_, AppState>,
+    req: LocalLlmProbeRequest,
+) -> Result<LocalLlmProbeResponse, String> {
+    state
+        .ai
+        .probe_local_llm(req)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn ai_chat(
+    state: State<'_, AppState>,
+    req: AiChatRequest,
+) -> Result<AiChatResponse, String> {
+    let resp = state.ai.chat(req).await.map_err(|e| e.to_string())?;
+    if resp.mutated {
+        state.sync.trigger_on_save_if_enabled();
+    }
+    Ok(resp)
 }

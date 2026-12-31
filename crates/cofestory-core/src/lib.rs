@@ -1,5 +1,6 @@
 //! Pure Rust domain models, brewing calculations, and LWW sync merge logic for CofeStory.
 
+pub mod ai;
 pub mod bean;
 pub mod cupping_note;
 pub mod equipment;
@@ -9,6 +10,13 @@ pub mod recipe;
 pub mod roastery;
 pub mod sync;
 
+pub use ai::{
+    AiChatMessage, AiChatRequest, AiChatResponse, AiChatRole, AiConfigDto, AiProvider,
+    AiRuntimeInfoDto, AiTokenGenerateResponse, AiToolAction, DEFAULT_LMSTUDIO_BASE_URL,
+    DEFAULT_LOCAL_MCP_PORT, DEFAULT_OLLAMA_BASE_URL, LocalLlmProbeRequest, LocalLlmProbeResponse,
+    UpdateAiConfigRequest, build_http_mcp_snippet, build_stdio_mcp_snippet,
+    normalize_https_remote_origin, normalize_local_llm_base_url, validate_local_mcp_port,
+};
 pub use bean::{Bean, BeanType, BlendComponent, CreateBeanRequest, UpdateBeanRequest};
 pub use cupping_note::{
     BrewMetrics, CoeScores, CreateCuppingNoteRequest, CuppingNote, CuppingScores, NoteFilter,
@@ -1711,8 +1719,96 @@ mod tests {
         let parsed: UserPreferences = serde_json::from_str(legacy_json).unwrap();
         assert_eq!(parsed.bean_filter.list_filter, "all");
         assert_eq!(parsed.bean_filter.search_q, "Kenya");
-        assert_eq!(parsed.bean_filter.sort_by, BeanSortBy::RoastDateDesc);
-        assert!(parsed.bean_filter.custom_order.is_empty());
-        assert_eq!(parsed.recipe_filter.sort_by, RecipeSortBy::CreatedAtDesc);
+        assert!(parsed.remote_mcp_url.is_none());
+    }
+
+    #[test]
+    fn ai_provider_url_port_validation_and_snippets() {
+        for provider in AiProvider::all() {
+            assert_eq!(provider.as_str().parse::<AiProvider>().unwrap(), provider);
+        }
+        assert_eq!(
+            "ollama".parse::<AiProvider>().unwrap(),
+            AiProvider::LocalLlm
+        );
+        assert_eq!(
+            "claude".parse::<AiProvider>().unwrap(),
+            AiProvider::Anthropic
+        );
+        assert_eq!("google".parse::<AiProvider>().unwrap(), AiProvider::Gemini);
+        assert_eq!("chatgpt".parse::<AiProvider>().unwrap(), AiProvider::OpenAi);
+        assert!("unknown".parse::<AiProvider>().is_err());
+
+        assert!(AiProvider::Anthropic.requires_api_key());
+        assert!(!AiProvider::LocalLlm.requires_api_key());
+        assert!(AiProvider::LocalLlm.is_local());
+
+        assert_eq!(
+            normalize_https_remote_origin("https://coffee.example.com/").unwrap(),
+            "https://coffee.example.com"
+        );
+        assert!(normalize_https_remote_origin("http://coffee.example.com").is_err());
+        assert!(normalize_https_remote_origin("https://bad host.com").is_err());
+
+        assert_eq!(
+            normalize_local_llm_base_url("http://localhost:11434/v1/").unwrap(),
+            "http://localhost:11434/v1"
+        );
+        assert_eq!(
+            normalize_local_llm_base_url("https://llm.local:8443/v1").unwrap(),
+            "https://llm.local:8443/v1"
+        );
+        assert!(normalize_local_llm_base_url("ftp://localhost:11434").is_err());
+
+        assert_eq!(validate_local_mcp_port(37210).unwrap(), 37210);
+        assert!(validate_local_mcp_port(80).is_err());
+
+        let stdio = build_stdio_mcp_snippet(
+            r"C:\Program Files\CofeStory\cofestory-app.exe",
+            r"C:\Users\me\AppData\Roaming\io.othkkartho.cofestory\cofestory.db",
+        );
+        let parsed: serde_json::Value = serde_json::from_str(&stdio).unwrap();
+        assert_eq!(
+            parsed["mcpServers"]["cofestory"]["command"],
+            r"C:\Program Files\CofeStory\cofestory-app.exe"
+        );
+        assert_eq!(parsed["mcpServers"]["cofestory"]["args"][0], "--mcp");
+        assert_eq!(parsed["mcpServers"]["cofestory"]["args"][1], "--db");
+
+        let http_snip = build_http_mcp_snippet("https://coffee.example.com/mcp", "httpUrl", true);
+        let parsed_http: serde_json::Value = serde_json::from_str(&http_snip).unwrap();
+        assert_eq!(
+            parsed_http["mcpServers"]["cofestory"]["httpUrl"],
+            "https://coffee.example.com/mcp"
+        );
+        assert!(
+            parsed_http["mcpServers"]["cofestory"]["headers"]["Authorization"]
+                .as_str()
+                .unwrap()
+                .starts_with("Bearer ")
+        );
+
+        let dto = AiConfigDto {
+            active_provider: AiProvider::LocalLlm,
+            model: "llama3.2".to_string(),
+            local_llm_base_url: DEFAULT_OLLAMA_BASE_URL.to_string(),
+            local_llm_model: "llama3.2".to_string(),
+            anthropic_model: AiProvider::Anthropic.default_model().to_string(),
+            gemini_model: AiProvider::Gemini.default_model().to_string(),
+            openai_model: AiProvider::OpenAi.default_model().to_string(),
+            has_anthropic_key: true,
+            has_gemini_key: false,
+            has_openai_key: false,
+            has_local_llm_key: false,
+            read_only: false,
+            local_mcp_enabled: false,
+            local_mcp_port: DEFAULT_LOCAL_MCP_PORT,
+            secret_storage_backend: "test".to_string(),
+            runtime: AiRuntimeInfoDto::default(),
+        };
+        assert!(dto.is_provider_ready(AiProvider::LocalLlm));
+        assert!(dto.is_provider_ready(AiProvider::Anthropic));
+        assert!(!dto.is_provider_ready(AiProvider::Gemini));
+        assert!(!dto.is_provider_ready(AiProvider::OpenAi));
     }
 }

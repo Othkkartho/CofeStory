@@ -1,10 +1,13 @@
 use cofestory_core::{
-    Bean, CloudBackendConfig, CreateBeanRequest, CreateCuppingNoteRequest, CreateEquipmentRequest,
+    AiChatRequest, AiChatResponse, AiConfigDto, AiProvider, AiTokenGenerateResponse, Bean,
+    CloudBackendConfig, CreateBeanRequest, CreateCuppingNoteRequest, CreateEquipmentRequest,
     CreateRecipeRequest, CuppingNote, DbImportRequest, DbImportResultDto, EquipmentItem,
-    EquipmentKind, GoogleDriveAuthStatus, HealthStatus, NoteFilter, QuotaOverrideRequest, Recipe,
-    Roastery, SaveGoogleCredentialsRequest, ScoreSystem, SyncOverviewDto, SyncResultDto,
-    SyncSnapshot, UpdateBeanRequest, UpdateCuppingNoteRequest, UpdateEquipmentRequest,
+    EquipmentKind, GoogleDriveAuthStatus, HealthStatus, LocalLlmProbeRequest,
+    LocalLlmProbeResponse, NoteFilter, QuotaOverrideRequest, Recipe, Roastery,
+    SaveGoogleCredentialsRequest, ScoreSystem, SyncOverviewDto, SyncResultDto, SyncSnapshot,
+    UpdateAiConfigRequest, UpdateBeanRequest, UpdateCuppingNoteRequest, UpdateEquipmentRequest,
     UpdateRecipeRequest, UpdateRoasteryRequest, UpdateSyncSettingsRequest, UserPreferences,
+    normalize_https_remote_origin,
 };
 use serde::Serialize;
 use uuid::Uuid;
@@ -629,6 +632,210 @@ impl ApiClient {
                 tauri_invoke("save_user_preferences", &Args { prefs }).await
             }
         }
+    }
+
+    pub async fn get_ai_config(&self) -> Result<AiConfigDto, String> {
+        match &self.mode {
+            #[cfg(not(feature = "tauri"))]
+            ApiMode::WebRelative => http_get("/api/ai/config").await,
+            ApiMode::RemoteHttp(base) => http_get(&join_url(base, "/api/ai/config")).await,
+            #[cfg(feature = "tauri")]
+            ApiMode::TauriLocal => tauri_invoke("get_ai_config", &EmptyArgs {}).await,
+        }
+    }
+
+    pub async fn update_ai_config(
+        &self,
+        req: &UpdateAiConfigRequest,
+    ) -> Result<AiConfigDto, String> {
+        match &self.mode {
+            #[cfg(not(feature = "tauri"))]
+            ApiMode::WebRelative => http_put("/api/ai/config", req).await,
+            ApiMode::RemoteHttp(base) => http_put(&join_url(base, "/api/ai/config"), req).await,
+            #[cfg(feature = "tauri")]
+            ApiMode::TauriLocal => {
+                #[derive(Serialize)]
+                struct Args<'a> {
+                    req: &'a UpdateAiConfigRequest,
+                }
+                tauri_invoke("update_ai_config", &Args { req }).await
+            }
+        }
+    }
+
+    pub async fn delete_ai_key(&self, provider: AiProvider) -> Result<AiConfigDto, String> {
+        let path = format!("/api/ai/key?provider={}", provider.as_str());
+        match &self.mode {
+            #[cfg(not(feature = "tauri"))]
+            ApiMode::WebRelative => http_delete_json(&path).await,
+            ApiMode::RemoteHttp(base) => http_delete_json(&join_url(base, &path)).await,
+            #[cfg(feature = "tauri")]
+            ApiMode::TauriLocal => {
+                #[derive(Serialize)]
+                struct Args {
+                    provider: AiProvider,
+                }
+                tauri_invoke("delete_ai_key", &Args { provider }).await
+            }
+        }
+    }
+
+    pub async fn generate_ai_remote_token(&self) -> Result<AiTokenGenerateResponse, String> {
+        match &self.mode {
+            #[cfg(not(feature = "tauri"))]
+            ApiMode::WebRelative => {
+                http_post("/api/ai/token/generate", &serde_json::json!({})).await
+            }
+            ApiMode::RemoteHttp(base) => {
+                http_post(
+                    &join_url(base, "/api/ai/token/generate"),
+                    &serde_json::json!({}),
+                )
+                .await
+            }
+            #[cfg(feature = "tauri")]
+            ApiMode::TauriLocal => tauri_invoke("generate_ai_remote_token", &EmptyArgs {}).await,
+        }
+    }
+
+    pub async fn delete_ai_remote_token(&self) -> Result<AiConfigDto, String> {
+        match &self.mode {
+            #[cfg(not(feature = "tauri"))]
+            ApiMode::WebRelative => http_delete_json("/api/ai/token").await,
+            ApiMode::RemoteHttp(base) => http_delete_json(&join_url(base, "/api/ai/token")).await,
+            #[cfg(feature = "tauri")]
+            ApiMode::TauriLocal => tauri_invoke("delete_ai_remote_token", &EmptyArgs {}).await,
+        }
+    }
+
+    pub async fn probe_local_llm(
+        &self,
+        req: &LocalLlmProbeRequest,
+    ) -> Result<LocalLlmProbeResponse, String> {
+        match &self.mode {
+            #[cfg(not(feature = "tauri"))]
+            ApiMode::WebRelative => http_post("/api/ai/local-llm/probe", req).await,
+            ApiMode::RemoteHttp(base) => {
+                http_post(&join_url(base, "/api/ai/local-llm/probe"), req).await
+            }
+            #[cfg(feature = "tauri")]
+            ApiMode::TauriLocal => {
+                #[derive(Serialize)]
+                struct Args<'a> {
+                    req: &'a LocalLlmProbeRequest,
+                }
+                tauri_invoke("probe_local_llm", &Args { req }).await
+            }
+        }
+    }
+
+    pub async fn ai_chat(&self, req: &AiChatRequest) -> Result<AiChatResponse, String> {
+        match &self.mode {
+            #[cfg(not(feature = "tauri"))]
+            ApiMode::WebRelative => http_post("/api/ai/chat", req).await,
+            ApiMode::RemoteHttp(base) => http_post(&join_url(base, "/api/ai/chat"), req).await,
+            #[cfg(feature = "tauri")]
+            ApiMode::TauriLocal => {
+                #[derive(Serialize)]
+                struct Args<'a> {
+                    req: &'a AiChatRequest,
+                }
+                tauri_invoke("ai_chat", &Args { req }).await
+            }
+        }
+    }
+}
+
+/// Derives the displayed HTTPS origin for external AI clients and flags whether TLS setup is still needed.
+pub fn derive_https_remote_origin(
+    client: &ApiClient,
+    saved_url: Option<&str>,
+    env_public_url: Option<&str>,
+) -> (String, bool) {
+    if let Some(raw) = saved_url
+        && let Ok(norm) = normalize_https_remote_origin(raw)
+    {
+        return (norm, false);
+    }
+    if let Some(raw) = env_public_url
+        && let Ok(norm) = normalize_https_remote_origin(raw)
+    {
+        return (norm, false);
+    }
+    if let ApiMode::RemoteHttp(base) = client.mode()
+        && let Ok(norm) = normalize_https_remote_origin(base)
+    {
+        return (norm, false);
+    }
+    #[cfg(target_arch = "wasm32")]
+    if let Some(loc_origin) = web_sys::window().and_then(|w| w.location().origin().ok())
+        && let Ok(norm) = normalize_https_remote_origin(&loc_origin)
+    {
+        return (norm, false);
+    }
+    (
+        "https://your-cofestory-domain.example.com".to_string(),
+        true,
+    )
+}
+
+/// Copies text to the system clipboard with a safe textarea fallback for WebView environments.
+pub async fn copy_text_to_clipboard(text: &str) -> Result<(), String> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        use wasm_bindgen::{JsCast, JsValue};
+        use wasm_bindgen_futures::JsFuture;
+
+        let window =
+            web_sys::window().ok_or_else(|| "Window 객체를 찾을 수 없습니다.".to_string())?;
+
+        // Modern async Clipboard API
+        if let Ok(nav) = js_sys::Reflect::get(&window, &JsValue::from_str("navigator"))
+            && let Ok(clip) = js_sys::Reflect::get(&nav, &JsValue::from_str("clipboard"))
+            && let Ok(write_fn_val) = js_sys::Reflect::get(&clip, &JsValue::from_str("writeText"))
+            && let Ok(write_fn) = write_fn_val.dyn_into::<js_sys::Function>()
+            && let Ok(promise_val) = write_fn.call1(&clip, &JsValue::from_str(text))
+            && let Ok(promise) = promise_val.dyn_into::<js_sys::Promise>()
+            && JsFuture::from(promise).await.is_ok()
+        {
+            return Ok(());
+        }
+
+        // Safe fallback via temporary textarea
+        let doc = window
+            .document()
+            .ok_or_else(|| "Document 객체를 찾을 수 없습니다.".to_string())?;
+        let body = doc
+            .body()
+            .ok_or_else(|| "Document body를 찾을 수 없습니다.".to_string())?;
+        let el = doc
+            .create_element("textarea")
+            .map_err(|_| "복사 임시 요소를 생성할 수 없습니다.".to_string())?;
+        let ta = el
+            .dyn_into::<web_sys::HtmlTextAreaElement>()
+            .map_err(|_| "textarea 변환 실패".to_string())?;
+        ta.set_value(text);
+        let _ = ta.style().set_property("position", "fixed");
+        let _ = ta.style().set_property("opacity", "0");
+        let _ = body.append_child(&ta);
+        ta.select();
+        let copied = js_sys::Reflect::get(&doc, &JsValue::from_str("execCommand"))
+            .ok()
+            .and_then(|f| f.dyn_into::<js_sys::Function>().ok())
+            .and_then(|f| f.call1(&doc, &JsValue::from_str("copy")).ok())
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let _ = body.remove_child(&ta);
+        if copied {
+            Ok(())
+        } else {
+            Err("클립보드 복사에 실패했습니다. 텍스트를 직접 선택해 복사해 주세요.".to_string())
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = text;
+        Err("Clipboard copy is only available on wasm32 targets.".to_string())
     }
 }
 

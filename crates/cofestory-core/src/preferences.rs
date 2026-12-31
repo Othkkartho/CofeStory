@@ -290,6 +290,8 @@ pub struct UserPreferences {
     pub bean_fields: BeanFieldConfig,
     pub bean_filter: BeanFilterState,
     pub recipe_filter: RecipeFilterState,
+    #[serde(default)]
+    pub remote_mcp_url: Option<String>,
     pub updated_at: Option<String>,
 }
 

@@ -1,3 +1,5 @@
+pub mod ai_assistant;
+pub mod ai_settings;
 pub mod brew_timer;
 pub mod coffee_varieties;
 pub mod combobox;

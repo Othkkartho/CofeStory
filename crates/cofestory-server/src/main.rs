@@ -4,20 +4,52 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
-use cofestory_server::{ServerMode, build_router_with_options};
-use cofestory_storage::{GoogleOAuthEndpoints, PlatformSecretStore, SqliteRepository, SyncManager};
+use cofestory_server::{ServerMode, ServerSecurityOptions, build_router_with_security, tls};
+use cofestory_storage::{
+    AiProviderEndpoints, AiService, GoogleOAuthEndpoints, PlatformSecretStore, SqliteRepository,
+    SyncManager, run_mcp_stdio,
+};
 use tracing_subscriber::EnvFilter;
+
+fn parse_db_arg() -> Option<String> {
+    let args: Vec<String> = std::env::args().collect();
+    for i in 0..args.len() {
+        if args[i] == "--db"
+            && let Some(val) = args.get(i + 1)
+            && !val.trim().is_empty()
+        {
+            return Some(val.trim().to_string());
+        }
+        if let Some(val) = args[i].strip_prefix("--db=")
+            && !val.trim().is_empty()
+        {
+            return Some(val.trim().to_string());
+        }
+    }
+    None
+}
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    let is_mcp_stdio = std::env::args().any(|a| a == "--mcp");
     let env_filter = EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| EnvFilter::new("cofestory_server=info,tower_http=info"));
-    tracing_subscriber::fmt().with_env_filter(env_filter).init();
+    if is_mcp_stdio {
+        // Keep stdout clean for MCP JSON-RPC 2.0 frames.
+        tracing_subscriber::fmt()
+            .with_env_filter(env_filter)
+            .with_writer(std::io::stderr)
+            .init();
+    } else {
+        tracing_subscriber::fmt().with_env_filter(env_filter).init();
+    }
 
     let server_mode = ServerMode::from_env().map_err(anyhow::Error::msg)?;
     let bind_raw = std::env::var("COFESTORY_BIND").unwrap_or_else(|_| "0.0.0.0:3000".to_string());
-    let db_path =
-        std::env::var("COFESTORY_DB_PATH").unwrap_or_else(|_| "./data/cofestory.db".to_string());
+    let db_path = parse_db_arg()
+        .or_else(|| std::env::var("COFESTORY_DB_PATH").ok())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "./data/cofestory.db".to_string());
     let db_url = if db_path.starts_with("sqlite:") {
         db_path.clone()
     } else {
@@ -29,37 +61,87 @@ async fn main() -> anyhow::Result<()> {
             .await
             .with_context(|| format!("failed to open SQLite database at {db_url}"))?,
     );
-    let data_dir = Path::new(
-        db_path
-            .strip_prefix("sqlite://")
-            .or_else(|| db_path.strip_prefix("sqlite:"))
-            .unwrap_or(&db_path),
-    )
-    .parent()
-    .filter(|p| !p.as_os_str().is_empty())
-    .unwrap_or_else(|| Path::new("./data"));
+    let clean_db_path = db_path
+        .strip_prefix("sqlite://")
+        .or_else(|| db_path.strip_prefix("sqlite:"))
+        .unwrap_or(&db_path);
+    let data_dir = Path::new(clean_db_path)
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("./data"));
     let secrets = Arc::new(PlatformSecretStore::new(data_dir));
     let sync = Arc::new(SyncManager::new(
         Arc::clone(&repo),
         Arc::clone(&secrets) as Arc<dyn cofestory_storage::SecretStore>,
         GoogleOAuthEndpoints::default(),
     ));
+    let ai = Arc::new(AiService::new(
+        Arc::clone(&repo),
+        secrets,
+        AiProviderEndpoints::default(),
+    ));
 
-    let app = build_router_with_options(repo, Arc::clone(&sync), server_mode);
+    if is_mcp_stdio {
+        tracing::info!("CofeStory MCP stdio server started (db={db_url})");
+        run_mcp_stdio(repo, sync, ai)
+            .await
+            .map_err(|e| anyhow::anyhow!(e))?;
+        return Ok(());
+    }
+
+    let api_token = std::env::var("COFESTORY_API_TOKEN")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let public_url = match std::env::var("COFESTORY_PUBLIC_URL") {
+        Ok(raw) if !raw.trim().is_empty() => {
+            Some(tls::parse_public_https_url(&raw).map_err(anyhow::Error::msg)?)
+        }
+        _ => None,
+    };
+    let allow_insecure_remote_mcp = std::env::var("COFESTORY_MCP_ALLOW_INSECURE_HTTP")
+        .ok()
+        .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"));
+    let tls_paths = tls::TlsPaths::from_env().map_err(anyhow::Error::msg)?;
+    let tls_enabled = tls_paths.is_some();
+
     let addr: SocketAddr = bind_raw
         .parse()
         .with_context(|| format!("invalid COFESTORY_BIND address: {bind_raw}"))?;
+    let app = build_router_with_security(
+        repo,
+        Arc::clone(&sync),
+        ai,
+        server_mode,
+        ServerSecurityOptions {
+            api_token,
+            tls_enabled,
+            public_url,
+            allow_insecure_remote_mcp,
+            db_path_display: clean_db_path.to_string(),
+            listen_port: addr.port(),
+        },
+    );
     let listener = tokio::net::TcpListener::bind(addr)
         .await
         .with_context(|| format!("failed to bind TCP listener on {addr}"))?;
 
-    tracing::info!(
-        "CofeStory server listening on http://{addr} (mode={}, db={db_url})",
-        server_mode.as_str()
-    );
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
-        .await?;
+    if let Some(paths) = tls_paths {
+        let acceptor = tls::load_tls_acceptor(&paths.cert_path, &paths.key_path)?;
+        tracing::info!(
+            "CofeStory server listening on https://{addr} (TLS enabled, mode={}, db={db_url})",
+            server_mode.as_str()
+        );
+        tls::serve_tls(listener, acceptor, app, shutdown_signal()).await?;
+    } else {
+        tracing::info!(
+            "CofeStory server listening on http://{addr} (mode={}, db={db_url})",
+            server_mode.as_str()
+        );
+        axum::serve(listener, app)
+            .with_graceful_shutdown(shutdown_signal())
+            .await?;
+    }
 
     let _ = tokio::time::timeout(Duration::from_secs(8), sync.sync_on_exit_if_enabled()).await;
     Ok(())

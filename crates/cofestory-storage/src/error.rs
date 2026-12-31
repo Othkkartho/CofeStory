@@ -68,6 +68,12 @@ pub enum StorageError {
     #[error("HTTP request error: {0}")]
     Http(String),
 
+    #[error("AI error: {0}")]
+    Ai(String),
+
+    #[error("AI read-only mode is enabled: {0}")]
+    AiReadOnly(String),
+
     #[error("Corrupted stored data for field '{field}': {message}")]
     DataCorruption {
         field: &'static str,

@@ -2,18 +2,23 @@ use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderValue, StatusCode, Uri, header};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use axum::response::{Html, IntoResponse, Response};
 use cofestory_core::{
-    Bean, CloudBackendConfig, CreateBeanRequest, CreateCuppingNoteRequest, CreateEquipmentRequest,
-    CreateRecipeRequest, CreateRoasteryRequest, CuppingNote, DbImportRequest, DbImportResultDto,
-    EquipmentItem, EquipmentKind, GoogleDriveAuthStatus, HealthStatus, NoteFilter,
-    QuotaOverrideRequest, Recipe, RoastLevel, Roastery, SaveGoogleCredentialsRequest,
-    SyncOverviewDto, SyncResultDto, SyncSnapshot, UpdateBeanRequest, UpdateCuppingNoteRequest,
+    AiChatRequest, AiChatResponse, AiConfigDto, AiProvider, AiRuntimeInfoDto,
+    AiTokenGenerateResponse, Bean, CloudBackendConfig, CreateBeanRequest, CreateCuppingNoteRequest,
+    CreateEquipmentRequest, CreateRecipeRequest, CreateRoasteryRequest, CuppingNote,
+    DbImportRequest, DbImportResultDto, EquipmentItem, EquipmentKind, GoogleDriveAuthStatus,
+    HealthStatus, LocalLlmProbeRequest, LocalLlmProbeResponse, NoteFilter, QuotaOverrideRequest,
+    Recipe, RoastLevel, Roastery, SaveGoogleCredentialsRequest, SyncOverviewDto, SyncResultDto,
+    SyncSnapshot, UpdateAiConfigRequest, UpdateBeanRequest, UpdateCuppingNoteRequest,
     UpdateEquipmentRequest, UpdateRecipeRequest, UpdateRoasteryRequest, UpdateSyncSettingsRequest,
     UserPreferences,
 };
-use cofestory_storage::{SqliteRepository, StorageRepository, SyncManager};
+use cofestory_storage::{
+    AiService, SqliteRepository, StorageRepository, SyncManager, build_openapi_spec,
+    handle_mcp_request,
+};
 use rust_embed::RustEmbed;
 use serde::Deserialize;
 use uuid::Uuid;
@@ -25,7 +30,14 @@ use crate::error::ApiError;
 pub struct AppState {
     pub repo: Arc<SqliteRepository>,
     pub sync: Arc<SyncManager>,
+    pub ai: Arc<AiService>,
     pub server_mode: ServerMode,
+    pub api_token_env: Option<String>,
+    pub tls_enabled: bool,
+    pub public_url: Option<String>,
+    pub allow_insecure_remote_mcp: bool,
+    pub db_path_display: String,
+    pub listen_port: u16,
 }
 
 #[derive(RustEmbed)]
@@ -382,6 +394,580 @@ pub async fn save_user_preferences(
     Json(prefs): Json<UserPreferences>,
 ) -> Result<Json<UserPreferences>, ApiError> {
     Ok(Json(state.repo.save_user_preferences(&prefs).await?))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AiKeyQuery {
+    pub provider: String,
+}
+
+fn build_server_runtime_info(state: &AppState) -> AiRuntimeInfoDto {
+    let executable_path = std::env::current_exe()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|_| "cofestory-server".to_string());
+    let scheme = if state.tls_enabled { "https" } else { "http" };
+    let local_mcp_url = format!("{scheme}://127.0.0.1:{}/mcp", state.listen_port);
+    let remote_token_from_env = state
+        .api_token_env
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty());
+    let has_remote_api_token = remote_token_from_env || state.ai.has_stored_remote_api_token();
+    AiRuntimeInfoDto {
+        executable_path,
+        db_path: state.db_path_display.clone(),
+        is_desktop_app: false,
+        local_mcp_running: true,
+        local_mcp_url: Some(local_mcp_url),
+        local_mcp_error: None,
+        has_remote_api_token,
+        remote_token_from_env,
+        tls_enabled: state.tls_enabled,
+        public_url_from_env: state.public_url.clone(),
+    }
+}
+
+pub async fn get_ai_config(State(state): State<AppState>) -> Result<Json<AiConfigDto>, ApiError> {
+    let rt = build_server_runtime_info(&state);
+    Ok(Json(state.ai.get_config(rt).await?))
+}
+
+pub async fn update_ai_config(
+    State(state): State<AppState>,
+    Json(req): Json<UpdateAiConfigRequest>,
+) -> Result<Json<AiConfigDto>, ApiError> {
+    let rt = build_server_runtime_info(&state);
+    Ok(Json(state.ai.update_config(req, rt).await?))
+}
+
+pub async fn delete_ai_key(
+    State(state): State<AppState>,
+    Query(query): Query<AiKeyQuery>,
+) -> Result<Json<AiConfigDto>, ApiError> {
+    let provider: AiProvider = query.provider.parse()?;
+    let rt = build_server_runtime_info(&state);
+    Ok(Json(state.ai.delete_api_key(provider, rt).await?))
+}
+
+pub async fn generate_ai_remote_token(
+    State(state): State<AppState>,
+) -> Result<Json<AiTokenGenerateResponse>, ApiError> {
+    let rt = build_server_runtime_info(&state);
+    Ok(Json(state.ai.generate_remote_api_token(rt).await?))
+}
+
+pub async fn delete_ai_remote_token(
+    State(state): State<AppState>,
+) -> Result<Json<AiConfigDto>, ApiError> {
+    let rt = build_server_runtime_info(&state);
+    Ok(Json(state.ai.delete_remote_api_token(rt).await?))
+}
+
+pub async fn probe_local_llm(
+    State(state): State<AppState>,
+    Json(req): Json<LocalLlmProbeRequest>,
+) -> Result<Json<LocalLlmProbeResponse>, ApiError> {
+    Ok(Json(state.ai.probe_local_llm(req).await?))
+}
+
+pub async fn ai_chat(
+    State(state): State<AppState>,
+    Json(req): Json<AiChatRequest>,
+) -> Result<Json<AiChatResponse>, ApiError> {
+    let resp = state.ai.chat(req).await?;
+    if resp.mutated {
+        state.sync.trigger_on_save_if_enabled();
+    }
+    Ok(Json(resp))
+}
+
+/// Returns `true` when the request arrived directly over TLS or via an HTTPS-terminating proxy.
+pub fn is_https_request(headers: &HeaderMap, tls_enabled: bool) -> bool {
+    if tls_enabled {
+        return true;
+    }
+    if let Some(proto) = headers
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok())
+    {
+        let first = proto.split(',').next().unwrap_or("").trim();
+        if first.eq_ignore_ascii_case("https") {
+            return true;
+        }
+    }
+    if let Some(ssl) = headers.get("x-forwarded-ssl").and_then(|v| v.to_str().ok())
+        && ssl.trim().eq_ignore_ascii_case("on")
+    {
+        return true;
+    }
+    if let Some(fwd) = headers.get(header::FORWARDED).and_then(|v| v.to_str().ok()) {
+        for part in fwd.split([',', ';']) {
+            let trimmed = part.trim();
+            if let Some(val) = trimmed
+                .strip_prefix("proto=")
+                .or_else(|| trimmed.strip_prefix("PROTO="))
+                && val.trim_matches('"').eq_ignore_ascii_case("https")
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Returns `true` when `Host` is absent (in-process tests) or targets a loopback interface.
+pub fn is_loopback_host(headers: &HeaderMap) -> bool {
+    let Some(raw) = headers.get(header::HOST).and_then(|v| v.to_str().ok()) else {
+        return true;
+    };
+    let trimmed = raw.trim();
+    let host_only = if let Some(rest) = trimmed.strip_prefix('[') {
+        rest.split(']').next().unwrap_or("")
+    } else if trimmed.matches(':').count() == 1 {
+        trimmed.split(':').next().unwrap_or("")
+    } else {
+        trimmed
+    };
+    matches!(
+        host_only.to_ascii_lowercase().as_str(),
+        "localhost" | "127.0.0.1" | "::1"
+    )
+}
+
+#[allow(clippy::result_large_err)]
+fn verify_ai_endpoint_security(state: &AppState, headers: &HeaderMap) -> Result<bool, Response> {
+    let is_https = is_https_request(headers, state.tls_enabled);
+    if !state.allow_insecure_remote_mcp && !is_loopback_host(headers) && !is_https {
+        return Err((
+            StatusCode::UPGRADE_REQUIRED,
+            Json(serde_json::json!({
+                "jsonrpc": "2.0",
+                "error": {
+                    "code": -32002,
+                    "message": "Remote AI/MCP endpoint requires HTTPS. Configure TLS (COFESTORY_TLS_CERT_PATH / COFESTORY_TLS_KEY_PATH) or terminate HTTPS at a reverse proxy forwarding X-Forwarded-Proto: https."
+                }
+            })),
+        )
+            .into_response());
+    }
+
+    if let Some(expected) = state
+        .ai
+        .effective_remote_api_token(state.api_token_env.as_deref())
+    {
+        let provided = headers
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| {
+                v.strip_prefix("Bearer ")
+                    .or_else(|| v.strip_prefix("bearer "))
+            })
+            .map(str::trim);
+        if provided != Some(expected.as_str()) {
+            return Err((
+                StatusCode::UNAUTHORIZED,
+                Json(serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "error": { "code": -32001, "message": "Unauthorized: valid Bearer token required." }
+                })),
+            )
+                .into_response());
+        }
+    }
+
+    Ok(is_https)
+}
+
+fn attach_security_headers(resp: &mut Response, is_https: bool, session_id: Option<&str>) {
+    if is_https {
+        resp.headers_mut().insert(
+            header::STRICT_TRANSPORT_SECURITY,
+            HeaderValue::from_static("max-age=31536000; includeSubDomains"),
+        );
+    }
+    if let Some(sid) = session_id
+        && let Ok(val) = HeaderValue::from_str(sid)
+    {
+        resp.headers_mut()
+            .insert(header::HeaderName::from_static("mcp-session-id"), val);
+    }
+}
+
+/// Streamable HTTP MCP JSON-RPC 2.0 endpoint (`POST /mcp`).
+pub async fn mcp_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(payload): Json<serde_json::Value>,
+) -> Response {
+    let is_https = match verify_ai_endpoint_security(&state, &headers) {
+        Ok(h) => h,
+        Err(resp) => return resp,
+    };
+
+    let session_id = headers
+        .get("mcp-session-id")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| Uuid::new_v4().to_string());
+
+    let read_only = state.ai.is_read_only().await;
+    let result = handle_mcp_request(&state.repo, read_only, &payload).await;
+    if result.mutated {
+        state.sync.trigger_on_save_if_enabled();
+    }
+    let mut resp = match result.response {
+        Some(body) => (StatusCode::OK, Json(body)).into_response(),
+        None => StatusCode::ACCEPTED.into_response(),
+    };
+    attach_security_headers(&mut resp, is_https, Some(&session_id));
+    resp
+}
+
+pub async fn mcp_get_handler(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let is_https = match verify_ai_endpoint_security(&state, &headers) {
+        Ok(h) => h,
+        Err(resp) => return resp,
+    };
+    let mut resp = (
+        StatusCode::METHOD_NOT_ALLOWED,
+        [(header::ALLOW, "POST, DELETE")],
+        Json(serde_json::json!({ "error": "Use POST /mcp for Streamable HTTP MCP requests." })),
+    )
+        .into_response();
+    attach_security_headers(&mut resp, is_https, None);
+    resp
+}
+
+pub async fn mcp_delete_handler(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let is_https = match verify_ai_endpoint_security(&state, &headers) {
+        Ok(h) => h,
+        Err(resp) => return resp,
+    };
+    let mut resp = StatusCode::NO_CONTENT.into_response();
+    attach_security_headers(&mut resp, is_https, None);
+    resp
+}
+
+/// Serves an OpenAPI 3.1.0 specification compatible with ChatGPT Custom GPT Actions and REST clients.
+pub async fn openapi_spec(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Json<serde_json::Value> {
+    let read_only = state.ai.is_read_only().await;
+    let require_auth = state
+        .ai
+        .effective_remote_api_token(state.api_token_env.as_deref())
+        .is_some();
+
+    if let Some(ref public_url) = state.public_url {
+        return Json(build_openapi_spec(public_url, read_only, require_auth));
+    }
+    let host = headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("localhost:3000");
+    let scheme = if is_loopback_host(&headers) && !is_https_request(&headers, state.tls_enabled) {
+        "http"
+    } else {
+        "https"
+    };
+    Json(build_openapi_spec(
+        &format!("{scheme}://{host}"),
+        read_only,
+        require_auth,
+    ))
+}
+
+// --- AI-Scoped REST Endpoints (`/api/ai/v1/*`, HTTPS + Bearer + read_only, NO DELETE) ---
+
+fn read_only_response() -> Response {
+    (
+        StatusCode::FORBIDDEN,
+        Json(serde_json::json!({
+            "error": "AI 읽기 전용 모드가 활성화되어 생성·수정 요청이 차단되었습니다."
+        })),
+    )
+        .into_response()
+}
+
+pub async fn ai_v1_list_recipes(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Err(resp) = verify_ai_endpoint_security(&state, &headers) {
+        return resp;
+    }
+    match state.repo.list_recipes().await {
+        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+        Err(e) => ApiError::from(e).into_response(),
+    }
+}
+
+pub async fn ai_v1_get_recipe(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    if let Err(resp) = verify_ai_endpoint_security(&state, &headers) {
+        return resp;
+    }
+    match state.repo.get_recipe(id).await {
+        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+        Err(e) => ApiError::from(e).into_response(),
+    }
+}
+
+pub async fn ai_v1_create_recipe(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<CreateRecipeRequest>,
+) -> Response {
+    if let Err(resp) = verify_ai_endpoint_security(&state, &headers) {
+        return resp;
+    }
+    if state.ai.is_read_only().await {
+        return read_only_response();
+    }
+    match state.repo.create_recipe(req).await {
+        Ok(created) => {
+            state.sync.trigger_on_save_if_enabled();
+            (StatusCode::CREATED, Json(created)).into_response()
+        }
+        Err(e) => ApiError::from(e).into_response(),
+    }
+}
+
+pub async fn ai_v1_update_recipe(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(req): Json<UpdateRecipeRequest>,
+) -> Response {
+    if let Err(resp) = verify_ai_endpoint_security(&state, &headers) {
+        return resp;
+    }
+    if state.ai.is_read_only().await {
+        return read_only_response();
+    }
+    match state.repo.update_recipe(id, req).await {
+        Ok(updated) => {
+            state.sync.trigger_on_save_if_enabled();
+            (StatusCode::OK, Json(updated)).into_response()
+        }
+        Err(e) => ApiError::from(e).into_response(),
+    }
+}
+
+pub async fn ai_v1_list_beans(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Err(resp) = verify_ai_endpoint_security(&state, &headers) {
+        return resp;
+    }
+    match state.repo.list_beans().await {
+        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+        Err(e) => ApiError::from(e).into_response(),
+    }
+}
+
+pub async fn ai_v1_get_bean(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    if let Err(resp) = verify_ai_endpoint_security(&state, &headers) {
+        return resp;
+    }
+    match state.repo.get_bean(id).await {
+        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+        Err(e) => ApiError::from(e).into_response(),
+    }
+}
+
+pub async fn ai_v1_create_bean(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<CreateBeanRequest>,
+) -> Response {
+    if let Err(resp) = verify_ai_endpoint_security(&state, &headers) {
+        return resp;
+    }
+    if state.ai.is_read_only().await {
+        return read_only_response();
+    }
+    match state.repo.create_bean(req).await {
+        Ok(created) => {
+            state.sync.trigger_on_save_if_enabled();
+            (StatusCode::CREATED, Json(created)).into_response()
+        }
+        Err(e) => ApiError::from(e).into_response(),
+    }
+}
+
+pub async fn ai_v1_update_bean(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(req): Json<UpdateBeanRequest>,
+) -> Response {
+    if let Err(resp) = verify_ai_endpoint_security(&state, &headers) {
+        return resp;
+    }
+    if state.ai.is_read_only().await {
+        return read_only_response();
+    }
+    match state.repo.update_bean(id, req).await {
+        Ok(updated) => {
+            state.sync.trigger_on_save_if_enabled();
+            (StatusCode::OK, Json(updated)).into_response()
+        }
+        Err(e) => ApiError::from(e).into_response(),
+    }
+}
+
+pub async fn ai_v1_list_equipment(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(params): Query<EquipmentQueryParams>,
+) -> Response {
+    if let Err(resp) = verify_ai_endpoint_security(&state, &headers) {
+        return resp;
+    }
+    let kind = match params
+        .kind
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.parse::<EquipmentKind>())
+        .transpose()
+    {
+        Ok(k) => k,
+        Err(e) => return ApiError::from(e).into_response(),
+    };
+    match state.repo.list_equipment(kind).await {
+        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+        Err(e) => ApiError::from(e).into_response(),
+    }
+}
+
+pub async fn ai_v1_create_equipment(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<CreateEquipmentRequest>,
+) -> Response {
+    if let Err(resp) = verify_ai_endpoint_security(&state, &headers) {
+        return resp;
+    }
+    if state.ai.is_read_only().await {
+        return read_only_response();
+    }
+    match state.repo.create_equipment(req).await {
+        Ok(created) => {
+            state.sync.trigger_on_save_if_enabled();
+            (StatusCode::CREATED, Json(created)).into_response()
+        }
+        Err(e) => ApiError::from(e).into_response(),
+    }
+}
+
+pub async fn ai_v1_update_equipment(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(req): Json<UpdateEquipmentRequest>,
+) -> Response {
+    if let Err(resp) = verify_ai_endpoint_security(&state, &headers) {
+        return resp;
+    }
+    if state.ai.is_read_only().await {
+        return read_only_response();
+    }
+    match state.repo.update_equipment(id, req).await {
+        Ok(updated) => {
+            state.sync.trigger_on_save_if_enabled();
+            (StatusCode::OK, Json(updated)).into_response()
+        }
+        Err(e) => ApiError::from(e).into_response(),
+    }
+}
+
+pub async fn ai_v1_list_notes(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(params): Query<NotesQueryParams>,
+) -> Response {
+    if let Err(resp) = verify_ai_endpoint_security(&state, &headers) {
+        return resp;
+    }
+    let filter = NoteFilter {
+        q: params.q,
+        ..NoteFilter::default()
+    };
+    match state.repo.list_notes(&filter).await {
+        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+        Err(e) => ApiError::from(e).into_response(),
+    }
+}
+
+pub async fn ai_v1_get_note(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    if let Err(resp) = verify_ai_endpoint_security(&state, &headers) {
+        return resp;
+    }
+    match state.repo.get_note(id).await {
+        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+        Err(e) => ApiError::from(e).into_response(),
+    }
+}
+
+pub async fn ai_v1_create_note(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<CreateCuppingNoteRequest>,
+) -> Response {
+    if let Err(resp) = verify_ai_endpoint_security(&state, &headers) {
+        return resp;
+    }
+    if state.ai.is_read_only().await {
+        return read_only_response();
+    }
+    match state.repo.create_note(req).await {
+        Ok(created) => {
+            state.sync.trigger_on_save_if_enabled();
+            (StatusCode::CREATED, Json(created)).into_response()
+        }
+        Err(e) => ApiError::from(e).into_response(),
+    }
+}
+
+pub async fn ai_v1_update_note(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(req): Json<UpdateCuppingNoteRequest>,
+) -> Response {
+    if let Err(resp) = verify_ai_endpoint_security(&state, &headers) {
+        return resp;
+    }
+    if state.ai.is_read_only().await {
+        return read_only_response();
+    }
+    match state.repo.update_note(id, req).await {
+        Ok(updated) => {
+            state.sync.trigger_on_save_if_enabled();
+            (StatusCode::OK, Json(updated)).into_response()
+        }
+        Err(e) => ApiError::from(e).into_response(),
+    }
+}
+
+pub async fn ai_v1_list_roasteries(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Err(resp) = verify_ai_endpoint_security(&state, &headers) {
+        return resp;
+    }
+    match state.repo.list_roasteries().await {
+        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+        Err(e) => ApiError::from(e).into_response(),
+    }
 }
 
 /// Fallback handler used when `COFESTORY_SERVER_MODE=api` (Web UI disabled).
