@@ -522,6 +522,7 @@ pub fn App() -> impl IntoView {
                             health=health
                             db_counts=db_counts
                             default_score_system=default_score_system
+                            user_prefs=user_prefs
                             on_mode_changed=reload_all
                             on_notify=on_notify
                         />

@@ -246,7 +246,7 @@ CofeStoryProject/
 * **반응형 레이아웃 & 내비게이션**: 데스크톱 좌측 사이드바는 접이식 3대 그룹(**`브루잉`**: `레시피`, `타이머`, `브루잉 노트` / **`관리`**: `기물 관리`, `원두 관리` / **`유틸`**: `플레이버 휠`, `커피 품종`, `AI 어시스턴트`) + **`설정`**으로 구성되며, 모바일(`<= 820px`)은 스와이프 가능한 단일 행 9탭 하단 내비게이션을 제공합니다.
 * **v0.3.0 AI 연동 (`cofestory-storage::ai_tools`, `mcp`, `ai_client`)**:
   * **공유 도구 9종**: `list_recipes`, `get_recipe`, `create_recipe`, `list_beans`, `create_bean`, `list_equipment`, `create_equipment`, `list_brewing_notes`, `create_brewing_note`.
-  * **공식 구독 앱 연동**: `cofestory-server --mcp`(stdio JSON-RPC 2.0, 로그는 `stderr`로 분리), `POST /mcp`(Streamable HTTP, `COFESTORY_API_TOKEN` 설정 시 Bearer 인증 강제), `GET /api/openapi.json`(OpenAPI 3.1.0, ChatGPT Custom GPT Actions 호환).
+  * **공식 구독 앱 연동**: `cofestory-server --mcp`(stdio JSON-RPC 2.0, 로그는 `stderr`로 분리), `POST /mcp`(Streamable HTTP, `COFESTORY_API_TOKEN` 설정 시 Bearer 인증 강제, 원격 호스트는 **HTTPS 필수** — 미충족 시 `426 Upgrade Required`, HTTPS 응답에 `Strict-Transport-Security` 부여), `GET /api/openapi.json`(OpenAPI 3.1.0, ChatGPT Custom GPT Actions 호환). 자체 TLS(`rustls`, `COFESTORY_TLS_CERT_PATH` / `COFESTORY_TLS_KEY_PATH`) 또는 HTTPS 리버스 프록시(`X-Forwarded-Proto: https` / `Forwarded: proto=https`)와 `COFESTORY_PUBLIC_URL`(`https://` 검증)을 지원하며, UI 설정에서 저장한 `user_preferences.remote_mcp_url` 기반으로 항상 `https://.../mcp` 및 `https://.../api/openapi.json`을 안내합니다.
   * **앱 내 API 모드**: Claude(Anthropic), Gemini(Google), ChatGPT(OpenAI) 공식 API를 지원하며 API 키는 SQLite가 아닌 `SecretStore`(OS 키체인 / AES-256-GCM 볼트)에만 저장합니다.
 * **v0.3.0 레시피 & 동기화 2줄 타이머 (`BrewTimerPlan`)**:
   * 레시피 카드에는 제목·드리퍼·1줄 `description`만 노출하며, 상세 모달은 스펙 카드(드리퍼/필터/물 추천/원두·비율·물·온도·시간/그라인더·분쇄도) + 색상 구분 단계 타임라인(`푸어` 파랑, `대기` 주황, `밸브` 다크, 누적 물량 유지)으로 구성합니다.

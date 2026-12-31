@@ -2,14 +2,14 @@ use cofestory_core::{
     AiConfigDto, AiProvider, CloudBackendConfig, DbImportMode, DbImportRequest, DbImportResultDto,
     DbSnapshotCounts, HealthStatus, QuotaOverrideRequest, SaveGoogleCredentialsRequest,
     ScoreSystem, SyncOverviewDto, SyncResultDto, SyncSnapshot, SyncTriggerMode,
-    UpdateAiConfigRequest, UpdateSyncSettingsRequest,
+    UpdateAiConfigRequest, UpdateSyncSettingsRequest, UserPreferences,
 };
 use leptos::prelude::*;
 
 use crate::api::{
     ApiClient, SaveJsonOutcome, apply_theme_preference, copy_text_to_clipboard,
-    current_server_origin, read_remote_url, read_theme_preference, save_json_file,
-    write_default_score_system, write_remote_url,
+    derive_https_remote_origin, normalize_https_remote_origin, read_remote_url,
+    read_theme_preference, save_json_file, write_default_score_system, write_remote_url,
 };
 use crate::components::confirm_dialog::ConfirmDialog;
 
@@ -19,6 +19,7 @@ pub fn SettingsView(
     health: RwSignal<Option<HealthStatus>>,
     db_counts: Signal<DbSnapshotCounts>,
     default_score_system: RwSignal<ScoreSystem>,
+    user_prefs: RwSignal<UserPreferences>,
     on_mode_changed: Callback<()>,
     on_notify: Callback<(String, bool)>,
 ) -> impl IntoView {
@@ -64,6 +65,20 @@ pub fn SettingsView(
     let ai_api_key = RwSignal::new(String::new());
     let ai_busy = RwSignal::new(false);
     let copy_feedback = RwSignal::new(Option::<String>::None);
+    let mcp_public_url_input = RwSignal::new(
+        user_prefs
+            .get_untracked()
+            .remote_mcp_url
+            .unwrap_or_default(),
+    );
+    let mcp_url_saving = RwSignal::new(false);
+
+    Effect::new(move |_| {
+        let saved = user_prefs.get().remote_mcp_url.unwrap_or_default();
+        if !saved.is_empty() && mcp_public_url_input.get_untracked().trim().is_empty() {
+            let _ = mcp_public_url_input.try_set(saved);
+        }
+    });
 
     let load_ai_config = move || {
         let client = api.get_untracked();
@@ -1348,11 +1363,99 @@ pub fn SettingsView(
                         })}
                     </div>
                     <p class="hint" style="margin: 0;">
-                        "외부 네트워크에 /mcp 또는 /api/openapi.json을 노출할 때는 서버 환경변수 COFESTORY_API_TOKEN을 설정해 Bearer 인증을 활성화하세요."
+                        "원격 MCP 엔드포인트는 반드시 HTTPS여야 합니다. 외부 네트워크 노출 시 서버 자체 TLS(COFESTORY_TLS_CERT_PATH / COFESTORY_TLS_KEY_PATH) 또는 리버스 프록시(Caddy·Nginx·Cloudflare Tunnel, X-Forwarded-Proto: https)와 COFESTORY_API_TOKEN을 함께 설정하세요."
                     </p>
 
+                    <form
+                        class="copy-snippet-box"
+                        autocomplete="off"
+                        on:submit=move |ev: leptos::ev::SubmitEvent| {
+                            ev.prevent_default();
+                            if mcp_url_saving.get_untracked() {
+                                return;
+                            }
+                            let raw = mcp_public_url_input.get_untracked();
+                            let normalized = match normalize_https_remote_origin(&raw) {
+                                Ok(u) => u,
+                                Err(err) => {
+                                    on_notify.run((err, true));
+                                    return;
+                                }
+                            };
+                            let mut prefs = user_prefs.get_untracked();
+                            prefs.remote_mcp_url = Some(normalized.clone());
+                            let client = api.get_untracked();
+                            mcp_url_saving.set(true);
+                            leptos::task::spawn_local(async move {
+                                let res = client.save_user_preferences(&prefs).await;
+                                let _ = mcp_url_saving.try_set(false);
+                                match res {
+                                    Ok(saved) => {
+                                        let _ = mcp_public_url_input.try_set(normalized);
+                                        let _ = user_prefs.try_set(saved);
+                                        on_notify.run(("원격 MCP HTTPS 주소를 저장했습니다.".to_string(), false));
+                                    }
+                                    Err(err) => on_notify.run((err, true)),
+                                }
+                            });
+                        }
+                    >
+                        <label class="copy-snippet-label" for="mcp-public-https-url">
+                            "원격 공개 HTTPS 주소 (https:// 필수)"
+                        </label>
+                        <div class="row" style="flex-wrap: wrap; gap: 0.45rem; align-items: stretch;">
+                            <input
+                                id="mcp-public-https-url"
+                                type="url"
+                                style="flex: 1 1 220px; min-width: 0; width: auto;"
+                                autocomplete="off"
+                                placeholder="https://coffee.example.com"
+                                prop:value=move || mcp_public_url_input.get()
+                                on:input=move |ev| mcp_public_url_input.set(event_target_value(&ev))
+                            />
+                            <button
+                                id="btn-save-mcp-https-url"
+                                type="submit"
+                                class="btn btn-primary btn-sm"
+                                disabled=move || mcp_url_saving.get()
+                            >
+                                "저장"
+                            </button>
+                            <Show when=move || user_prefs.get().remote_mcp_url.is_some()>
+                                <button
+                                    id="btn-clear-mcp-https-url"
+                                    type="button"
+                                    class="btn btn-sm"
+                                    disabled=move || mcp_url_saving.get()
+                                    on:click=move |_| {
+                                        let mut prefs = user_prefs.get_untracked();
+                                        prefs.remote_mcp_url = None;
+                                        let client = api.get_untracked();
+                                        mcp_url_saving.set(true);
+                                        leptos::task::spawn_local(async move {
+                                            let res = client.save_user_preferences(&prefs).await;
+                                            let _ = mcp_url_saving.try_set(false);
+                                            match res {
+                                                Ok(saved) => {
+                                                    let _ = mcp_public_url_input.try_set(String::new());
+                                                    let _ = user_prefs.try_set(saved);
+                                                    on_notify.run(("원격 MCP HTTPS 주소를 초기화했습니다.".to_string(), false));
+                                                }
+                                                Err(err) => on_notify.run((err, true)),
+                                            }
+                                        });
+                                    }
+                                >
+                                    "초기화"
+                                </button>
+                            </Show>
+                        </div>
+                    </form>
+
                     {move || {
-                        let origin = current_server_origin(&api.get());
+                        let saved_url = user_prefs.get().remote_mcp_url;
+                        let (origin, needs_https_hint) =
+                            derive_https_remote_origin(&api.get(), saved_url.as_deref());
                         let mcp_json = serde_json::json!({
                             "mcpServers": {
                                 "cofestory": {
@@ -1399,7 +1502,10 @@ pub fn SettingsView(
 
                             <div class="copy-snippet-box">
                                 <div class="row-between" style="gap: 0.5rem; flex-wrap: wrap;">
-                                    <span class="copy-snippet-label">"원격 MCP 엔드포인트 (Streamable HTTP)"</span>
+                                    <div class="row" style="gap: 0.4rem; align-items: center; flex-wrap: wrap;">
+                                        <span class="copy-snippet-label">"원격 MCP 엔드포인트 (Streamable HTTP)"</span>
+                                        <span class="metric-chip positive">"HTTPS 필수"</span>
+                                    </div>
                                     <button
                                         type="button"
                                         class="btn btn-sm"
@@ -1419,12 +1525,20 @@ pub fn SettingsView(
                                         "복사"
                                     </button>
                                 </div>
-                                <code class="copy-snippet-inline">{mcp_url}</code>
+                                <code id="remote-mcp-url-value" class="copy-snippet-inline">{mcp_url}</code>
+                                {needs_https_hint.then(|| view! {
+                                    <span class="hint-warn">
+                                        "현재 로컬/HTTP 접속 중입니다. 위 입력란에 실제 HTTPS 도메인을 저장하고, 서버 TLS 또는 HTTPS 리버스 프록시를 통해 연결하세요."
+                                    </span>
+                                })}
                             </div>
 
                             <div class="copy-snippet-box">
                                 <div class="row-between" style="gap: 0.5rem; flex-wrap: wrap;">
-                                    <span class="copy-snippet-label">"ChatGPT Custom GPT Actions (OpenAPI 3.1 URL)"</span>
+                                    <div class="row" style="gap: 0.4rem; align-items: center; flex-wrap: wrap;">
+                                        <span class="copy-snippet-label">"ChatGPT Custom GPT Actions (OpenAPI 3.1 URL)"</span>
+                                        <span class="metric-chip positive">"HTTPS 필수"</span>
+                                    </div>
                                     <button
                                         type="button"
                                         class="btn btn-sm"
@@ -1444,7 +1558,7 @@ pub fn SettingsView(
                                         "복사"
                                     </button>
                                 </div>
-                                <code class="copy-snippet-inline">{openapi_url}</code>
+                                <code id="openapi-url-value" class="copy-snippet-inline">{openapi_url}</code>
                             </div>
                         }
                     }}

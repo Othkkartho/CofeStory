@@ -782,6 +782,111 @@ pub fn current_server_origin(api: &ApiClient) -> String {
     }
 }
 
+/// Validates and normalizes a public remote HTTPS origin (`https://...`).
+pub fn normalize_https_remote_origin(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return Err("원격 MCP 엔드포인트는 반드시 https:// 주소여야 합니다.".to_string());
+    }
+    let Some(rest) = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("HTTPS://"))
+    else {
+        return Err("원격 MCP 엔드포인트는 반드시 https:// 주소여야 합니다.".to_string());
+    };
+    let host_part = rest.split('/').next().unwrap_or("").trim();
+    if host_part.is_empty() || host_part.contains(char::is_whitespace) {
+        return Err("유효한 https:// 도메인(호스트)을 입력해 주세요.".to_string());
+    }
+    Ok(format!("https://{rest}"))
+}
+
+fn is_loopback_origin_host(host_and_port: &str) -> bool {
+    let host = if let Some(rest) = host_and_port.strip_prefix('[') {
+        rest.split(']').next().unwrap_or("")
+    } else if host_and_port.matches(':').count() == 1 {
+        host_and_port.split(':').next().unwrap_or("")
+    } else {
+        host_and_port
+    };
+    matches!(
+        host.to_ascii_lowercase().as_str(),
+        "localhost" | "127.0.0.1" | "::1"
+    )
+}
+
+/// Derives an always-HTTPS origin for remote MCP and OpenAPI snippets.
+///
+/// Returns `(origin, needs_https_config_hint)`.
+pub fn derive_https_remote_origin(
+    api: &ApiClient,
+    saved_public_url: Option<&str>,
+) -> (String, bool) {
+    if let Some(saved) = saved_public_url
+        && let Ok(url) = normalize_https_remote_origin(saved)
+    {
+        return (url, false);
+    }
+
+    let origin = current_server_origin(api);
+    if let Ok(url) = normalize_https_remote_origin(&origin) {
+        return (url, false);
+    }
+
+    if let Some(rest) = origin
+        .strip_prefix("http://")
+        .or_else(|| origin.strip_prefix("HTTP://"))
+    {
+        let host_part = rest.split('/').next().unwrap_or("").trim();
+        if !host_part.is_empty() && !is_loopback_origin_host(host_part) {
+            return (format!("https://{}", rest.trim_end_matches('/')), true);
+        }
+    }
+
+    (
+        "https://your-cofestory-domain.example.com".to_string(),
+        true,
+    )
+}
+
+#[cfg(test)]
+mod https_origin_tests {
+    use super::*;
+
+    #[test]
+    fn normalize_https_remote_origin_requires_https_and_host() {
+        assert!(normalize_https_remote_origin("http://coffee.example.com").is_err());
+        assert!(normalize_https_remote_origin("coffee.example.com").is_err());
+        assert!(normalize_https_remote_origin("https://").is_err());
+        assert_eq!(
+            normalize_https_remote_origin("https://coffee.example.com/").unwrap(),
+            "https://coffee.example.com"
+        );
+    }
+
+    #[test]
+    fn derive_https_remote_origin_never_returns_http() {
+        let remote_http = ApiClient {
+            mode: ApiMode::RemoteHttp("http://coffee.my-nas.com:3000".to_string()),
+        };
+        let (url, hint) = derive_https_remote_origin(&remote_http, None);
+        assert_eq!(url, "https://coffee.my-nas.com:3000");
+        assert!(hint);
+
+        let (override_url, override_hint) =
+            derive_https_remote_origin(&remote_http, Some("https://mcp.example.com/"));
+        assert_eq!(override_url, "https://mcp.example.com");
+        assert!(!override_hint);
+
+        let local_http = ApiClient {
+            mode: ApiMode::RemoteHttp("http://127.0.0.1:3000".to_string()),
+        };
+        let (placeholder, p_hint) = derive_https_remote_origin(&local_http, None);
+        assert!(placeholder.starts_with("https://"));
+        assert!(p_hint);
+    }
+}
+
 fn join_url(base: &str, path: &str) -> String {
     format!("{}{path}", base.trim_end_matches('/'))
 }
