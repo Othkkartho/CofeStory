@@ -42,6 +42,8 @@ impl From<StorageError> for ApiError {
             | StorageError::OAuthNotConfigured
             | StorageError::OAuthNotConnected
             | StorageError::OAuthFailed(_) => StatusCode::BAD_REQUEST,
+            StorageError::AiReadOnly(_) => StatusCode::FORBIDDEN,
+            StorageError::Ai(_) => StatusCode::BAD_GATEWAY,
             _ => StatusCode::INTERNAL_SERVER_ERROR,
         };
         Self {

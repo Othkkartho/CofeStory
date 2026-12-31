@@ -12,6 +12,11 @@ cofestory-storage.workspace = true
 axum.workspace = true
 tokio.workspace = true
 tower-http.workspace = true
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+tokio-rustls = "0.26"
+rustls-pki-types = { version = "1", features = ["std"] }
+hyper = { version = "1", features = ["http1", "http2", "server"] }
+hyper-util = { version = "0.1", features = ["tokio", "server-auto", "service"] }
 rust-embed.workspace = true
 mime_guess.workspace = true
 serde.workspace = true

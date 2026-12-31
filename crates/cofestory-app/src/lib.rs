@@ -1,13 +1,94 @@
 pub mod commands;
+pub mod local_mcp;
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use cofestory_storage::{GoogleOAuthEndpoints, PlatformSecretStore, SqliteRepository, SyncManager};
+use cofestory_storage::{
+    AiProviderEndpoints, AiService, GoogleOAuthEndpoints, PlatformSecretStore, SqliteRepository,
+    SyncManager, run_mcp_stdio,
+};
 use tauri::Manager;
 
 use crate::commands::AppState;
+use crate::local_mcp::LocalMcpManager;
+
+const APP_IDENTIFIER: &str = "io.othkkartho.cofestory";
+
+/// Resolves the default Tauri app data directory matching `tauri.conf.json` identifier.
+pub fn resolve_default_app_data_dir() -> PathBuf {
+    #[cfg(target_os = "windows")]
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        return PathBuf::from(appdata).join(APP_IDENTIFIER);
+    }
+    #[cfg(target_os = "macos")]
+    if let Ok(home) = std::env::var("HOME") {
+        return PathBuf::from(home)
+            .join("Library")
+            .join("Application Support")
+            .join(APP_IDENTIFIER);
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        if let Ok(xdg) = std::env::var("XDG_DATA_HOME")
+            && !xdg.trim().is_empty()
+        {
+            return PathBuf::from(xdg).join(APP_IDENTIFIER);
+        }
+        if let Ok(home) = std::env::var("HOME") {
+            return PathBuf::from(home)
+                .join(".local")
+                .join("share")
+                .join(APP_IDENTIFIER);
+        }
+    }
+    PathBuf::from("./data")
+}
+
+/// Runs the desktop binary in headless MCP stdio mode (`cofestory-app --mcp [--db <path>]`).
+pub fn run_mcp_stdio_cli(db_override: Option<PathBuf>) -> anyhow::Result<()> {
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("cofestory_app=info")),
+        )
+        .with_writer(std::io::stderr)
+        .try_init();
+
+    let db_path =
+        db_override.unwrap_or_else(|| resolve_default_app_data_dir().join("cofestory.db"));
+    let data_dir = db_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(resolve_default_app_data_dir);
+    std::fs::create_dir_all(&data_dir)?;
+
+    let rt = tokio::runtime::Runtime::new()?;
+    rt.block_on(async move {
+        let repo = Arc::new(SqliteRepository::connect_path(&db_path).await?);
+        let secrets = Arc::new(PlatformSecretStore::new(&data_dir));
+        let sync = Arc::new(SyncManager::new(
+            Arc::clone(&repo),
+            Arc::clone(&secrets) as Arc<dyn cofestory_storage::SecretStore>,
+            GoogleOAuthEndpoints::default(),
+        ));
+        let ai = Arc::new(AiService::new(
+            Arc::clone(&repo),
+            secrets,
+            AiProviderEndpoints::default(),
+        ));
+        tracing::info!(
+            "CofeStory desktop MCP stdio started (db={})",
+            db_path.display()
+        );
+        run_mcp_stdio(repo, sync, ai)
+            .await
+            .map_err(|e| anyhow::anyhow!(e))
+    })
+}
 
 /// Entry point shared across desktop and mobile Tauri targets.
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -35,11 +116,32 @@ pub fn run() {
                 Arc::clone(&secrets) as Arc<dyn cofestory_storage::SecretStore>,
                 GoogleOAuthEndpoints::default(),
             ));
+            let ai = Arc::new(AiService::new(
+                Arc::clone(&repo),
+                Arc::clone(&secrets) as Arc<dyn cofestory_storage::SecretStore>,
+                AiProviderEndpoints::default(),
+            ));
+            let local_mcp = Arc::new(LocalMcpManager::new());
+
             let sync_warm = Arc::clone(&sync);
             tauri::async_runtime::spawn(async move {
                 sync_warm.warm_google_token_in_background().await;
             });
-            app.manage(AppState::new(repo, sync));
+
+            // Auto-start loopback MCP HTTP bridge if previously enabled in Settings.
+            let (mcp_enabled, mcp_port) = tauri::async_runtime::block_on(ai.local_mcp_settings());
+            if mcp_enabled {
+                let lm = Arc::clone(&local_mcp);
+                let repo_m = Arc::clone(&repo);
+                let sync_m = Arc::clone(&sync);
+                let ai_m = Arc::clone(&ai);
+                tauri::async_runtime::block_on(async move {
+                    lm.start_or_reconfigure(true, mcp_port, repo_m, sync_m, ai_m)
+                        .await;
+                });
+            }
+
+            app.manage(AppState::new(repo, sync, ai, local_mcp, db_path));
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -50,9 +152,11 @@ pub fn run() {
                     return;
                 }
                 let state = window.app_handle().state::<AppState>();
+                let local_mcp = Arc::clone(&state.local_mcp);
                 let sync = Arc::clone(&state.sync);
                 let should_sync = tauri::async_runtime::block_on(sync.should_sync_on_exit());
                 if !should_sync {
+                    tauri::async_runtime::block_on(local_mcp.stop());
                     return;
                 }
                 api.prevent_close();
@@ -61,6 +165,7 @@ pub fn run() {
                 }
                 let win = window.clone();
                 tauri::async_runtime::spawn(async move {
+                    local_mcp.stop().await;
                     let _ = tokio::time::timeout(
                         Duration::from_secs(8),
                         sync.sync_on_exit_if_enabled(),
@@ -111,6 +216,13 @@ pub fn run() {
             commands::open_external_url,
             commands::get_user_preferences,
             commands::save_user_preferences,
+            commands::get_ai_config,
+            commands::update_ai_config,
+            commands::delete_ai_key,
+            commands::generate_ai_remote_token,
+            commands::delete_ai_remote_token,
+            commands::probe_local_llm,
+            commands::ai_chat,
         ]);
 
     if let Err(err) = builder.run(tauri::generate_context!()) {
@@ -155,7 +267,13 @@ mod tests {
             Arc::clone(&secrets) as Arc<dyn cofestory_storage::SecretStore>,
             GoogleOAuthEndpoints::default(),
         ));
-        let state = AppState::new(repo, sync);
+        let ai = Arc::new(AiService::new(
+            Arc::clone(&repo),
+            secrets,
+            AiProviderEndpoints::default(),
+        ));
+        let local_mcp = Arc::new(LocalMcpManager::new());
+        let state = AppState::new(repo, sync, ai, local_mcp, PathBuf::from(":memory:"));
         let recipe = state
             .repo
             .create_recipe(CreateRecipeRequest {
@@ -203,6 +321,43 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(imported.counts.recipes, 1);
+    }
+
+    #[tokio::test]
+    async fn local_mcp_manager_starts_serves_and_stops_cleanly() {
+        let repo = Arc::new(SqliteRepository::connect_in_memory().await.unwrap());
+        let secrets = Arc::new(cofestory_storage::MemorySecretStore::new());
+        let sync = Arc::new(SyncManager::new(
+            Arc::clone(&repo),
+            Arc::clone(&secrets) as Arc<dyn cofestory_storage::SecretStore>,
+            GoogleOAuthEndpoints::default(),
+        ));
+        let ai = Arc::new(AiService::new(
+            Arc::clone(&repo),
+            secrets,
+            AiProviderEndpoints::default(),
+        ));
+        let manager = LocalMcpManager::new();
+
+        // Pick an ephemeral port by binding then releasing it
+        let tmp = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = tmp.local_addr().unwrap().port();
+        drop(tmp);
+
+        manager
+            .start_or_reconfigure(true, port, repo, sync, ai)
+            .await;
+        let (running, url, err) = manager.status().await;
+        assert!(running, "expected running=true, err={err:?}");
+        assert_eq!(
+            url.as_deref(),
+            Some(format!("http://127.0.0.1:{port}/mcp").as_str())
+        );
+
+        manager.stop().await;
+        let (running_after, url_after, _) = manager.status().await;
+        assert!(!running_after);
+        assert!(url_after.is_none());
     }
 
     #[test]
@@ -288,5 +443,14 @@ mod tests {
         let read_back = tokio::fs::read_to_string(&target).await.unwrap();
         let parsed: cofestory_core::SyncSnapshot = serde_json::from_str(&read_back).unwrap();
         assert_eq!(parsed.counts().recipes, 1);
+    }
+
+    #[test]
+    fn resolve_default_app_data_dir_contains_identifier() {
+        let dir = resolve_default_app_data_dir();
+        assert!(
+            dir.to_string_lossy().contains(APP_IDENTIFIER)
+                || dir.to_string_lossy().ends_with("data")
+        );
     }
 }

@@ -1,5 +1,6 @@
 pub mod error;
 pub mod routes;
+pub mod tls;
 
 use std::fmt;
 use std::str::FromStr;
@@ -7,8 +8,12 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::extract::DefaultBodyLimit;
-use axum::routing::{get, post, put};
-use cofestory_storage::{GoogleOAuthEndpoints, MemorySecretStore, SqliteRepository, SyncManager};
+use axum::http::header::HeaderName;
+use axum::routing::{delete, get, post, put};
+use cofestory_storage::{
+    AiProviderEndpoints, AiService, GoogleOAuthEndpoints, MemorySecretStore, SqliteRepository,
+    SyncManager,
+};
 use tower_http::cors::{Any, CorsLayer};
 use tower_http::trace::TraceLayer;
 
@@ -77,22 +82,72 @@ pub fn build_router_with_sync(repo: Arc<SqliteRepository>, sync: Arc<SyncManager
     build_router_with_options(repo, sync, ServerMode::Web)
 }
 
+/// Security, TLS, and runtime metadata options for the Axum server.
+#[derive(Debug, Clone, Default)]
+pub struct ServerSecurityOptions {
+    pub api_token: Option<String>,
+    pub tls_enabled: bool,
+    pub public_url: Option<String>,
+    pub allow_insecure_remote_mcp: bool,
+    pub db_path_display: String,
+    pub listen_port: u16,
+}
+
 /// Constructs the Axum router with explicit [`ServerMode`] (`web` or `api`).
 pub fn build_router_with_options(
     repo: Arc<SqliteRepository>,
     sync: Arc<SyncManager>,
     server_mode: ServerMode,
 ) -> Router {
+    let ai = Arc::new(AiService::new(
+        Arc::clone(&repo),
+        Arc::new(MemorySecretStore::new()),
+        AiProviderEndpoints::default(),
+    ));
+    let api_token = std::env::var("COFESTORY_API_TOKEN")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    build_router_with_security(
+        repo,
+        sync,
+        ai,
+        server_mode,
+        ServerSecurityOptions {
+            api_token,
+            db_path_display: "./data/cofestory.db".to_string(),
+            listen_port: 3000,
+            ..ServerSecurityOptions::default()
+        },
+    )
+}
+
+/// Constructs the Axum router with full AI, MCP, OpenAPI, Bearer auth, and HTTPS options.
+pub fn build_router_with_security(
+    repo: Arc<SqliteRepository>,
+    sync: Arc<SyncManager>,
+    ai: Arc<AiService>,
+    server_mode: ServerMode,
+    security: ServerSecurityOptions,
+) -> Router {
     let state = AppState {
         repo,
         sync,
+        ai,
         server_mode,
+        api_token_env: security.api_token,
+        tls_enabled: security.tls_enabled,
+        public_url: security.public_url,
+        allow_insecure_remote_mcp: security.allow_insecure_remote_mcp,
+        db_path_display: security.db_path_display,
+        listen_port: security.listen_port,
     };
 
     let cors = CorsLayer::new()
         .allow_origin(Any)
         .allow_methods(Any)
-        .allow_headers(Any);
+        .allow_headers(Any)
+        .expose_headers([HeaderName::from_static("mcp-session-id")]);
 
     let router = Router::new()
         .route("/api/health", get(routes::health))
@@ -166,7 +221,62 @@ pub fn build_router_with_options(
         .route(
             "/api/preferences",
             get(routes::get_user_preferences).put(routes::save_user_preferences),
-        );
+        )
+        // In-app AI assistant & settings management
+        .route(
+            "/api/ai/config",
+            get(routes::get_ai_config).put(routes::update_ai_config),
+        )
+        .route("/api/ai/key", delete(routes::delete_ai_key))
+        .route(
+            "/api/ai/token/generate",
+            post(routes::generate_ai_remote_token),
+        )
+        .route("/api/ai/token", delete(routes::delete_ai_remote_token))
+        .route("/api/ai/local-llm/probe", post(routes::probe_local_llm))
+        .route("/api/ai/chat", post(routes::ai_chat))
+        // Streamable HTTP MCP endpoint + OpenAPI 3.1.0 spec
+        .route(
+            "/mcp",
+            post(routes::mcp_handler)
+                .get(routes::mcp_get_handler)
+                .delete(routes::mcp_delete_handler),
+        )
+        .route("/api/openapi.json", get(routes::openapi_spec))
+        // AI-scoped REST API (HTTPS + Bearer + read_only, NO DELETE)
+        .route(
+            "/api/ai/v1/recipes",
+            get(routes::ai_v1_list_recipes).post(routes::ai_v1_create_recipe),
+        )
+        .route(
+            "/api/ai/v1/recipes/{id}",
+            get(routes::ai_v1_get_recipe).put(routes::ai_v1_update_recipe),
+        )
+        .route(
+            "/api/ai/v1/beans",
+            get(routes::ai_v1_list_beans).post(routes::ai_v1_create_bean),
+        )
+        .route(
+            "/api/ai/v1/beans/{id}",
+            get(routes::ai_v1_get_bean).put(routes::ai_v1_update_bean),
+        )
+        .route(
+            "/api/ai/v1/equipment",
+            get(routes::ai_v1_list_equipment).post(routes::ai_v1_create_equipment),
+        )
+        .route(
+            "/api/ai/v1/equipment/{id}",
+            put(routes::ai_v1_update_equipment),
+        )
+        .route(
+            "/api/ai/v1/notes",
+            get(routes::ai_v1_list_notes).post(routes::ai_v1_create_note),
+        )
+        .route(
+            "/api/ai/v1/notes/{id}",
+            get(routes::ai_v1_get_note).put(routes::ai_v1_update_note),
+        )
+        .route("/api/ai/v1/roasteries", get(routes::ai_v1_list_roasteries));
     let router = match server_mode {
         ServerMode::Web => router.fallback(routes::static_handler),
         ServerMode::Api => router.fallback(routes::api_only_fallback),
@@ -695,5 +805,229 @@ mod tests {
         let loaded: cofestory_core::UserPreferences = read_json(res).await;
         assert!(loaded.bean_fields.crop_lot_id);
         assert_eq!(loaded.bean_filter.search_q, "ethiopia");
+    }
+
+    #[tokio::test]
+    async fn api_mcp_https_bearer_read_only_and_ai_v1_rest() {
+        let repo = Arc::new(SqliteRepository::connect_in_memory().await.unwrap());
+        let secrets = Arc::new(MemorySecretStore::new());
+        let sync = Arc::new(SyncManager::new(
+            Arc::clone(&repo),
+            secrets.clone(),
+            GoogleOAuthEndpoints::default(),
+        ));
+        let ai = Arc::new(AiService::new(
+            Arc::clone(&repo),
+            secrets,
+            AiProviderEndpoints::default(),
+        ));
+        let app = build_router_with_security(
+            repo,
+            sync,
+            ai,
+            ServerMode::Web,
+            ServerSecurityOptions {
+                api_token: None,
+                tls_enabled: false,
+                public_url: Some("https://coffee.example.com".to_string()),
+                allow_insecure_remote_mcp: false,
+                db_path_display: ":memory:".to_string(),
+                listen_port: 3000,
+            },
+        );
+
+        // 1. Remote non-HTTPS request to /mcp is rejected with 426
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/mcp")
+                    .header(header::HOST, "coffee.example.com")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        serde_json::to_vec(&serde_json::json!({
+                            "jsonrpc": "2.0", "id": 1, "method": "ping"
+                        }))
+                        .unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::UPGRADE_REQUIRED);
+
+        // 2. Generate remote Bearer token via /api/ai/token/generate
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/ai/token/generate")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let generated: cofestory_core::AiTokenGenerateResponse = read_json(res).await;
+        assert!(generated.token.starts_with("cofestory_"));
+        assert!(generated.config.runtime.has_remote_api_token);
+
+        // 3. Remote HTTPS /mcp without Bearer token returns 401
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/mcp")
+                    .header(header::HOST, "coffee.example.com")
+                    .header("x-forwarded-proto", "https")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        serde_json::to_vec(&serde_json::json!({
+                            "jsonrpc": "2.0", "id": 1, "method": "ping"
+                        }))
+                        .unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+
+        // 4. Remote HTTPS /mcp with valid Bearer token succeeds & sets Mcp-Session-Id + HSTS
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/mcp")
+                    .header(header::HOST, "coffee.example.com")
+                    .header("x-forwarded-proto", "https")
+                    .header(header::AUTHORIZATION, format!("Bearer {}", generated.token))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        serde_json::to_vec(&serde_json::json!({
+                            "jsonrpc": "2.0", "id": 1, "method": "initialize",
+                            "params": { "protocolVersion": "2025-03-26" }
+                        }))
+                        .unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        assert!(res.headers().get("mcp-session-id").is_some());
+        assert!(
+            res.headers()
+                .get(header::STRICT_TRANSPORT_SECURITY)
+                .is_some()
+        );
+
+        // 5. GET /mcp -> 405, DELETE /mcp -> 204
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/mcp")
+                    .header(header::HOST, "coffee.example.com")
+                    .header("x-forwarded-proto", "https")
+                    .header(header::AUTHORIZATION, format!("Bearer {}", generated.token))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::METHOD_NOT_ALLOWED);
+
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("DELETE")
+                    .uri("/mcp")
+                    .header(header::HOST, "coffee.example.com")
+                    .header("x-forwarded-proto", "https")
+                    .header(header::AUTHORIZATION, format!("Bearer {}", generated.token))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::NO_CONTENT);
+
+        // 6. Enable read_only via /api/ai/config and confirm /api/ai/v1 POST is 403 and DELETE is 405
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri("/api/ai/config")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        serde_json::to_vec(&cofestory_core::UpdateAiConfigRequest {
+                            read_only: Some(true),
+                            ..Default::default()
+                        })
+                        .unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/ai/v1/equipment")
+                    .header(header::AUTHORIZATION, format!("Bearer {}", generated.token))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        serde_json::to_vec(&serde_json::json!({
+                            "kind": "dripper", "name": "Blocked"
+                        }))
+                        .unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::FORBIDDEN);
+
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("DELETE")
+                    .uri(format!("/api/ai/v1/recipes/{}", uuid::Uuid::new_v4()))
+                    .header(header::AUTHORIZATION, format!("Bearer {}", generated.token))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::METHOD_NOT_ALLOWED);
+
+        // 7. OpenAPI spec reflects public HTTPS URL, bearerAuth, and read_only
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/openapi.json")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let spec: serde_json::Value = read_json(res).await;
+        assert_eq!(spec["servers"][0]["url"], "https://coffee.example.com");
+        assert!(spec["components"]["securitySchemes"]["bearerAuth"].is_object());
+        assert!(spec["paths"]["/api/ai/v1/recipes"].get("post").is_none());
     }
 }
