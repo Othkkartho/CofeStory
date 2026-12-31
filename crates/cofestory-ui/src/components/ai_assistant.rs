@@ -1,6 +1,6 @@
 use cofestory_core::{
-    AiAttachment, AiChatMessage, AiChatRequest, AiChatRole, AiConfigDto, AiProvider,
-    AiThinkingLevel, AiToolAction,
+    AiAttachment, AiChatMessage, AiChatRequest, AiChatRole, AiConfigDto, AiModelOption,
+    AiModelsRequest, AiProvider, AiThinkingLevel, AiToolAction, UpdateAiConfigRequest,
 };
 #[cfg(target_arch = "wasm32")]
 use cofestory_core::{MAX_AI_ATTACHMENT_BYTES, MAX_AI_ATTACHMENTS_PER_MESSAGE};
@@ -16,11 +16,97 @@ struct UiChatEntry {
     actions: Vec<AiToolAction>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PickerModelItem {
+    provider: AiProvider,
+    id: String,
+    label: String,
+}
+
 const STARTER_PROMPTS: [&str; 3] = [
     "내 레시피 목록 보여줘",
     "보유 중인 원두 요약해줘",
     "최근 브루잉 노트 정리해줘",
 ];
+
+fn thinking_badge_ko(level: AiThinkingLevel) -> &'static str {
+    match level {
+        AiThinkingLevel::Auto => "자동",
+        AiThinkingLevel::Off => "끄기",
+        AiThinkingLevel::Low => "낮음",
+        AiThinkingLevel::Medium => "보통",
+        AiThinkingLevel::High => "높음",
+    }
+}
+
+fn provider_glyph(provider: AiProvider) -> &'static str {
+    match provider {
+        AiProvider::Gemini => "✦",
+        AiProvider::Anthropic => "✳",
+        AiProvider::OpenAi => "◎",
+        AiProvider::LocalLlm => "◈",
+    }
+}
+
+fn provider_icon_class(provider: AiProvider) -> &'static str {
+    match provider {
+        AiProvider::Gemini => "ai-picker-icon ai-icon-gemini",
+        AiProvider::Anthropic => "ai-picker-icon ai-icon-anthropic",
+        AiProvider::OpenAi => "ai-picker-icon ai-icon-openai",
+        AiProvider::LocalLlm => "ai-picker-icon ai-icon-local",
+    }
+}
+
+fn seed_models_from_config(cfg: &AiConfigDto) -> Vec<(AiProvider, Vec<AiModelOption>)> {
+    AiProvider::all()
+        .into_iter()
+        .filter(|p| cfg.is_provider_ready(*p))
+        .map(|p| {
+            let model_id = cfg.model_for(p).trim();
+            let id = if model_id.is_empty() {
+                p.default_model().to_string()
+            } else {
+                model_id.to_string()
+            };
+            (
+                p,
+                vec![AiModelOption {
+                    id,
+                    display_name: None,
+                }],
+            )
+        })
+        .collect()
+}
+
+fn merge_provider_models(
+    list: &mut Vec<(AiProvider, Vec<AiModelOption>)>,
+    provider: AiProvider,
+    saved_model: &str,
+    fetched: Vec<AiModelOption>,
+) {
+    let mut merged: Vec<AiModelOption> = Vec::with_capacity(fetched.len() + 1);
+    for opt in fetched {
+        if !merged.iter().any(|existing| existing.id == opt.id) {
+            merged.push(opt);
+        }
+    }
+    let saved_trimmed = saved_model.trim();
+    if !saved_trimmed.is_empty() && !merged.iter().any(|existing| existing.id == saved_trimmed) {
+        merged.insert(
+            0,
+            AiModelOption {
+                id: saved_trimmed.to_string(),
+                display_name: None,
+            },
+        );
+    }
+    if let Some((_, existing)) = list.iter_mut().find(|(p, _)| *p == provider) {
+        *existing = merged;
+    } else {
+        list.push((provider, merged));
+    }
+}
 
 #[component]
 pub fn AiAssistantView(
@@ -31,7 +117,16 @@ pub fn AiAssistantView(
 ) -> impl IntoView {
     let config = RwSignal::new(Option::<AiConfigDto>::None);
     let selected_provider = RwSignal::new(Option::<AiProvider>::None);
+    let selected_model = RwSignal::new(Option::<String>::None);
     let selected_thinking = RwSignal::new(AiThinkingLevel::Auto);
+
+    // Unified model & thinking picker popover state
+    let picker_open = RwSignal::new(false);
+    let picker_search = RwSignal::new(String::new());
+    let picker_thinking_target = RwSignal::new(Option::<(AiProvider, String)>::None);
+    let provider_models = RwSignal::new(Vec::<(AiProvider, Vec<AiModelOption>)>::new());
+    let models_loading_count = RwSignal::new(0usize);
+
     let entries = RwSignal::new(vec![UiChatEntry {
         role: AiChatRole::Assistant,
         content: "안녕하세요! CofeStory AI 어시스턴트입니다. 저장된 레시피·원두·기물·브루잉 노트를 조회하거나 새 항목을 등록·수정할 수 있습니다. 이미지나 텍스트·PDF 파일도 함께 첨부해 보세요.".to_string(),
@@ -42,15 +137,60 @@ pub fn AiAssistantView(
     let pending_attachments = RwSignal::new(Vec::<AiAttachment>::new());
     let sending = RwSignal::new(false);
 
+    let close_picker = move || {
+        picker_open.set(false);
+        picker_search.set(String::new());
+        picker_thinking_target.set(None);
+    };
+
+    let refresh_all_models = move |cfg: AiConfigDto| {
+        let ready: Vec<(AiProvider, String)> = AiProvider::all()
+            .into_iter()
+            .filter(|p| cfg.is_provider_ready(*p))
+            .map(|p| (p, cfg.model_for(p).to_string()))
+            .collect();
+        if ready.is_empty() {
+            return;
+        }
+        let client = api.get_untracked();
+        models_loading_count.set(ready.len());
+        for (provider, saved_model) in ready {
+            let cli = client.clone();
+            leptos::task::spawn_local(async move {
+                let res = cli
+                    .list_ai_models(&AiModelsRequest {
+                        provider,
+                        api_key: None,
+                        base_url: None,
+                    })
+                    .await;
+                if let Ok(resp) = res
+                    && resp.ok
+                {
+                    let _ = provider_models.try_update(|list| {
+                        merge_provider_models(list, provider, &saved_model, resp.models);
+                    });
+                }
+                let _ = models_loading_count.try_update(|c| {
+                    *c = c.saturating_sub(1);
+                });
+            });
+        }
+    };
+
     let load_config = move || {
         let client = api.get_untracked();
         leptos::task::spawn_local(async move {
             if let Ok(cfg) = client.get_ai_config().await {
-                if selected_provider.get_untracked().is_none() {
-                    let _ = selected_provider.try_set(Some(cfg.active_provider));
-                }
+                let active_p = cfg.active_provider;
+                let active_m = cfg.model_for(active_p).to_string();
+                let _ = selected_provider.try_set(Some(active_p));
+                let _ = selected_model.try_set(Some(active_m));
                 let _ = selected_thinking.try_set(cfg.thinking_level);
+                let _ = provider_models.try_set(seed_models_from_config(&cfg));
+                let cfg_for_refresh = cfg.clone();
                 let _ = config.try_set(Some(cfg));
+                refresh_all_models(cfg_for_refresh);
             }
         });
     };
@@ -58,6 +198,160 @@ pub fn AiAssistantView(
     Effect::new(move |_| {
         let _ = api.get();
         load_config();
+    });
+
+    let apply_selection = move |provider: AiProvider,
+                                model: String,
+                                thinking: AiThinkingLevel,
+                                should_close: bool| {
+        let clean_model = if model.trim().is_empty() {
+            provider.default_model().to_string()
+        } else {
+            model.trim().to_string()
+        };
+        selected_provider.set(Some(provider));
+        selected_model.set(Some(clean_model.clone()));
+        selected_thinking.set(thinking);
+
+        config.update(|opt| {
+            if let Some(cfg) = opt.as_mut() {
+                cfg.active_provider = provider;
+                cfg.model = clean_model.clone();
+                cfg.thinking_level = thinking;
+                match provider {
+                    AiProvider::LocalLlm => cfg.local_llm_model = clean_model.clone(),
+                    AiProvider::Anthropic => cfg.anthropic_model = clean_model.clone(),
+                    AiProvider::Gemini => cfg.gemini_model = clean_model.clone(),
+                    AiProvider::OpenAi => cfg.openai_model = clean_model.clone(),
+                }
+            }
+        });
+        provider_models.update(|list| {
+            if let Some((_, models)) = list.iter_mut().find(|(p, _)| *p == provider) {
+                if !models.iter().any(|m| m.id == clean_model) {
+                    models.insert(
+                        0,
+                        AiModelOption {
+                            id: clean_model.clone(),
+                            display_name: None,
+                        },
+                    );
+                }
+            } else {
+                list.push((
+                    provider,
+                    vec![AiModelOption {
+                        id: clean_model.clone(),
+                        display_name: None,
+                    }],
+                ));
+            }
+        });
+
+        if should_close {
+            close_picker();
+        }
+
+        let client = api.get_untracked();
+        leptos::task::spawn_local(async move {
+            if let Err(err) = client
+                .update_ai_config(&UpdateAiConfigRequest {
+                    active_provider: Some(provider),
+                    model: Some(clean_model),
+                    thinking_level: Some(thinking),
+                    ..Default::default()
+                })
+                .await
+            {
+                on_notify.run((format!("모델 설정 저장 실패: {err}"), true));
+            }
+        });
+    };
+
+    let active_provider = Signal::derive(move || {
+        selected_provider
+            .get()
+            .or_else(|| config.get().map(|c| c.active_provider))
+            .unwrap_or(AiProvider::LocalLlm)
+    });
+
+    let active_model = Signal::derive(move || {
+        selected_model
+            .get()
+            .filter(|m| !m.trim().is_empty())
+            .or_else(|| {
+                let p = active_provider.get();
+                config.get().map(|c| c.model_for(p).to_string())
+            })
+            .unwrap_or_else(|| active_provider.get().default_model().to_string())
+    });
+
+    let active_model_label = Signal::derive(move || {
+        let p = active_provider.get();
+        let m_id = active_model.get();
+        provider_models
+            .get()
+            .into_iter()
+            .find(|(prov, _)| *prov == p)
+            .and_then(|(_, models)| {
+                models
+                    .into_iter()
+                    .find(|opt| opt.id == m_id)
+                    .and_then(|opt| opt.display_name)
+            })
+            .unwrap_or(m_id)
+    });
+
+    let active_ready = Signal::derive(move || {
+        let p = active_provider.get();
+        config.get().is_some_and(|c| c.is_provider_ready(p))
+    });
+
+    let all_picker_items = Memo::new(move |_| {
+        let groups = provider_models.get();
+        let mut items: Vec<PickerModelItem> = Vec::new();
+        for (p, models) in groups {
+            for opt in models {
+                let label = opt.display_name.unwrap_or_else(|| opt.id.clone());
+                items.push(PickerModelItem {
+                    provider: p,
+                    id: opt.id,
+                    label,
+                });
+            }
+        }
+        if items.is_empty() {
+            let p = active_provider.get();
+            let id = active_model.get();
+            items.push(PickerModelItem {
+                provider: p,
+                label: id.clone(),
+                id,
+            });
+        }
+        items
+    });
+
+    let filtered_picker_items = Memo::new(move |_| {
+        let q = picker_search.get().trim().to_lowercase();
+        let items = all_picker_items.get();
+        if q.is_empty() {
+            return items;
+        }
+        items
+            .into_iter()
+            .filter(|item| {
+                item.id.to_lowercase().contains(&q)
+                    || item.label.to_lowercase().contains(&q)
+                    || item.provider.short_label().to_lowercase().contains(&q)
+            })
+            .collect()
+    });
+
+    let has_unconfigured_provider = Signal::derive(move || {
+        config
+            .get()
+            .is_some_and(|cfg| AiProvider::all().iter().any(|p| !cfg.is_provider_ready(*p)))
     });
 
     let send_prompt = move |prompt_text: String| {
@@ -93,15 +387,16 @@ pub fn AiAssistantView(
             })
             .collect();
         let client = api.get_untracked();
-        let provider_opt = selected_provider.get_untracked();
+        let provider = active_provider.get_untracked();
+        let model = active_model.get_untracked();
         let thinking = selected_thinking.get_untracked();
 
         leptos::task::spawn_local(async move {
             let res = client
                 .ai_chat(&AiChatRequest {
                     messages: payload_messages,
-                    provider: provider_opt,
-                    model: None,
+                    provider: Some(provider),
+                    model: Some(model),
                     thinking_level: Some(thinking),
                 })
                 .await;
@@ -186,18 +481,6 @@ pub fn AiAssistantView(
         let _ = clip;
     };
 
-    let active_provider = Signal::derive(move || {
-        selected_provider
-            .get()
-            .or_else(|| config.get().map(|c| c.active_provider))
-            .unwrap_or(AiProvider::LocalLlm)
-    });
-
-    let active_ready = Signal::derive(move || {
-        let p = active_provider.get();
-        config.get().is_some_and(|c| c.is_provider_ready(p))
-    });
-
     let local_attach_warn = Signal::derive(move || {
         if active_provider.get() != AiProvider::LocalLlm {
             return None;
@@ -220,45 +503,240 @@ pub fn AiAssistantView(
     });
 
     view! {
-        <section class="stack">
+        <section
+            class="stack"
+            on:keydown=move |ev: leptos::ev::KeyboardEvent| {
+                if ev.key() == "Escape" && picker_open.get_untracked() {
+                    close_picker();
+                }
+            }
+        >
             <div class="page-header" style="flex-wrap: wrap; gap: 0.75rem;">
                 <div>
                     <h1>"AI 어시스턴트"</h1>
                     <p>"로컬 LLM(Ollama·LM Studio) 또는 클라우드 API로 CofeStory 데이터를 대화형으로 관리합니다."</p>
                 </div>
                 <div class="row" style="gap: 0.45rem; flex-wrap: wrap; align-items: center;">
-                    <select
-                        id="ai-assistant-provider"
-                        aria-label="AI 제공자 선택"
-                        prop:value=move || active_provider.get().as_str()
-                        on:change=move |ev| {
-                            if let Ok(p) = event_target_value(&ev).parse::<AiProvider>() {
-                                selected_provider.set(Some(p));
+                    <div class="ai-model-picker-wrap">
+                        <button
+                            id="btn-ai-model-picker"
+                            type="button"
+                            class="ai-model-picker-trigger"
+                            aria-haspopup="dialog"
+                            aria-expanded=move || if picker_open.get() { "true" } else { "false" }
+                            aria-controls="ai-model-picker-menu"
+                            on:click=move |_| {
+                                let next = !picker_open.get_untracked();
+                                if next {
+                                    picker_thinking_target.set(None);
+                                    picker_search.set(String::new());
+                                    picker_open.set(true);
+                                } else {
+                                    close_picker();
+                                }
                             }
-                        }
-                    >
-                        {AiProvider::all().into_iter().map(|p| view! {
-                            <option value=p.as_str() prop:selected=move || active_provider.get() == p>
-                                {p.short_label()}
-                            </option>
-                        }).collect_view()}
-                    </select>
-                    <select
-                        id="ai-assistant-thinking"
-                        aria-label="Thinking Level 선택"
-                        prop:value=move || selected_thinking.get().as_str()
-                        on:change=move |ev| {
-                            if let Ok(lvl) = event_target_value(&ev).parse::<AiThinkingLevel>() {
-                                selected_thinking.set(lvl);
-                            }
-                        }
-                    >
-                        {AiThinkingLevel::all().into_iter().map(|lvl| view! {
-                            <option value=lvl.as_str() prop:selected=move || selected_thinking.get() == lvl>
-                                {lvl.short_label_ko()}
-                            </option>
-                        }).collect_view()}
-                    </select>
+                        >
+                            <span class=move || provider_icon_class(active_provider.get()) aria-hidden="true">
+                                {move || provider_glyph(active_provider.get())}
+                            </span>
+                            <span class="ai-picker-trigger-name">{move || active_model_label.get()}</span>
+                            <span class="ai-picker-trigger-thinking">{move || thinking_badge_ko(selected_thinking.get())}</span>
+                            <span class="ai-picker-trigger-caret" aria-hidden="true">"▾"</span>
+                        </button>
+
+                        <Show when=move || picker_open.get()>
+                            <div
+                                class="ai-model-picker-backdrop"
+                                on:click=move |_| close_picker()
+                            ></div>
+                            <div
+                                id="ai-model-picker-menu"
+                                class="ai-model-picker-menu"
+                                role="dialog"
+                                aria-label="AI 모델 및 Thinking Level 선택"
+                            >
+                                {move || match picker_thinking_target.get() {
+                                    None => view! {
+                                        <div class="ai-picker-header">
+                                            <span class="ai-picker-title">"모델"</span>
+                                            <button
+                                                id="btn-ai-picker-refresh"
+                                                type="button"
+                                                class={move || if models_loading_count.get() > 0 { "ai-picker-icon-btn spinning" } else { "ai-picker-icon-btn" }}
+                                                aria-label="모델 목록 새로고침"
+                                                title="등록된 API 키·로컬 서버에서 모델 목록 새로고침"
+                                                disabled={move || models_loading_count.get() > 0}
+                                                on:click=move |_| {
+                                                    if let Some(cfg) = config.get_untracked() {
+                                                        refresh_all_models(cfg);
+                                                    }
+                                                }
+                                            >
+                                                "↻"
+                                            </button>
+                                        </div>
+
+                                        <div class="ai-picker-search-wrap">
+                                            <input
+                                                id="ai-picker-search"
+                                                type="search"
+                                                autocomplete="off"
+                                                placeholder="모델 검색..."
+                                                prop:value=move || picker_search.get()
+                                                on:input=move |ev| picker_search.set(event_target_value(&ev))
+                                            />
+                                        </div>
+
+                                        <div class="ai-picker-list" role="listbox" aria-label="사용 가능한 모델 목록">
+                                            {move || {
+                                                let cur_p = active_provider.get();
+                                                let cur_m = active_model.get();
+                                                let cur_t = selected_thinking.get();
+                                                let items = filtered_picker_items.get();
+                                                let q = picker_search.get().trim().to_string();
+                                                let exact_match = !q.is_empty()
+                                                    && items.iter().any(|i| i.id.eq_ignore_ascii_case(&q));
+
+                                                view! {
+                                                    {items.into_iter().map(|item| {
+                                                        let is_active = item.provider == cur_p && item.id == cur_m;
+                                                        let p_sel = item.provider;
+                                                        let id_sel = item.id.clone();
+                                                        let p_sub = item.provider;
+                                                        let id_sub = item.id.clone();
+                                                        let title_attr = format!("{} · {}", item.provider.short_label(), item.id);
+                                                        view! {
+                                                            <div class=if is_active { "ai-picker-row active" } else { "ai-picker-row" }>
+                                                                <button
+                                                                    type="button"
+                                                                    role="option"
+                                                                    aria-selected=if is_active { "true" } else { "false" }
+                                                                    class="ai-picker-row-main"
+                                                                    title=title_attr
+                                                                    on:click=move |_| {
+                                                                        apply_selection(p_sel, id_sel.clone(), cur_t, true);
+                                                                    }
+                                                                >
+                                                                    <span class=provider_icon_class(item.provider) aria-hidden="true">
+                                                                        {provider_glyph(item.provider)}
+                                                                    </span>
+                                                                    <span class="ai-picker-row-name">{item.label}</span>
+                                                                    {if is_active {
+                                                                        view! {
+                                                                            <span class="ai-picker-row-meta">{thinking_badge_ko(cur_t)}</span>
+                                                                        }.into_any()
+                                                                    } else {
+                                                                        view! {
+                                                                            <span class="ai-picker-row-meta">{item.provider.short_label()}</span>
+                                                                        }.into_any()
+                                                                    }}
+                                                                    {is_active.then(|| view! {
+                                                                        <span class="ai-picker-check" aria-hidden="true">"✓"</span>
+                                                                    })}
+                                                                </button>
+                                                                <button
+                                                                    type="button"
+                                                                    class="ai-picker-row-chevron"
+                                                                    aria-label=format!("{} Thinking Level 선택", item.id)
+                                                                    title="Thinking Level 선택"
+                                                                    on:click=move |_| {
+                                                                        picker_thinking_target.set(Some((p_sub, id_sub.clone())));
+                                                                    }
+                                                                >
+                                                                    "›"
+                                                                </button>
+                                                            </div>
+                                                        }
+                                                    }).collect_view()}
+
+                                                    {(!q.is_empty() && !exact_match).then(|| {
+                                                        let custom_m = q.clone();
+                                                        let custom_p = cur_p;
+                                                        view! {
+                                                            <div class="ai-picker-row">
+                                                                <button
+                                                                    type="button"
+                                                                    class="ai-picker-row-main"
+                                                                    on:click=move |_| {
+                                                                        apply_selection(custom_p, custom_m.clone(), cur_t, true);
+                                                                    }
+                                                                >
+                                                                    <span class=provider_icon_class(custom_p) aria-hidden="true">
+                                                                        {provider_glyph(custom_p)}
+                                                                    </span>
+                                                                    <span class="ai-picker-row-name">{format!("'{q}' 직접 사용")}</span>
+                                                                    <span class="ai-picker-row-meta">{custom_p.short_label()}</span>
+                                                                </button>
+                                                            </div>
+                                                        }
+                                                    })}
+                                                }
+                                            }}
+                                        </div>
+
+                                        <Show when=move || has_unconfigured_provider.get()>
+                                            <div class="ai-picker-footer">
+                                                <button
+                                                    type="button"
+                                                    class="ai-picker-footer-btn"
+                                                    on:click=move |_| {
+                                                        close_picker();
+                                                        on_open_settings.run(());
+                                                    }
+                                                >
+                                                    "다른 AI 키 추가 · 모델 설정 →"
+                                                </button>
+                                            </div>
+                                        </Show>
+                                    }.into_any(),
+                                    Some((target_p, target_m)) => {
+                                        let target_m_attr = target_m.clone();
+                                        let target_m_title = target_m.clone();
+                                        let target_m_cur = target_m.clone();
+                                        let is_same_model = active_provider.get() == target_p && active_model.get() == target_m_cur;
+                                        let cur_t = selected_thinking.get();
+                                        view! {
+                                            <div class="ai-picker-header">
+                                                <button
+                                                    id="btn-ai-picker-back"
+                                                    type="button"
+                                                    class="ai-picker-back-btn"
+                                                    on:click=move |_| picker_thinking_target.set(None)
+                                                >
+                                                    "← 모델"
+                                                </button>
+                                                <span class="ai-picker-sub-title" title=target_m_attr>{target_m_title}</span>
+                                            </div>
+                                            <div class="ai-picker-list" role="listbox" aria-label="Thinking Level 선택">
+                                                {AiThinkingLevel::all().into_iter().map(|lvl| {
+                                                    let m_click = target_m.clone();
+                                                    let checked = is_same_model && cur_t == lvl;
+                                                    view! {
+                                                        <div class=if checked { "ai-picker-row active" } else { "ai-picker-row" }>
+                                                            <button
+                                                                type="button"
+                                                                role="option"
+                                                                aria-selected=if checked { "true" } else { "false" }
+                                                                class="ai-picker-row-main"
+                                                                on:click=move |_| {
+                                                                    apply_selection(target_p, m_click.clone(), lvl, true);
+                                                                }
+                                                            >
+                                                                <span class="ai-picker-row-name">{lvl.label_ko()}</span>
+                                                                {checked.then(|| view! {
+                                                                    <span class="ai-picker-check" aria-hidden="true">"✓"</span>
+                                                                })}
+                                                            </button>
+                                                        </div>
+                                                    }
+                                                }).collect_view()}
+                                            </div>
+                                        }.into_any()
+                                    }
+                                }}
+                            </div>
+                        </Show>
+                    </div>
                     {move || config.get().map(|cfg| view! {
                         <span class=if cfg.read_only { "metric-chip warn" } else { "metric-chip positive" }>
                             {if cfg.read_only { "읽기 전용" } else { "읽기·쓰기" }}

@@ -16,7 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Added `RecipeFieldConfig` to `UserPreferences` (persisted in SQLite) and placed a category-scoped **"필드 편집"** button inside each of the 3 optional categories (`기물 · 물 추천`, `기본 추출 조건`, `차수별 추출 · 타임라인`). Memo stays always visible without a field editor button.
 - **Automatic AI Model Discovery, Searchable Model Selector & Thinking Level (`AI 연동`)**:
   - Registering/saving an API key (or clicking **"키로 모델 조회"**) now queries available models directly from Claude (`/v1/models`), Gemini (`models?pageSize=100`, filtered to `generateContent`), OpenAI (`/v1/models`, excluding non-chat models), and Local LLM servers.
-  - Replaced the plain model text box with a searchable **`ComboBox`** and added **`Thinking Level`** (`자동`/`끄기`/`낮음`/`보통`/`높음`) across AI Settings and AI Assistant, with automatic fallback if a model rejects thinking parameters.
+  - Replaced the plain model text box with a searchable **`ComboBox`** and added **`Thinking Level`** (`자동`/`끄기`/`낮음`/`보통`/`높음`) across AI Settings, plus a unified compact **Model & Thinking Picker** popover inside **`유틸 → AI 어시스턴트`** (provider icons, search, `↻` refresh, active checkmark, and `›` Thinking Level sub-panel) with automatic fallback if a model rejects thinking parameters.
 - **Image & File Attachments in AI Assistant (`유틸 → AI 어시스턴트`)**:
   - Added multi-file upload (`📎 파일·이미지`) and screenshot clipboard paste (`Ctrl+V`) supporting images, PDFs (cloud providers), and text files (`.txt`, `.md`, `.csv`, `.json`, etc.) up to 5 files / 15MB each.
   - Added clear Korean error handling and guidance when a Local LLM does not support image (Vision) input or binary PDF attachments.
