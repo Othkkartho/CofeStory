@@ -14,8 +14,9 @@ pub use ai::{
     AiChatMessage, AiChatRequest, AiChatResponse, AiChatRole, AiConfigDto, AiProvider,
     AiRuntimeInfoDto, AiTokenGenerateResponse, AiToolAction, DEFAULT_LMSTUDIO_BASE_URL,
     DEFAULT_LOCAL_MCP_PORT, DEFAULT_OLLAMA_BASE_URL, LocalLlmProbeRequest, LocalLlmProbeResponse,
-    UpdateAiConfigRequest, build_http_mcp_snippet, build_stdio_mcp_snippet,
-    normalize_https_remote_origin, normalize_local_llm_base_url, validate_local_mcp_port,
+    UpdateAiConfigRequest, build_http_mcp_snippet, build_mcp_remote_bridge_snippet,
+    build_stdio_mcp_snippet, normalize_https_remote_origin, normalize_local_llm_base_url,
+    validate_local_mcp_port,
 };
 pub use bean::{Bean, BeanType, BlendComponent, CreateBeanRequest, UpdateBeanRequest};
 pub use cupping_note::{
@@ -1787,6 +1788,42 @@ mod tests {
                 .unwrap()
                 .starts_with("Bearer ")
         );
+
+        let lan_no_auth = build_mcp_remote_bridge_snippet("http://192.168.0.10:3000/mcp", false);
+        let parsed_lan_no_auth: serde_json::Value = serde_json::from_str(&lan_no_auth).unwrap();
+        let lan_args = parsed_lan_no_auth["mcpServers"]["cofestory"]["args"]
+            .as_array()
+            .unwrap();
+        assert_eq!(
+            parsed_lan_no_auth["mcpServers"]["cofestory"]["command"],
+            "npx"
+        );
+        assert_eq!(lan_args[0], "-y");
+        assert_eq!(lan_args[1], "mcp-remote");
+        assert_eq!(lan_args[2], "http://192.168.0.10:3000/mcp");
+        assert!(lan_args.iter().any(|v| v == "--allow-http"));
+        assert!(!lan_args.iter().any(|v| v == "--header"));
+
+        let lan_with_auth = build_mcp_remote_bridge_snippet("http://192.168.0.10:3000/mcp", true);
+        let parsed_lan_auth: serde_json::Value = serde_json::from_str(&lan_with_auth).unwrap();
+        let lan_auth_args = parsed_lan_auth["mcpServers"]["cofestory"]["args"]
+            .as_array()
+            .unwrap();
+        assert!(lan_auth_args.iter().any(|v| v == "--allow-http"));
+        assert!(lan_auth_args.iter().any(|v| v == "--header"));
+        assert!(
+            lan_auth_args
+                .iter()
+                .any(|v| v == "Authorization: Bearer <YOUR_COFESTORY_API_TOKEN>")
+        );
+
+        let https_with_auth = build_mcp_remote_bridge_snippet("https://nas.example.com/mcp", true);
+        let parsed_https_auth: serde_json::Value = serde_json::from_str(&https_with_auth).unwrap();
+        let https_args = parsed_https_auth["mcpServers"]["cofestory"]["args"]
+            .as_array()
+            .unwrap();
+        assert!(!https_args.iter().any(|v| v == "--allow-http"));
+        assert!(https_args.iter().any(|v| v == "--header"));
 
         let dto = AiConfigDto {
             active_provider: AiProvider::LocalLlm,

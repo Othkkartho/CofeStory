@@ -355,3 +355,27 @@ pub fn build_http_mcp_snippet(url: &str, url_key: &str, include_auth_header: boo
         )
     }
 }
+
+/// Formats a `mcpServers.cofestory` snippet using `npx -y mcp-remote` so stdio-only
+/// desktop clients (e.g., Claude Desktop / ChatGPT Desktop) can connect to a NAS/remote HTTP(S) MCP URL.
+pub fn build_mcp_remote_bridge_snippet(url: &str, include_auth_header: bool) -> String {
+    let trimmed = url.trim();
+    let mut args = vec![
+        json_escape_str("-y"),
+        json_escape_str("mcp-remote"),
+        json_escape_str(trimmed),
+    ];
+    if trimmed.to_ascii_lowercase().starts_with("http://") {
+        args.push(json_escape_str("--allow-http"));
+    }
+    if include_auth_header {
+        args.push(json_escape_str("--header"));
+        args.push(json_escape_str(
+            "Authorization: Bearer <YOUR_COFESTORY_API_TOKEN>",
+        ));
+    }
+    let args_json = args.join(",\n        ");
+    format!(
+        "{{\n  \"mcpServers\": {{\n    \"cofestory\": {{\n      \"command\": \"npx\",\n      \"args\": [\n        {args_json}\n      ]\n    }}\n  }}\n}}"
+    )
+}

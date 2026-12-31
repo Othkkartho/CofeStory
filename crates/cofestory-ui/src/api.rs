@@ -779,6 +779,30 @@ pub fn derive_https_remote_origin(
     )
 }
 
+/// Derives the PC client MCP endpoint URL, preferring an explicit Remote NAS override,
+/// then the server/desktop runtime URL, then `window.location.origin`, and finally loopback.
+pub fn derive_pc_mcp_url(
+    client: &ApiClient,
+    runtime_url: Option<&str>,
+    fallback_port: &str,
+) -> String {
+    if let ApiMode::RemoteHttp(base) = client.mode() {
+        return format!("{}/mcp", base.trim_end_matches('/'));
+    }
+    if let Some(url) = runtime_url.map(str::trim).filter(|s| !s.is_empty()) {
+        return url.to_string();
+    }
+    #[cfg(target_arch = "wasm32")]
+    if let Some(origin) = web_sys::window().and_then(|w| w.location().origin().ok()) {
+        let trimmed = origin.trim().trim_end_matches('/');
+        let lower = trimmed.to_ascii_lowercase();
+        if lower.starts_with("http://") || lower.starts_with("https://") {
+            return format!("{trimmed}/mcp");
+        }
+    }
+    format!("http://127.0.0.1:{}/mcp", fallback_port.trim())
+}
+
 /// Copies text to the system clipboard with a safe textarea fallback for WebView environments.
 pub async fn copy_text_to_clipboard(text: &str) -> Result<(), String> {
     #[cfg(target_arch = "wasm32")]
