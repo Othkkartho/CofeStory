@@ -6,7 +6,6 @@ use leptos::prelude::*;
 use uuid::Uuid;
 
 use crate::api::{ApiClient, read_default_score_system};
-use crate::components::ai_assistant::AiAssistantView;
 use crate::components::brew_timer::BrewTimerView;
 use crate::components::coffee_varieties::CoffeeVarietiesView;
 use crate::components::cupping_notes::{BrewDraftPrefill, CuppingNotesView};
@@ -24,12 +23,11 @@ enum Tab {
     Beans,
     FlavorWheel,
     Varieties,
-    AiAssistant,
     Settings,
 }
 
 impl Tab {
-    const fn mobile_all() -> [Self; 9] {
+    const fn mobile_all() -> [Self; 8] {
         [
             Self::Recipes,
             Self::Timer,
@@ -38,7 +36,6 @@ impl Tab {
             Self::Beans,
             Self::FlavorWheel,
             Self::Varieties,
-            Self::AiAssistant,
             Self::Settings,
         ]
     }
@@ -52,7 +49,6 @@ impl Tab {
             Self::Beans => "원두 관리",
             Self::FlavorWheel => "플레이버 휠",
             Self::Varieties => "커피 품종",
-            Self::AiAssistant => "AI 어시스턴트",
             Self::Settings => "설정",
         }
     }
@@ -66,7 +62,6 @@ impl Tab {
             Self::Beans => "원두",
             Self::FlavorWheel => "휠",
             Self::Varieties => "품종",
-            Self::AiAssistant => "AI",
             Self::Settings => "설정",
         }
     }
@@ -80,7 +75,6 @@ impl Tab {
             Self::Beans => "☕",
             Self::FlavorWheel => "◔",
             Self::Varieties => "❖",
-            Self::AiAssistant => "✦",
             Self::Settings => "☰",
         }
     }
@@ -94,10 +88,7 @@ impl Tab {
     }
 
     const fn is_util(self) -> bool {
-        matches!(
-            self,
-            Self::FlavorWheel | Self::Varieties | Self::AiAssistant
-        )
+        matches!(self, Self::FlavorWheel | Self::Varieties)
     }
 }
 
@@ -218,11 +209,6 @@ pub fn App() -> impl IntoView {
                 prefs_loaded.set(true);
             }
         });
-    });
-
-    let open_settings = Callback::new(move |()| {
-        clear_notify.run(());
-        active_tab.set(Tab::Settings);
     });
 
     Effect::new(move |_| {
@@ -378,7 +364,7 @@ pub fn App() -> impl IntoView {
                             </button>
                             <Show when=move || util_expanded.get()>
                                 <ul id="nav-group-util" class="nav-sublist">
-                                    {[Tab::FlavorWheel, Tab::Varieties, Tab::AiAssistant]
+                                    {[Tab::FlavorWheel, Tab::Varieties]
                                         .into_iter()
                                         .map(|tab| {
                                             view! {
@@ -508,21 +494,12 @@ pub fn App() -> impl IntoView {
                     Tab::Varieties => view! {
                         <CoffeeVarietiesView on_notify=on_notify />
                     }.into_any(),
-                    Tab::AiAssistant => view! {
-                        <AiAssistantView
-                            api=api
-                            on_reload=reload_all
-                            on_notify=on_notify
-                            on_open_settings=open_settings
-                        />
-                    }.into_any(),
                     Tab::Settings => view! {
                         <SettingsView
                             api=api
                             health=health
                             db_counts=db_counts
                             default_score_system=default_score_system
-                            user_prefs=user_prefs
                             on_mode_changed=reload_all
                             on_notify=on_notify
                         />

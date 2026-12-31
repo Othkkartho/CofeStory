@@ -1,6 +1,5 @@
 //! Pure Rust domain models, brewing calculations, and LWW sync merge logic for CofeStory.
 
-pub mod ai;
 pub mod bean;
 pub mod cupping_note;
 pub mod equipment;
@@ -10,10 +9,6 @@ pub mod recipe;
 pub mod roastery;
 pub mod sync;
 
-pub use ai::{
-    AiChatMessage, AiChatRequest, AiChatResponse, AiChatRole, AiConfigDto, AiProvider,
-    AiToolAction, UpdateAiConfigRequest,
-};
 pub use bean::{Bean, BeanType, BlendComponent, CreateBeanRequest, UpdateBeanRequest};
 pub use cupping_note::{
     BrewMetrics, CoeScores, CreateCuppingNoteRequest, CuppingNote, CuppingScores, NoteFilter,
@@ -1518,7 +1513,7 @@ mod tests {
     }
 
     #[test]
-    fn v030_bean_extended_fields_preferences_and_ai_provider() {
+    fn v030_bean_extended_fields_and_preferences() {
         let now = sample_time();
         let bad_harvest = Bean::from_create_request(
             CreateBeanRequest {
@@ -1573,16 +1568,6 @@ mod tests {
         let roundtrip: UserPreferences =
             serde_json::from_str(&serde_json::to_string(&prefs).unwrap()).unwrap();
         assert_eq!(roundtrip, prefs);
-
-        for provider in AiProvider::all() {
-            assert_eq!(provider.as_str().parse::<AiProvider>().unwrap(), provider);
-            assert!(!provider.default_model().is_empty());
-        }
-        assert_eq!(
-            "claude".parse::<AiProvider>().unwrap(),
-            AiProvider::Anthropic
-        );
-        assert_eq!("chatgpt".parse::<AiProvider>().unwrap(), AiProvider::OpenAi);
     }
 
     #[test]

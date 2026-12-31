@@ -1,7 +1,5 @@
 pub mod error;
-pub mod openapi;
 pub mod routes;
-pub mod tls;
 
 use std::fmt;
 use std::str::FromStr;
@@ -9,11 +7,8 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::extract::DefaultBodyLimit;
-use axum::routing::{delete, get, post, put};
-use cofestory_storage::{
-    AiProviderEndpoints, AiService, GoogleOAuthEndpoints, MemorySecretStore, SqliteRepository,
-    SyncManager,
-};
+use axum::routing::{get, post, put};
+use cofestory_storage::{GoogleOAuthEndpoints, MemorySecretStore, SqliteRepository, SyncManager};
 use tower_http::cors::{Any, CorsLayer};
 use tower_http::trace::TraceLayer;
 
@@ -88,64 +83,10 @@ pub fn build_router_with_options(
     sync: Arc<SyncManager>,
     server_mode: ServerMode,
 ) -> Router {
-    let ai = Arc::new(AiService::new(
-        Arc::clone(&repo),
-        Arc::new(MemorySecretStore::new()),
-        AiProviderEndpoints::default(),
-    ));
-    let api_token = std::env::var("COFESTORY_API_TOKEN")
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
-    build_router_full(repo, sync, ai, server_mode, api_token)
-}
-
-/// Security and HTTPS transport options for the Axum server.
-#[derive(Debug, Clone, Default)]
-pub struct ServerSecurityOptions {
-    pub api_token: Option<String>,
-    pub tls_enabled: bool,
-    pub public_url: Option<String>,
-    pub allow_insecure_remote_mcp: bool,
-}
-
-/// Constructs the Axum router with explicit [`ServerMode`], [`AiService`], and optional Bearer token for `/mcp`.
-pub fn build_router_full(
-    repo: Arc<SqliteRepository>,
-    sync: Arc<SyncManager>,
-    ai: Arc<AiService>,
-    server_mode: ServerMode,
-    api_token: Option<String>,
-) -> Router {
-    build_router_with_security(
-        repo,
-        sync,
-        ai,
-        server_mode,
-        ServerSecurityOptions {
-            api_token,
-            ..ServerSecurityOptions::default()
-        },
-    )
-}
-
-/// Constructs the Axum router with full TLS / HTTPS enforcement and public URL options.
-pub fn build_router_with_security(
-    repo: Arc<SqliteRepository>,
-    sync: Arc<SyncManager>,
-    ai: Arc<AiService>,
-    server_mode: ServerMode,
-    security: ServerSecurityOptions,
-) -> Router {
     let state = AppState {
         repo,
         sync,
-        ai,
         server_mode,
-        api_token: security.api_token,
-        tls_enabled: security.tls_enabled,
-        public_url: security.public_url,
-        allow_insecure_remote_mcp: security.allow_insecure_remote_mcp,
     };
 
     let cors = CorsLayer::new()
@@ -225,15 +166,7 @@ pub fn build_router_with_security(
         .route(
             "/api/preferences",
             get(routes::get_user_preferences).put(routes::save_user_preferences),
-        )
-        .route(
-            "/api/ai/config",
-            get(routes::get_ai_config).put(routes::update_ai_config),
-        )
-        .route("/api/ai/key", delete(routes::delete_ai_key))
-        .route("/api/ai/chat", post(routes::ai_chat))
-        .route("/mcp", post(routes::mcp_handler))
-        .route("/api/openapi.json", get(routes::openapi_spec));
+        );
     let router = match server_mode {
         ServerMode::Web => router.fallback(routes::static_handler),
         ServerMode::Api => router.fallback(routes::api_only_fallback),
@@ -729,28 +662,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn api_preferences_mcp_auth_and_openapi_spec() {
-        let repo = Arc::new(SqliteRepository::connect_in_memory().await.unwrap());
-        let secrets = Arc::new(MemorySecretStore::new());
-        let sync = Arc::new(SyncManager::new(
-            Arc::clone(&repo),
-            secrets.clone(),
-            GoogleOAuthEndpoints::default(),
-        ));
-        let ai = Arc::new(AiService::new(
-            Arc::clone(&repo),
-            secrets,
-            AiProviderEndpoints::default(),
-        ));
-        let app = build_router_full(
-            repo,
-            sync,
-            ai,
-            ServerMode::Web,
-            Some("secret-token-123".to_string()),
-        );
+    async fn api_user_preferences_round_trip() {
+        let app = test_app().await;
 
-        // 1. Preferences round-trip
         let mut prefs = cofestory_core::UserPreferences::default();
         prefs.bean_fields.crop_lot_id = true;
         prefs.bean_filter.search_q = "ethiopia".to_string();
@@ -769,7 +683,6 @@ mod tests {
         assert_eq!(res.status(), StatusCode::OK);
 
         let res = app
-            .clone()
             .oneshot(
                 Request::builder()
                     .uri("/api/preferences")
@@ -782,201 +695,5 @@ mod tests {
         let loaded: cofestory_core::UserPreferences = read_json(res).await;
         assert!(loaded.bean_fields.crop_lot_id);
         assert_eq!(loaded.bean_filter.search_q, "ethiopia");
-
-        // 2. MCP rejects missing/wrong bearer token when COFESTORY_API_TOKEN is set
-        let init_body = serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize" });
-        let unauth = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/mcp")
-                    .header(header::CONTENT_TYPE, "application/json")
-                    .body(Body::from(serde_json::to_vec(&init_body).unwrap()))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
-
-        // 3. MCP accepts valid token and executes tools/call
-        let call_body = serde_json::json!({
-            "jsonrpc": "2.0",
-            "id": 2,
-            "method": "tools/call",
-            "params": {
-                "name": "create_bean",
-                "arguments": { "name": "MCP Token Bean", "country": "Panama" }
-            }
-        });
-        let ok = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/mcp")
-                    .header(header::CONTENT_TYPE, "application/json")
-                    .header(header::AUTHORIZATION, "Bearer secret-token-123")
-                    .body(Body::from(serde_json::to_vec(&call_body).unwrap()))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(ok.status(), StatusCode::OK);
-        let mcp_json: serde_json::Value = read_json(ok).await;
-        assert_eq!(mcp_json["result"]["isError"], false);
-
-        // 4. OpenAPI 3.1.0 spec served cleanly
-        let spec_res = app
-            .oneshot(
-                Request::builder()
-                    .uri("/api/openapi.json")
-                    .header(header::HOST, "coffee.example.com")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(spec_res.status(), StatusCode::OK);
-        let spec: serde_json::Value = read_json(spec_res).await;
-        assert_eq!(spec["openapi"], "3.1.0");
-        assert_eq!(spec["servers"][0]["url"], "https://coffee.example.com");
-        assert!(spec["paths"]["/api/recipes"].is_object());
-    }
-
-    #[tokio::test]
-    async fn mcp_enforces_https_for_remote_hosts_and_sets_hsts() {
-        let repo = Arc::new(SqliteRepository::connect_in_memory().await.unwrap());
-        let sync = Arc::new(SyncManager::new(
-            Arc::clone(&repo),
-            Arc::new(MemorySecretStore::new()),
-            GoogleOAuthEndpoints::default(),
-        ));
-        let ai = Arc::new(AiService::new(
-            Arc::clone(&repo),
-            Arc::new(MemorySecretStore::new()),
-            AiProviderEndpoints::default(),
-        ));
-
-        let proxy_app = build_router_with_security(
-            Arc::clone(&repo),
-            Arc::clone(&sync),
-            Arc::clone(&ai),
-            ServerMode::Web,
-            ServerSecurityOptions::default(),
-        );
-        let init_body = serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize" });
-
-        // 1. Remote host without HTTPS -> 426 Upgrade Required
-        let res = proxy_app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/mcp")
-                    .header(header::HOST, "coffee.example.com")
-                    .header(header::CONTENT_TYPE, "application/json")
-                    .body(Body::from(serde_json::to_vec(&init_body).unwrap()))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(res.status(), StatusCode::UPGRADE_REQUIRED);
-
-        // 2. Remote host with X-Forwarded-Proto: https -> 200 + HSTS
-        let res = proxy_app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/mcp")
-                    .header(header::HOST, "coffee.example.com")
-                    .header("x-forwarded-proto", "https")
-                    .header(header::CONTENT_TYPE, "application/json")
-                    .body(Body::from(serde_json::to_vec(&init_body).unwrap()))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(res.status(), StatusCode::OK);
-        assert!(
-            res.headers()
-                .get(header::STRICT_TRANSPORT_SECURITY)
-                .is_some()
-        );
-
-        // 3. Remote host with Forwarded: proto=https -> 200 + HSTS
-        let res = proxy_app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/mcp")
-                    .header(header::HOST, "coffee.example.com")
-                    .header(header::FORWARDED, "for=203.0.113.10;proto=https")
-                    .header(header::CONTENT_TYPE, "application/json")
-                    .body(Body::from(serde_json::to_vec(&init_body).unwrap()))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(res.status(), StatusCode::OK);
-        assert!(
-            res.headers()
-                .get(header::STRICT_TRANSPORT_SECURITY)
-                .is_some()
-        );
-
-        // 4. Native TLS enabled + COFESTORY_PUBLIC_URL override on OpenAPI spec
-        let tls_app = build_router_with_security(
-            repo,
-            sync,
-            ai,
-            ServerMode::Web,
-            ServerSecurityOptions {
-                tls_enabled: true,
-                public_url: Some("https://mcp.my-nas.example".to_string()),
-                ..ServerSecurityOptions::default()
-            },
-        );
-        let res = tls_app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/mcp")
-                    .header(header::HOST, "coffee.example.com")
-                    .header(header::CONTENT_TYPE, "application/json")
-                    .body(Body::from(serde_json::to_vec(&init_body).unwrap()))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(res.status(), StatusCode::OK);
-        assert!(
-            res.headers()
-                .get(header::STRICT_TRANSPORT_SECURITY)
-                .is_some()
-        );
-
-        let spec_res = tls_app
-            .oneshot(
-                Request::builder()
-                    .uri("/api/openapi.json")
-                    .header(header::HOST, "127.0.0.1:3000")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        let spec: serde_json::Value = read_json(spec_res).await;
-        assert_eq!(spec["servers"][0]["url"], "https://mcp.my-nas.example");
-
-        // 5. Public URL validator strictly requires https://
-        assert!(tls::parse_public_https_url("http://coffee.example.com").is_err());
-        assert_eq!(
-            tls::parse_public_https_url("https://coffee.example.com/").unwrap(),
-            "https://coffee.example.com"
-        );
     }
 }

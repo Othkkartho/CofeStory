@@ -4,10 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use cofestory_storage::{
-    AiProviderEndpoints, AiService, GoogleOAuthEndpoints, PlatformSecretStore, SqliteRepository,
-    SyncManager,
-};
+use cofestory_storage::{GoogleOAuthEndpoints, PlatformSecretStore, SqliteRepository, SyncManager};
 use tauri::Manager;
 
 use crate::commands::AppState;
@@ -38,16 +35,11 @@ pub fn run() {
                 Arc::clone(&secrets) as Arc<dyn cofestory_storage::SecretStore>,
                 GoogleOAuthEndpoints::default(),
             ));
-            let ai = Arc::new(AiService::new(
-                Arc::clone(&repo),
-                secrets,
-                AiProviderEndpoints::default(),
-            ));
             let sync_warm = Arc::clone(&sync);
             tauri::async_runtime::spawn(async move {
                 sync_warm.warm_google_token_in_background().await;
             });
-            app.manage(AppState::new(repo, sync, ai));
+            app.manage(AppState::new(repo, sync));
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -119,10 +111,6 @@ pub fn run() {
             commands::open_external_url,
             commands::get_user_preferences,
             commands::save_user_preferences,
-            commands::get_ai_config,
-            commands::update_ai_config,
-            commands::delete_ai_key,
-            commands::ai_chat,
         ]);
 
     if let Err(err) = builder.run(tauri::generate_context!()) {
@@ -167,12 +155,7 @@ mod tests {
             Arc::clone(&secrets) as Arc<dyn cofestory_storage::SecretStore>,
             GoogleOAuthEndpoints::default(),
         ));
-        let ai = Arc::new(AiService::new(
-            Arc::clone(&repo),
-            secrets,
-            AiProviderEndpoints::default(),
-        ));
-        let state = AppState::new(repo, sync, ai);
+        let state = AppState::new(repo, sync);
         let recipe = state
             .repo
             .create_recipe(CreateRecipeRequest {

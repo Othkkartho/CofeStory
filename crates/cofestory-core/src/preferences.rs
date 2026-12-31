@@ -290,8 +290,6 @@ pub struct UserPreferences {
     pub bean_fields: BeanFieldConfig,
     pub bean_filter: BeanFilterState,
     pub recipe_filter: RecipeFilterState,
-    /// Optional public HTTPS origin (`https://...`) for remote MCP / OpenAPI snippets.
-    pub remote_mcp_url: Option<String>,
     pub updated_at: Option<String>,
 }
 

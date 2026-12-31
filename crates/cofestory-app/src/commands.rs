@@ -2,15 +2,15 @@ use std::path::Path;
 use std::sync::Arc;
 
 use cofestory_core::{
-    AiChatRequest, AiChatResponse, AiConfigDto, AiProvider, Bean, CloudBackendConfig,
-    CreateBeanRequest, CreateCuppingNoteRequest, CreateEquipmentRequest, CreateRecipeRequest,
-    CreateRoasteryRequest, CuppingNote, DbImportRequest, DbImportResultDto, EquipmentItem,
-    EquipmentKind, GoogleDriveAuthStatus, HealthStatus, NoteFilter, QuotaOverrideRequest, Recipe,
-    Roastery, SaveGoogleCredentialsRequest, SyncOverviewDto, SyncResultDto, SyncSnapshot,
-    UpdateAiConfigRequest, UpdateBeanRequest, UpdateCuppingNoteRequest, UpdateEquipmentRequest,
-    UpdateRecipeRequest, UpdateRoasteryRequest, UpdateSyncSettingsRequest, UserPreferences,
+    Bean, CloudBackendConfig, CreateBeanRequest, CreateCuppingNoteRequest, CreateEquipmentRequest,
+    CreateRecipeRequest, CreateRoasteryRequest, CuppingNote, DbImportRequest, DbImportResultDto,
+    EquipmentItem, EquipmentKind, GoogleDriveAuthStatus, HealthStatus, NoteFilter,
+    QuotaOverrideRequest, Recipe, Roastery, SaveGoogleCredentialsRequest, SyncOverviewDto,
+    SyncResultDto, SyncSnapshot, UpdateBeanRequest, UpdateCuppingNoteRequest,
+    UpdateEquipmentRequest, UpdateRecipeRequest, UpdateRoasteryRequest, UpdateSyncSettingsRequest,
+    UserPreferences,
 };
-use cofestory_storage::{AiService, SqliteRepository, StorageRepository, SyncManager};
+use cofestory_storage::{SqliteRepository, StorageRepository, SyncManager};
 use tauri::State;
 use tauri_plugin_dialog::DialogExt;
 use uuid::Uuid;
@@ -19,12 +19,11 @@ use uuid::Uuid;
 pub struct AppState {
     pub repo: Arc<SqliteRepository>,
     pub sync: Arc<SyncManager>,
-    pub ai: Arc<AiService>,
 }
 
 impl AppState {
-    pub fn new(repo: Arc<SqliteRepository>, sync: Arc<SyncManager>, ai: Arc<AiService>) -> Self {
-        Self { repo, sync, ai }
+    pub fn new(repo: Arc<SqliteRepository>, sync: Arc<SyncManager>) -> Self {
+        Self { repo, sync }
     }
 }
 
@@ -530,38 +529,4 @@ pub async fn save_user_preferences(
         .save_user_preferences(&prefs)
         .await
         .map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-pub async fn get_ai_config(state: State<'_, AppState>) -> Result<AiConfigDto, String> {
-    state.ai.get_config().await.map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-pub async fn update_ai_config(
-    state: State<'_, AppState>,
-    req: UpdateAiConfigRequest,
-) -> Result<AiConfigDto, String> {
-    state.ai.update_config(req).await.map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-pub async fn delete_ai_key(
-    state: State<'_, AppState>,
-    provider: String,
-) -> Result<AiConfigDto, String> {
-    let p = provider.parse::<AiProvider>().map_err(|e| e.to_string())?;
-    state.ai.delete_api_key(p).await.map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-pub async fn ai_chat(
-    state: State<'_, AppState>,
-    req: AiChatRequest,
-) -> Result<AiChatResponse, String> {
-    let res = state.ai.chat(req).await.map_err(|e| e.to_string())?;
-    if res.mutated {
-        state.sync.trigger_on_save_if_enabled();
-    }
-    Ok(res)
 }

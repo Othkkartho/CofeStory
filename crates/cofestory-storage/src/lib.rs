@@ -1,18 +1,13 @@
 //! Storage repository trait, SQLite (`sqlx`) implementation, secure secret vault,
 //! Google Drive `drive.appdata` OAuth client, and OpenDAL cloud sync for CofeStory.
 
-pub mod ai_client;
-pub mod ai_tools;
 pub mod error;
 pub mod gdrive;
-pub mod mcp;
 pub mod repository;
 pub mod secrets;
 pub mod sqlite;
 pub mod sync;
 
-pub use ai_client::{AiProviderEndpoints, AiService};
-pub use ai_tools::{ToolExecutionOutcome, ToolSpec, cofestory_tool_specs, execute_cofestory_tool};
 pub use error::StorageError;
 pub use gdrive::{
     APPDATA_SNAPSHOT_NAME, DRIVE_APPDATA_SCOPE, GoogleOAuthEndpoints, build_google_auth_status,
@@ -20,11 +15,9 @@ pub use gdrive::{
     ensure_valid_access_token, load_google_credentials, save_google_credentials,
     sync_google_drive_appdata,
 };
-pub use mcp::{MCP_PROTOCOL_VERSION, McpDispatchResult, handle_mcp_request};
 pub use repository::StorageRepository;
 pub use secrets::{
-    EncryptedFileSecretStore, KEY_AI_ANTHROPIC_KEY, KEY_AI_GEMINI_KEY, KEY_AI_OPENAI_KEY,
-    MemorySecretStore, PlatformSecretStore, SecretStore, mask_client_id,
+    EncryptedFileSecretStore, MemorySecretStore, PlatformSecretStore, SecretStore, mask_client_id,
 };
 pub use sqlite::SqliteRepository;
 pub use sync::{CloudSyncService, SNAPSHOT_PATH, SyncManager, today_local_date_str};
@@ -1216,204 +1209,5 @@ mod tests {
                 .search_q,
             "gesha"
         );
-    }
-
-    #[tokio::test]
-    async fn mcp_protocol_lists_tools_and_creates_equipment_bean_recipe() {
-        let repo = SqliteRepository::connect_in_memory().await.unwrap();
-
-        let init = handle_mcp_request(
-            &repo,
-            &serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize" }),
-        )
-        .await;
-        assert!(!init.mutated);
-        assert_eq!(
-            init.response.unwrap()["result"]["protocolVersion"],
-            MCP_PROTOCOL_VERSION
-        );
-
-        let notif = handle_mcp_request(
-            &repo,
-            &serde_json::json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
-        )
-        .await;
-        assert!(notif.response.is_none());
-
-        let list = handle_mcp_request(
-            &repo,
-            &serde_json::json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }),
-        )
-        .await;
-        let tools = list.response.unwrap()["result"]["tools"]
-            .as_array()
-            .unwrap()
-            .len();
-        assert_eq!(tools, 9);
-
-        let eq = handle_mcp_request(
-            &repo,
-            &serde_json::json!({
-                "jsonrpc": "2.0",
-                "id": 3,
-                "method": "tools/call",
-                "params": {
-                    "name": "create_equipment",
-                    "arguments": { "kind": "dripper", "name": "Origami S", "dripper_shape": "cone" }
-                }
-            }),
-        )
-        .await;
-        assert!(eq.mutated);
-        assert_eq!(eq.response.unwrap()["result"]["isError"], false);
-
-        let bean = handle_mcp_request(
-            &repo,
-            &serde_json::json!({
-                "jsonrpc": "2.0",
-                "id": 4,
-                "method": "tools/call",
-                "params": {
-                    "name": "create_bean",
-                    "arguments": { "name": "Kenya Nyeri", "country": "Kenya", "roast_level": "light" }
-                }
-            }),
-        )
-        .await;
-        assert!(bean.mutated);
-
-        let recipe = handle_mcp_request(
-            &repo,
-            &serde_json::json!({
-                "jsonrpc": "2.0",
-                "id": 5,
-                "method": "tools/call",
-                "params": {
-                    "name": "create_recipe",
-                    "arguments": {
-                        "name": "AI V60 15g",
-                        "dripper": "Origami S",
-                        "ref_coffee_g": 15.0,
-                        "description": "Bright floral cup",
-                        "water_recommendation": { "kind": "ppm", "value": "75" },
-                        "pours": [
-                            { "water_g": 50, "interval_sec": 40, "flow_rate_g_per_sec": 5.0, "pour_method": "circle" },
-                            { "water_g": 190, "interval_sec": 80, "flow_rate_g_per_sec": 7.0, "pour_method": "center" }
-                        ]
-                    }
-                }
-            }),
-        )
-        .await;
-        assert!(recipe.mutated);
-
-        assert_eq!(repo.list_equipment(None).await.unwrap().len(), 1);
-        assert_eq!(repo.list_beans().await.unwrap().len(), 1);
-        assert_eq!(repo.list_recipes().await.unwrap().len(), 1);
-    }
-
-    #[tokio::test]
-    async fn ai_service_executes_tool_calls_across_anthropic_gemini_and_openai() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        use tokio::net::TcpListener;
-
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let base = format!("http://127.0.0.1:{port}");
-        let anthropic_turn = std::sync::Arc::new(AtomicUsize::new(0));
-        let gemini_turn = std::sync::Arc::new(AtomicUsize::new(0));
-        let openai_turn = std::sync::Arc::new(AtomicUsize::new(0));
-        let (a_t, g_t, o_t) = (
-            anthropic_turn.clone(),
-            gemini_turn.clone(),
-            openai_turn.clone(),
-        );
-
-        let srv = tokio::spawn(async move {
-            for _ in 0..6 {
-                let Ok((mut stream, _)) = listener.accept().await else {
-                    break;
-                };
-                let mut buf = vec![0u8; 65536];
-                let n = stream.read(&mut buf).await.unwrap_or(0);
-                let req = String::from_utf8_lossy(&buf[..n]).to_string();
-                let first = req.lines().next().unwrap_or("");
-                let body = if first.starts_with("POST /anthropic") {
-                    if a_t.fetch_add(1, Ordering::SeqCst) == 0 {
-                        r#"{"content":[{"type":"tool_use","id":"tu_1","name":"create_bean","input":{"name":"Anthropic Bean","country":"Colombia"}}]}"#
-                    } else {
-                        r#"{"content":[{"type":"text","text":"Anthropic Bean 등록 완료"}]}"#
-                    }
-                } else if first.starts_with("POST /gemini/") {
-                    if g_t.fetch_add(1, Ordering::SeqCst) == 0 {
-                        r#"{"candidates":[{"content":{"parts":[{"functionCall":{"name":"create_bean","args":{"name":"Gemini Bean","country":"Ethiopia"}}}]}}]}"#
-                    } else {
-                        r#"{"candidates":[{"content":{"parts":[{"text":"Gemini Bean 등록 완료"}]}}]}"#
-                    }
-                } else if o_t.fetch_add(1, Ordering::SeqCst) == 0 {
-                    r#"{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"call_1","type":"function","function":{"name":"create_bean","arguments":"{\"name\":\"OpenAI Bean\",\"country\":\"Kenya\"}"}}]}}]}"#
-                } else {
-                    r#"{"choices":[{"message":{"role":"assistant","content":"OpenAI Bean 등록 완료"}}]}"#
-                };
-                let resp = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-                let _ = stream.write_all(resp.as_bytes()).await;
-            }
-        });
-
-        let repo = std::sync::Arc::new(SqliteRepository::connect_in_memory().await.unwrap());
-        let secrets = std::sync::Arc::new(MemorySecretStore::new());
-        let service = AiService::new(
-            std::sync::Arc::clone(&repo),
-            secrets,
-            AiProviderEndpoints {
-                anthropic_messages_url: format!("{base}/anthropic"),
-                gemini_api_base: format!("{base}/gemini"),
-                openai_chat_url: format!("{base}/openai"),
-            },
-        );
-
-        for (provider, expected_reply) in [
-            (
-                cofestory_core::AiProvider::Anthropic,
-                "Anthropic Bean 등록 완료",
-            ),
-            (cofestory_core::AiProvider::Gemini, "Gemini Bean 등록 완료"),
-            (cofestory_core::AiProvider::OpenAi, "OpenAI Bean 등록 완료"),
-        ] {
-            let cfg = service
-                .update_config(cofestory_core::UpdateAiConfigRequest {
-                    active_provider: provider,
-                    model: None,
-                    api_key: Some("sk-secret-value".to_string()),
-                    key_provider: Some(provider),
-                })
-                .await
-                .unwrap();
-            assert!(cfg.has_key_for(provider));
-
-            let res = service
-                .chat(cofestory_core::AiChatRequest {
-                    messages: vec![cofestory_core::AiChatMessage {
-                        role: cofestory_core::AiChatRole::User,
-                        content: "원두 등록해줘".to_string(),
-                    }],
-                    provider: Some(provider),
-                    model: None,
-                })
-                .await
-                .unwrap();
-            assert!(res.mutated);
-            assert_eq!(res.reply, expected_reply);
-            assert_eq!(res.tool_actions.len(), 1);
-            assert_eq!(res.tool_actions[0].tool_name, "create_bean");
-        }
-
-        let beans = repo.list_beans().await.unwrap();
-        assert_eq!(beans.len(), 3);
-        srv.abort();
     }
 }

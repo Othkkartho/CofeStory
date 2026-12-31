@@ -19,9 +19,3 @@ services:
       # 선택: Google Drive (drive.appdata) 환경변수 자격 증명 사용 시 주석 해제
       # COFESTORY_GOOGLE_CLIENT_ID: ""
       # COFESTORY_GOOGLE_CLIENT_SECRET: ""
-      # 선택: 원격 MCP / OpenAPI HTTPS 공개 도메인 및 인증 토큰
-      # COFESTORY_PUBLIC_URL: "https://coffee.example.com"
-      # COFESTORY_API_TOKEN: "change-me-strong-token"
-      # 선택: 자체 TLS 활성화 시 인증서/개인키 경로 (리버스 프록시 사용 시 미설정, X-Forwarded-Proto: https 전달)
-      # COFESTORY_TLS_CERT_PATH: "/certs/fullchain.pem"
-      # COFESTORY_TLS_KEY_PATH: "/certs/privkey.pem"

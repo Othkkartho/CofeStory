@@ -68,9 +68,6 @@ pub enum StorageError {
     #[error("HTTP request error: {0}")]
     Http(String),
 
-    #[error("AI assistant error: {0}")]
-    Ai(String),
-
     #[error("Corrupted stored data for field '{field}': {message}")]
     DataCorruption {
         field: &'static str,

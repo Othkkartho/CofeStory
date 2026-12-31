@@ -65,9 +65,6 @@ pub enum CoreError {
     #[error("Invalid water recommendation kind value: '{value}'.")]
     InvalidWaterRecommendationKind { value: String },
 
-    #[error("Invalid AI provider value: '{value}'.")]
-    InvalidAiProvider { value: String },
-
     #[error("Blend component percentages must sum to 100% (got {total:.1}%).")]
     InvalidBlendRatio { total: f64 },
 

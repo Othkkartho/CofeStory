@@ -8,13 +8,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.3.0] - 2026-12-31
 
 ### Added
-- **AI Integration (Official Subscribed Apps + In-App API Mode)**:
-  - Added 9 shared CofeStory tools (`list_recipes`, `get_recipe`, `create_recipe`, `list_beans`, `create_bean`, `list_equipment`, `create_equipment`, `list_brewing_notes`, `create_brewing_note`) powering both MCP and in-app chat.
-  - Added MCP JSON-RPC 2.0 server support via `cofestory-server --mcp` (stdio, logs redirected to `stderr`) and `POST /mcp` (Streamable HTTP with optional `COFESTORY_API_TOKEN` Bearer auth, **HTTPS enforced** for remote hosts with `426 Upgrade Required` and `Strict-Transport-Security`).
-  - Added optional native TLS (`rustls`, `COFESTORY_TLS_CERT_PATH` / `COFESTORY_TLS_KEY_PATH`) and `COFESTORY_PUBLIC_URL` (`https://` validated) for direct HTTPS serving and OpenAPI/MCP URL generation.
-  - Added `GET /api/openapi.json` (OpenAPI 3.1.0, defaulting to `https://` for remote hosts or `COFESTORY_PUBLIC_URL`) for ChatGPT Custom GPT Actions.
-  - Added built-in multi-provider AI client (`Claude / Anthropic`, `Gemini / Google`, `ChatGPT / OpenAI`) storing API keys strictly in `SecretStore` (OS keychain / AES-256-GCM vault) with native tool-calling loops.
-  - Added **`AI 어시스턴트`** tab under `유틸` and **`AI 연동 및 어시스턴트`** settings card with persisted `https://` remote URL input and one-click copy buttons for MCP JSON, `https://.../mcp`, and `https://.../api/openapi.json`.
 - **Recipe Enhancements**:
   - Added single-line `description` (distinct from unlimited `memo`), `water_recommendation` (`PPM` or free-form bottled water `blend`), and per-step `flow_rate_g_per_sec` + `pour_method` (`센터푸어` / `서클푸어`).
   - Added synchronized 2-track `BrewTimerPlan` engine (`Pour`/`Wait`/`Step` segments, contiguous switch valve intervals, transition events, 10-second pre-alerts).
