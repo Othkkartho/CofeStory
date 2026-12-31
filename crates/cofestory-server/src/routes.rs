@@ -5,15 +5,15 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use axum::response::{Html, IntoResponse, Response};
 use cofestory_core::{
-    AiChatRequest, AiChatResponse, AiConfigDto, AiProvider, AiRuntimeInfoDto,
-    AiTokenGenerateResponse, Bean, CloudBackendConfig, CreateBeanRequest, CreateCuppingNoteRequest,
-    CreateEquipmentRequest, CreateRecipeRequest, CreateRoasteryRequest, CuppingNote,
-    DbImportRequest, DbImportResultDto, EquipmentItem, EquipmentKind, GoogleDriveAuthStatus,
-    HealthStatus, LocalLlmProbeRequest, LocalLlmProbeResponse, NoteFilter, QuotaOverrideRequest,
-    Recipe, RoastLevel, Roastery, SaveGoogleCredentialsRequest, SyncOverviewDto, SyncResultDto,
-    SyncSnapshot, UpdateAiConfigRequest, UpdateBeanRequest, UpdateCuppingNoteRequest,
-    UpdateEquipmentRequest, UpdateRecipeRequest, UpdateRoasteryRequest, UpdateSyncSettingsRequest,
-    UserPreferences,
+    AiChatRequest, AiChatResponse, AiConfigDto, AiModelsRequest, AiModelsResponse, AiProvider,
+    AiRuntimeInfoDto, AiTokenGenerateResponse, Bean, CloudBackendConfig, CreateBeanRequest,
+    CreateCuppingNoteRequest, CreateEquipmentRequest, CreateRecipeRequest, CreateRoasteryRequest,
+    CuppingNote, DbImportRequest, DbImportResultDto, EquipmentItem, EquipmentKind,
+    GoogleDriveAuthStatus, HealthStatus, LocalLlmProbeRequest, LocalLlmProbeResponse, NoteFilter,
+    QuotaOverrideRequest, Recipe, RoastLevel, Roastery, SaveGoogleCredentialsRequest,
+    SyncOverviewDto, SyncResultDto, SyncSnapshot, UpdateAiConfigRequest, UpdateBeanRequest,
+    UpdateCuppingNoteRequest, UpdateEquipmentRequest, UpdateRecipeRequest, UpdateRoasteryRequest,
+    UpdateSyncSettingsRequest, UserPreferences,
 };
 use cofestory_storage::{
     AiService, SqliteRepository, StorageRepository, SyncManager, build_openapi_spec,
@@ -484,6 +484,13 @@ pub async fn probe_local_llm(
     Json(req): Json<LocalLlmProbeRequest>,
 ) -> Result<Json<LocalLlmProbeResponse>, ApiError> {
     Ok(Json(state.ai.probe_local_llm(req).await?))
+}
+
+pub async fn list_ai_models(
+    State(state): State<AppState>,
+    Json(req): Json<AiModelsRequest>,
+) -> Result<Json<AiModelsResponse>, ApiError> {
+    Ok(Json(state.ai.list_models(req).await?))
 }
 
 pub async fn ai_chat(

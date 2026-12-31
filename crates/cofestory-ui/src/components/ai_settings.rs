@@ -1,15 +1,16 @@
 use cofestory_core::{
-    AiConfigDto, AiProvider, DEFAULT_LMSTUDIO_BASE_URL, DEFAULT_LOCAL_MCP_PORT,
-    DEFAULT_OLLAMA_BASE_URL, LocalLlmProbeRequest, LocalLlmProbeResponse, UpdateAiConfigRequest,
-    UserPreferences, build_http_mcp_snippet, build_mcp_remote_bridge_snippet,
-    build_stdio_mcp_snippet, normalize_https_remote_origin, normalize_local_llm_base_url,
-    validate_local_mcp_port,
+    AiConfigDto, AiModelOption, AiModelsRequest, AiProvider, AiThinkingLevel,
+    DEFAULT_LMSTUDIO_BASE_URL, DEFAULT_LOCAL_MCP_PORT, DEFAULT_OLLAMA_BASE_URL,
+    LocalLlmProbeRequest, LocalLlmProbeResponse, UpdateAiConfigRequest, UserPreferences,
+    build_http_mcp_snippet, build_mcp_remote_bridge_snippet, build_stdio_mcp_snippet,
+    normalize_https_remote_origin, normalize_local_llm_base_url, validate_local_mcp_port,
 };
 use leptos::prelude::*;
 
 use crate::api::{
     ApiClient, copy_text_to_clipboard, derive_https_remote_origin, derive_pc_mcp_url,
 };
+use crate::components::combobox::{ComboBox, ComboOption};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SettingsTab {
@@ -101,13 +102,68 @@ pub fn AiSettingsSection(
     let selected_provider = RwSignal::new(AiProvider::LocalLlm);
     let local_base_url = RwSignal::new(DEFAULT_OLLAMA_BASE_URL.to_string());
     let model_input = RwSignal::new(AiProvider::LocalLlm.default_model().to_string());
+    let thinking_level = RwSignal::new(AiThinkingLevel::Auto);
     let api_key_input = RwSignal::new(String::new());
     let probe_busy = RwSignal::new(false);
     let probe_result = RwSignal::new(Option::<LocalLlmProbeResponse>::None);
+    let discovered_models = RwSignal::new(Vec::<AiModelOption>::new());
+    let models_busy = RwSignal::new(false);
+    let models_status = RwSignal::new(Option::<(String, bool)>::None);
+
+    let fetch_models = move |provider: AiProvider,
+                             key_override: Option<String>,
+                             base_url_override: Option<String>,
+                             notify_on_result: bool| {
+        if models_busy.get_untracked() {
+            return;
+        }
+        let client = api.get_untracked();
+        models_busy.set(true);
+        models_status.set(None);
+        leptos::task::spawn_local(async move {
+            let res = client
+                .list_ai_models(&AiModelsRequest {
+                    provider,
+                    api_key: key_override,
+                    base_url: base_url_override,
+                })
+                .await;
+            let _ = models_busy.try_set(false);
+            // Ignore stale results if user switched provider while fetching
+            if selected_provider.get_untracked() != provider {
+                return;
+            }
+            match res {
+                Ok(resp) => {
+                    let is_err = !resp.ok;
+                    let msg = resp.message.clone();
+                    if resp.ok {
+                        if model_input.get_untracked().trim().is_empty()
+                            && let Some(first) = resp.models.first()
+                        {
+                            let _ = model_input.try_set(first.id.clone());
+                        }
+                        let _ = discovered_models.try_set(resp.models);
+                    }
+                    let _ = models_status.try_set(Some((msg.clone(), is_err)));
+                    if notify_on_result {
+                        on_notify.run((msg, is_err));
+                    }
+                }
+                Err(err) => {
+                    let _ = models_status.try_set(Some((err.clone(), true)));
+                    if notify_on_result {
+                        on_notify.run((err, true));
+                    }
+                }
+            }
+        });
+    };
 
     let apply_config = move |cfg: AiConfigDto| {
         let _ = port_input.try_set(cfg.local_mcp_port.to_string());
         let _ = local_base_url.try_set(cfg.local_llm_base_url.clone());
+        let _ = thinking_level.try_set(cfg.thinking_level);
         let p = selected_provider.get_untracked();
         let _ = model_input.try_set(cfg.model_for(p).to_string());
         let _ = ai_config.try_set(Some(cfg));
@@ -118,11 +174,17 @@ pub fn AiSettingsSection(
         leptos::task::spawn_local(async move {
             match client.get_ai_config().await {
                 Ok(cfg) => {
-                    let _ = selected_provider.try_set(cfg.active_provider);
+                    let active_p = cfg.active_provider;
+                    let has_key = cfg.has_key_for(active_p);
+                    let _ = selected_provider.try_set(active_p);
                     let _ = port_input.try_set(cfg.local_mcp_port.to_string());
                     let _ = local_base_url.try_set(cfg.local_llm_base_url.clone());
-                    let _ = model_input.try_set(cfg.model_for(cfg.active_provider).to_string());
+                    let _ = thinking_level.try_set(cfg.thinking_level);
+                    let _ = model_input.try_set(cfg.model_for(active_p).to_string());
                     let _ = ai_config.try_set(Some(cfg));
+                    if !active_p.is_local() && has_key {
+                        fetch_models(active_p, None, None, false);
+                    }
                 }
                 Err(err) => on_notify.run((err, true)),
             }
@@ -308,12 +370,35 @@ pub fn AiSettingsSection(
         selected_provider.set(p);
         api_key_input.set(String::new());
         probe_result.set(None);
+        discovered_models.set(Vec::new());
+        models_status.set(None);
         if let Some(cfg) = ai_config.get_untracked() {
             model_input.set(cfg.model_for(p).to_string());
+            if !p.is_local() && cfg.has_key_for(p) {
+                fetch_models(p, None, None, false);
+            }
         } else {
             model_input.set(p.default_model().to_string());
         }
     };
+
+    let model_combo_options = Signal::derive(move || {
+        let p = selected_provider.get();
+        let list = discovered_models.get();
+        if list.is_empty() {
+            vec![ComboOption {
+                value: p.default_model().to_string(),
+                badge: Some("기본값".to_string()),
+            }]
+        } else {
+            list.into_iter()
+                .map(|m| ComboOption {
+                    value: m.id,
+                    badge: m.display_name,
+                })
+                .collect()
+        }
+    });
 
     let on_probe_local = move |_| {
         if probe_busy.get_untracked() {
@@ -354,6 +439,17 @@ pub fn AiSettingsSection(
                 Ok(pr) => {
                     let is_err = !pr.reachable;
                     let msg = pr.message.clone();
+                    if pr.reachable {
+                        let opts: Vec<AiModelOption> = pr
+                            .models
+                            .iter()
+                            .map(|id| AiModelOption {
+                                id: id.clone(),
+                                display_name: None,
+                            })
+                            .collect();
+                        let _ = discovered_models.try_set(opts);
+                    }
                     let _ = probe_result.try_set(Some(pr));
                     on_notify.run((msg, is_err));
                 }
@@ -369,6 +465,7 @@ pub fn AiSettingsSection(
         }
         let p = selected_provider.get_untracked();
         let model = model_input.get_untracked();
+        let t_level = thinking_level.get_untracked();
         let base_url_opt = if p.is_local() {
             let raw = local_base_url.get_untracked();
             match normalize_local_llm_base_url(&raw) {
@@ -393,6 +490,8 @@ pub fn AiSettingsSection(
                 Some(t.to_string())
             }
         };
+        let key_was_supplied = key_opt.is_some();
+        let base_for_fetch = base_url_opt.clone();
         let client = api.get_untracked();
         ai_busy.set(true);
         leptos::task::spawn_local(async move {
@@ -400,6 +499,7 @@ pub fn AiSettingsSection(
                 .update_ai_config(&UpdateAiConfigRequest {
                     active_provider: Some(p),
                     model: Some(model),
+                    thinking_level: Some(t_level),
                     local_llm_base_url: base_url_opt,
                     api_key: key_opt,
                     key_provider: Some(p),
@@ -409,9 +509,13 @@ pub fn AiSettingsSection(
             let _ = ai_busy.try_set(false);
             match res {
                 Ok(cfg) => {
+                    let has_key = cfg.has_key_for(p);
                     let _ = api_key_input.try_set(String::new());
                     apply_config(cfg);
                     on_notify.run((format!("{} 설정을 저장했습니다.", p.short_label()), false));
+                    if key_was_supplied || (!p.is_local() && has_key) {
+                        fetch_models(p, None, base_for_fetch, key_was_supplied);
+                    }
                 }
                 Err(err) => on_notify.run((err, true)),
             }
@@ -1043,28 +1147,19 @@ pub fn AiSettingsSection(
                         })}
                     </Show>
 
-                    <div class="form-grid-2">
-                        <div class="field">
-                            <label for="ai-model-input">"모델명"</label>
-                            <input
-                                id="ai-model-input"
-                                type="text"
-                                autocomplete="off"
-                                prop:value=move || model_input.get()
-                                on:input=move |ev| model_input.set(event_target_value(&ev))
-                            />
-                        </div>
-                        <div class="field">
-                            <label for="ai-api-key-input">
-                                {move || if selected_provider.get().is_local() {
-                                    "API 키 (선택 · Open WebUI 등)"
-                                } else {
-                                    "API 키 (쓰기 전용 · 보안 저장소)"
-                                }}
-                            </label>
+                    <div class="field">
+                        <label for="ai-api-key-input">
+                            {move || if selected_provider.get().is_local() {
+                                "API 키 (선택 · Open WebUI 등)"
+                            } else {
+                                "API 키 (쓰기 전용 · 보안 저장소)"
+                            }}
+                        </label>
+                        <div class="row" style="gap: 0.45rem; flex-wrap: wrap; align-items: stretch;">
                             <input
                                 id="ai-api-key-input"
                                 type="password"
+                                style="flex: 1 1 220px; min-width: 0; width: auto;"
                                 autocomplete="new-password"
                                 placeholder=move || {
                                     if ai_config.get().is_some_and(|c| c.has_key_for(selected_provider.get())) {
@@ -1078,6 +1173,58 @@ pub fn AiSettingsSection(
                                 prop:value=move || api_key_input.get()
                                 on:input=move |ev| api_key_input.set(event_target_value(&ev))
                             />
+                            <button
+                                id="btn-ai-fetch-models"
+                                type="button"
+                                class="btn btn-sm"
+                                disabled=move || models_busy.get()
+                                on:click=move |_| {
+                                    let p = selected_provider.get_untracked();
+                                    let k = api_key_input.get_untracked();
+                                    let key_opt = (!k.trim().is_empty()).then(|| k.trim().to_string());
+                                    let base_opt = p
+                                        .is_local()
+                                        .then(|| local_base_url.get_untracked().trim().to_string())
+                                        .filter(|s| !s.is_empty());
+                                    fetch_models(p, key_opt, base_opt, true);
+                                }
+                            >
+                                {move || if models_busy.get() { "모델 조회 중..." } else { "키로 모델 조회" }}
+                            </button>
+                        </div>
+                        {move || models_status.get().map(|(msg, is_err)| view! {
+                            <span class=if is_err { "hint-warn" } else { "hint" }>{msg}</span>
+                        })}
+                    </div>
+
+                    <div class="form-grid-2">
+                        <div class="field">
+                            <label for="ai-model-input">"모델명 (검색 · 선택 또는 직접 입력)"</label>
+                            <ComboBox
+                                id="ai-model-input"
+                                value=model_input
+                                options=model_combo_options
+                                placeholder="모델명 검색 또는 직접 입력..."
+                            />
+                        </div>
+                        <div class="field">
+                            <label for="ai-thinking-level">"Thinking Level (추론 깊이)"</label>
+                            <select
+                                id="ai-thinking-level"
+                                prop:value=move || thinking_level.get().as_str()
+                                on:change=move |ev| {
+                                    if let Ok(lvl) = event_target_value(&ev).parse::<AiThinkingLevel>() {
+                                        thinking_level.set(lvl);
+                                    }
+                                }
+                            >
+                                {AiThinkingLevel::all().into_iter().map(|lvl| view! {
+                                    <option value=lvl.as_str() prop:selected=move || thinking_level.get() == lvl>
+                                        {lvl.label_ko()}
+                                    </option>
+                                }).collect_view()}
+                            </select>
+                            <span class="hint">"미지원 모델에서는 자동으로 기본 모드로 동작합니다."</span>
                         </div>
                     </div>
 

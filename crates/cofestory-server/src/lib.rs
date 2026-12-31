@@ -234,6 +234,7 @@ pub fn build_router_with_security(
         )
         .route("/api/ai/token", delete(routes::delete_ai_remote_token))
         .route("/api/ai/local-llm/probe", post(routes::probe_local_llm))
+        .route("/api/ai/models", post(routes::list_ai_models))
         .route("/api/ai/chat", post(routes::ai_chat))
         // Streamable HTTP MCP endpoint + OpenAPI 3.1.0 spec
         .route(

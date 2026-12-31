@@ -323,6 +323,7 @@ mod tests {
                 is_switch: false,
                 dripper_shape: Some(cofestory_core::DripperShape::FlatBottom),
                 filter_shape: None,
+                grinder_calibration: None,
                 memo: None,
             })
             .await
@@ -1520,9 +1521,11 @@ mod tests {
                 messages: vec![cofestory_core::AiChatMessage {
                     role: cofestory_core::AiChatRole::User,
                     content: "Origami S 드리퍼 등록해줘".to_string(),
+                    attachments: Vec::new(),
                 }],
                 provider: Some(cofestory_core::AiProvider::LocalLlm),
                 model: None,
+                thinking_level: None,
             })
             .await
             .unwrap();
@@ -1547,6 +1550,456 @@ mod tests {
             .await
             .unwrap();
         assert!(ai.effective_remote_api_token(None).is_none());
+
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn grinder_calibration_and_recipe_field_prefs_round_trip() {
+        let repo = SqliteRepository::connect_in_memory().await.unwrap();
+        let cal = cofestory_core::GrinderClickCalibration {
+            max_clicks: Some(60),
+            calibration_points: vec![
+                cofestory_core::GrinderCalibrationPoint {
+                    click: 10,
+                    micron: 300,
+                },
+                cofestory_core::GrinderCalibrationPoint {
+                    click: 25,
+                    micron: 750,
+                },
+                cofestory_core::GrinderCalibrationPoint {
+                    click: 40,
+                    micron: 1200,
+                },
+            ],
+        };
+        let created = repo
+            .create_equipment(cofestory_core::CreateEquipmentRequest {
+                kind: EquipmentKind::Grinder,
+                name: "Comandante C40".to_string(),
+                is_switch: false,
+                dripper_shape: None,
+                filter_shape: None,
+                grinder_calibration: Some(cal.clone()),
+                memo: Some("Red Clix 미장착".to_string()),
+            })
+            .await
+            .unwrap();
+        assert_eq!(created.grinder_calibration, Some(cal.clone()));
+
+        let listed = repo
+            .list_equipment(Some(EquipmentKind::Grinder))
+            .await
+            .unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].grinder_calibration, Some(cal.clone()));
+
+        let snapshot = repo.export_snapshot().await.unwrap();
+        let repo2 = SqliteRepository::connect_in_memory().await.unwrap();
+        repo2
+            .import_database(&cofestory_core::DbImportRequest {
+                mode: cofestory_core::DbImportMode::Replace,
+                snapshot,
+            })
+            .await
+            .unwrap();
+        let imported = repo2.get_equipment(created.id).await.unwrap();
+        assert_eq!(imported.grinder_calibration, Some(cal));
+
+        let mut prefs = cofestory_core::UserPreferences::default();
+        prefs.recipe_fields.equip_grinder = false;
+        repo.save_user_preferences(&prefs).await.unwrap();
+        let loaded = repo.load_user_preferences().await.unwrap();
+        assert!(!loaded.recipe_fields.equip_grinder);
+    }
+
+    #[tokio::test]
+    async fn ai_cloud_model_discovery_thinking_level_and_attachment_errors() {
+        use std::sync::{Arc, Mutex};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let captured: Arc<Mutex<Vec<serde_json::Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let cap_srv = Arc::clone(&captured);
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_task = tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = vec![0u8; 65_536];
+                let mut total = 0usize;
+                let mut header_end = None;
+                let mut content_len = 0usize;
+                while let Ok(n) = stream.read(&mut buf[total..]).await {
+                    if n == 0 {
+                        break;
+                    }
+                    total += n;
+                    if header_end.is_none()
+                        && let Some(pos) = buf[..total].windows(4).position(|w| w == b"\r\n\r\n")
+                    {
+                        header_end = Some(pos + 4);
+                        let hdr = String::from_utf8_lossy(&buf[..pos]);
+                        for line in hdr.lines() {
+                            if let Some((k, v)) = line.split_once(':')
+                                && k.eq_ignore_ascii_case("content-length")
+                            {
+                                content_len = v.trim().parse().unwrap_or(0);
+                            }
+                        }
+                    }
+                    if let Some(he) = header_end
+                        && total >= he + content_len
+                    {
+                        break;
+                    }
+                }
+                let raw_req = String::from_utf8_lossy(&buf[..total]).to_string();
+                let first = raw_req.lines().next().unwrap_or("");
+                let body_str = header_end.map(|he| &raw_req[he..]).unwrap_or("");
+                let body_json: serde_json::Value =
+                    serde_json::from_str(body_str).unwrap_or(serde_json::Value::Null);
+
+                let (status_line, resp_body) = if first.starts_with("GET /anthropic/models ") {
+                    (
+                        "200 OK",
+                        serde_json::json!({
+                            "data": [
+                                { "id": "claude-sonnet-4-20250514", "display_name": "Claude Sonnet 4" },
+                                { "id": "claude-opus-4-20250514", "display_name": "Claude Opus 4" }
+                            ]
+                        })
+                        .to_string(),
+                    )
+                } else if first.starts_with("POST /anthropic/messages ") {
+                    cap_srv.lock().unwrap().push(body_json);
+                    (
+                        "200 OK",
+                        serde_json::json!({
+                            "content": [{ "type": "text", "text": "Anthropic ok" }]
+                        })
+                        .to_string(),
+                    )
+                } else if first.starts_with("GET /gemini/models?") {
+                    (
+                        "200 OK",
+                        serde_json::json!({
+                            "models": [
+                                {
+                                    "name": "models/gemini-2.5-flash",
+                                    "displayName": "Gemini 2.5 Flash",
+                                    "supportedGenerationMethods": ["generateContent"]
+                                },
+                                {
+                                    "name": "models/embedding-001",
+                                    "displayName": "Embedding",
+                                    "supportedGenerationMethods": ["embedContent"]
+                                }
+                            ]
+                        })
+                        .to_string(),
+                    )
+                } else if first.starts_with("POST /gemini/models/") {
+                    cap_srv.lock().unwrap().push(body_json);
+                    (
+                        "200 OK",
+                        serde_json::json!({
+                            "candidates": [{
+                                "content": { "parts": [{ "text": "Gemini ok" }] }
+                            }]
+                        })
+                        .to_string(),
+                    )
+                } else if first.starts_with("GET /openai/models ") {
+                    (
+                        "200 OK",
+                        serde_json::json!({
+                            "data": [
+                                { "id": "gpt-4o-mini" },
+                                { "id": "o3-mini" },
+                                { "id": "text-embedding-3-small" }
+                            ]
+                        })
+                        .to_string(),
+                    )
+                } else if first.starts_with("POST /openai/chat ") {
+                    let has_effort = body_json.get("reasoning_effort").is_some();
+                    cap_srv.lock().unwrap().push(body_json);
+                    if has_effort {
+                        (
+                            "400 Bad Request",
+                            serde_json::json!({
+                                "error": { "message": "Unrecognized request argument: reasoning_effort" }
+                            })
+                            .to_string(),
+                        )
+                    } else {
+                        (
+                            "200 OK",
+                            serde_json::json!({
+                                "choices": [{ "message": { "role": "assistant", "content": "OpenAI fallback ok" } }]
+                            })
+                            .to_string(),
+                        )
+                    }
+                } else if first.starts_with("POST /local/v1/chat/completions ") {
+                    if body_str.contains("image_url") {
+                        (
+                            "400 Bad Request",
+                            serde_json::json!({
+                                "error": { "message": "This model does not support image input" }
+                            })
+                            .to_string(),
+                        )
+                    } else {
+                        (
+                            "200 OK",
+                            serde_json::json!({
+                                "choices": [{ "message": { "role": "assistant", "content": "Local text ok" } }]
+                            })
+                            .to_string(),
+                        )
+                    }
+                } else {
+                    ("404 Not Found", "{}".to_string())
+                };
+
+                let resp = format!(
+                    "HTTP/1.1 {status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
+                    resp_body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let repo = Arc::new(SqliteRepository::connect_in_memory().await.unwrap());
+        let secrets = Arc::new(MemorySecretStore::new());
+        let ai = AiService::new(
+            Arc::clone(&repo),
+            secrets,
+            AiProviderEndpoints {
+                anthropic_messages_url: format!("http://{addr}/anthropic/messages"),
+                anthropic_models_url: format!("http://{addr}/anthropic/models"),
+                gemini_api_base: format!("http://{addr}/gemini/models"),
+                openai_chat_url: format!("http://{addr}/openai/chat"),
+                openai_models_url: format!("http://{addr}/openai/models"),
+            },
+        );
+
+        // Save keys + thinking level
+        let cfg = ai
+            .update_config(
+                cofestory_core::UpdateAiConfigRequest {
+                    active_provider: Some(cofestory_core::AiProvider::Anthropic),
+                    api_key: Some("sk-ant-test".to_string()),
+                    key_provider: Some(cofestory_core::AiProvider::Anthropic),
+                    thinking_level: Some(cofestory_core::AiThinkingLevel::Low),
+                    local_llm_base_url: Some(format!("http://{addr}/local/v1")),
+                    ..Default::default()
+                },
+                cofestory_core::AiRuntimeInfoDto::default(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(cfg.thinking_level, cofestory_core::AiThinkingLevel::Low);
+
+        // Cloud model discovery: Anthropic
+        let anth_models = ai
+            .list_models(cofestory_core::AiModelsRequest {
+                provider: cofestory_core::AiProvider::Anthropic,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert!(anth_models.ok);
+        assert_eq!(anth_models.models.len(), 2);
+        assert_eq!(
+            anth_models.models[1].display_name.as_deref(),
+            Some("Claude Sonnet 4")
+        );
+
+        // Cloud model discovery: Gemini (filters out embedContent, strips models/)
+        let gem_models = ai
+            .list_models(cofestory_core::AiModelsRequest {
+                provider: cofestory_core::AiProvider::Gemini,
+                api_key: Some("gem-key".to_string()),
+                base_url: None,
+            })
+            .await
+            .unwrap();
+        assert!(gem_models.ok);
+        assert_eq!(gem_models.models.len(), 1);
+        assert_eq!(gem_models.models[0].id, "gemini-2.5-flash");
+
+        // Cloud model discovery: OpenAI (filters out embeddings)
+        let oai_models = ai
+            .list_models(cofestory_core::AiModelsRequest {
+                provider: cofestory_core::AiProvider::OpenAi,
+                api_key: Some("sk-oai-test".to_string()),
+                base_url: None,
+            })
+            .await
+            .unwrap();
+        assert!(oai_models.ok);
+        assert_eq!(oai_models.models.len(), 2);
+        assert!(!oai_models.models.iter().any(|m| m.id.contains("embedding")));
+
+        // Anthropic sends thinking budget + base64 image block
+        let img = cofestory_core::AiAttachment {
+            name: "roast.png".to_string(),
+            mime_type: "image/png".to_string(),
+            text_content: None,
+            data_url: Some("data:image/png;base64,iVBORw0KGgo=".to_string()),
+            size_bytes: 8,
+        };
+        let anth_resp = ai
+            .chat(cofestory_core::AiChatRequest {
+                messages: vec![cofestory_core::AiChatMessage {
+                    role: cofestory_core::AiChatRole::User,
+                    content: "이 사진 분석해줘".to_string(),
+                    attachments: vec![img.clone()],
+                }],
+                provider: Some(cofestory_core::AiProvider::Anthropic),
+                model: None,
+                thinking_level: Some(cofestory_core::AiThinkingLevel::Low),
+            })
+            .await
+            .unwrap();
+        assert_eq!(anth_resp.reply, "Anthropic ok");
+
+        // Gemini sends thinkingConfig + inlineData
+        ai.update_config(
+            cofestory_core::UpdateAiConfigRequest {
+                api_key: Some("gem-key".to_string()),
+                key_provider: Some(cofestory_core::AiProvider::Gemini),
+                ..Default::default()
+            },
+            cofestory_core::AiRuntimeInfoDto::default(),
+        )
+        .await
+        .unwrap();
+        let gem_resp = ai
+            .chat(cofestory_core::AiChatRequest {
+                messages: vec![cofestory_core::AiChatMessage {
+                    role: cofestory_core::AiChatRole::User,
+                    content: "확인해줘".to_string(),
+                    attachments: vec![img.clone()],
+                }],
+                provider: Some(cofestory_core::AiProvider::Gemini),
+                model: None,
+                thinking_level: Some(cofestory_core::AiThinkingLevel::Medium),
+            })
+            .await
+            .unwrap();
+        assert_eq!(gem_resp.reply, "Gemini ok");
+
+        // OpenAI retries cleanly without reasoning_effort when model rejects it
+        ai.update_config(
+            cofestory_core::UpdateAiConfigRequest {
+                api_key: Some("sk-oai-test".to_string()),
+                key_provider: Some(cofestory_core::AiProvider::OpenAi),
+                ..Default::default()
+            },
+            cofestory_core::AiRuntimeInfoDto::default(),
+        )
+        .await
+        .unwrap();
+        let oai_resp = ai
+            .chat(cofestory_core::AiChatRequest {
+                messages: vec![cofestory_core::AiChatMessage {
+                    role: cofestory_core::AiChatRole::User,
+                    content: "테스트".to_string(),
+                    attachments: vec![],
+                }],
+                provider: Some(cofestory_core::AiProvider::OpenAi),
+                model: None,
+                thinking_level: Some(cofestory_core::AiThinkingLevel::High),
+            })
+            .await
+            .unwrap();
+        assert_eq!(oai_resp.reply, "OpenAI fallback ok");
+
+        {
+            let log = captured.lock().unwrap();
+            assert_eq!(log[0]["thinking"]["budget_tokens"], 1024);
+            assert_eq!(log[0]["messages"][0]["content"][1]["type"], "image");
+            assert_eq!(
+                log[1]["generationConfig"]["thinkingConfig"]["thinkingBudget"],
+                4096
+            );
+            assert_eq!(
+                log[1]["contents"][0]["parts"][1]["inlineData"]["mimeType"],
+                "image/png"
+            );
+            assert_eq!(log[2]["reasoning_effort"], "high");
+            assert!(log[3].get("reasoning_effort").is_none());
+        }
+
+        // Local LLM text attachment succeeds
+        let txt_att = cofestory_core::AiAttachment {
+            name: "recipe.txt".to_string(),
+            mime_type: "text/plain".to_string(),
+            text_content: Some("V60 15g / 240g".to_string()),
+            data_url: None,
+            size_bytes: 14,
+        };
+        let local_txt = ai
+            .chat(cofestory_core::AiChatRequest {
+                messages: vec![cofestory_core::AiChatMessage {
+                    role: cofestory_core::AiChatRole::User,
+                    content: "요약해줘".to_string(),
+                    attachments: vec![txt_att],
+                }],
+                provider: Some(cofestory_core::AiProvider::LocalLlm),
+                model: None,
+                thinking_level: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(local_txt.reply, "Local text ok");
+
+        // Local LLM Vision error returns friendly Korean guidance
+        let local_img_err = ai
+            .chat(cofestory_core::AiChatRequest {
+                messages: vec![cofestory_core::AiChatMessage {
+                    role: cofestory_core::AiChatRole::User,
+                    content: "이미지 봐줘".to_string(),
+                    attachments: vec![img],
+                }],
+                provider: Some(cofestory_core::AiProvider::LocalLlm),
+                model: Some("llama3.2".to_string()),
+                thinking_level: None,
+            })
+            .await
+            .unwrap_err();
+        let err_msg = local_img_err.to_string();
+        assert!(err_msg.contains("Vision") && err_msg.contains("llama3.2"));
+
+        // Local LLM PDF attachment returns friendly Korean guidance
+        let pdf_att = cofestory_core::AiAttachment {
+            name: "spec.pdf".to_string(),
+            mime_type: "application/pdf".to_string(),
+            text_content: None,
+            data_url: Some("data:application/pdf;base64,JVBERi0xLjQ=".to_string()),
+            size_bytes: 8,
+        };
+        let local_pdf_err = ai
+            .chat(cofestory_core::AiChatRequest {
+                messages: vec![cofestory_core::AiChatMessage {
+                    role: cofestory_core::AiChatRole::User,
+                    content: "PDF 읽어줘".to_string(),
+                    attachments: vec![pdf_att],
+                }],
+                provider: Some(cofestory_core::AiProvider::LocalLlm),
+                model: None,
+                thinking_level: None,
+            })
+            .await
+            .unwrap_err();
+        assert!(local_pdf_err.to_string().contains("바이너리 파일"));
 
         server_task.abort();
     }

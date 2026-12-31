@@ -102,4 +102,13 @@ pub enum CoreError {
 
     #[error("Invalid local MCP port: {port} (must be between 1024 and 65535).")]
     InvalidLocalMcpPort { port: u16 },
+
+    #[error("Invalid grinder click calibration: {reason}")]
+    InvalidGrinderCalibration { reason: String },
+
+    #[error("Invalid AI thinking level value: '{value}'.")]
+    InvalidAiThinkingLevel { value: String },
+
+    #[error("Invalid AI attachment: {reason}")]
+    InvalidAiAttachment { reason: String },
 }

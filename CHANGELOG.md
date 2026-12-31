@@ -5,6 +5,27 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.3] - 2027-01-01
+
+### Added
+- **Grinder Click ↔ Micron Calibration & Interactive Detail View (`기물 관리`)**:
+  - Added optional `grinder_calibration` (`max_clicks` + 3 `(click, micron)` anchor points) to `EquipmentItem` (SQLite migration `0013_v0_4_3_grinder_calibration.sql`).
+  - Uses piecewise linear interpolation/extrapolation across the 3 anchor points to convert clicks (`0..=max_clicks`) ↔ microns bidirectionally.
+  - Added a **"자세히 보기"** modal on grinder cards with a live click slider/input and micron input (no static table). Uncalibrated grinders still save cleanly and show `—` for microns.
+- **Per-Category Field Editor for Recipes (`레시피`)**:
+  - Added `RecipeFieldConfig` to `UserPreferences` (persisted in SQLite) and placed a category-scoped **"필드 편집"** button inside each of the 3 optional categories (`기물 · 물 추천`, `기본 추출 조건`, `차수별 추출 · 타임라인`). Memo stays always visible without a field editor button.
+- **Automatic AI Model Discovery, Searchable Model Selector & Thinking Level (`AI 연동`)**:
+  - Registering/saving an API key (or clicking **"키로 모델 조회"**) now queries available models directly from Claude (`/v1/models`), Gemini (`models?pageSize=100`, filtered to `generateContent`), OpenAI (`/v1/models`, excluding non-chat models), and Local LLM servers.
+  - Replaced the plain model text box with a searchable **`ComboBox`** and added **`Thinking Level`** (`자동`/`끄기`/`낮음`/`보통`/`높음`) across AI Settings, plus a unified compact **Model & Thinking Picker** popover inside **`유틸 → AI 어시스턴트`** (provider icons, search, `↻` refresh, active checkmark, and `›` Thinking Level sub-panel) with automatic fallback if a model rejects thinking parameters.
+- **Image & File Attachments in AI Assistant (`유틸 → AI 어시스턴트`)**:
+  - Added multi-file upload (`📎 파일·이미지`) and screenshot clipboard paste (`Ctrl+V`) supporting images, PDFs (cloud providers), and text files (`.txt`, `.md`, `.csv`, `.json`, etc.) up to 5 files / 15MB each.
+  - Added clear Korean error handling and guidance when a Local LLM does not support image (Vision) input or binary PDF attachments.
+
+### Fixed
+- **Hidden Fields Strictly Obeyed While Preserving DB Values (`원두 관리` · `레시피`)**: removed `|| !field.is_empty()` overrides so fields turned off in `필드 편집` stay hidden in both edit forms and detail views even when they have values. Existing values remain intact in SQLite and reappear when the field is turned back on.
+- **Per-Category Field Editor for Beans (`원두 관리`)**: replaced the single bottom `필드 편집` button with category-scoped **"필드 편집"** buttons under each of the 3 optional categories (`생두 · 산지 정보`, `로스팅 정보`, `원두 품질 지표`), with category-scoped **"이 분류 기본값 복원"**. Memo stays always visible without a field editor button.
+- **Decimal (`.5`) Typing in Brewing Notes (`브루잉 노트`)**: enhanced `DecimalInput` with `step_units`, string `id`, and `aria_describedby`, and replaced raw `<input type="number" step="0.5" | step="0.1">` fields for water temperature, overall score, 5 standard taste scores, and 8 CoE scores so `.5` and decimal values can be typed directly without WebView2/Chromium clearing them.
+
 ## [0.4.2] - 2026-12-31
 
 ### Fixed
