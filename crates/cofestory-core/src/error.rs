@@ -105,4 +105,10 @@ pub enum CoreError {
 
     #[error("Invalid grinder click calibration: {reason}")]
     InvalidGrinderCalibration { reason: String },
+
+    #[error("Invalid AI thinking level value: '{value}'.")]
+    InvalidAiThinkingLevel { value: String },
+
+    #[error("Invalid AI attachment: {reason}")]
+    InvalidAiAttachment { reason: String },
 }

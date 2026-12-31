@@ -222,6 +222,7 @@ pub fn run() {
             commands::generate_ai_remote_token,
             commands::delete_ai_remote_token,
             commands::probe_local_llm,
+            commands::list_ai_models,
             commands::ai_chat,
         ]);
 

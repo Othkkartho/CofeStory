@@ -11,9 +11,11 @@ pub mod roastery;
 pub mod sync;
 
 pub use ai::{
-    AiChatMessage, AiChatRequest, AiChatResponse, AiChatRole, AiConfigDto, AiProvider,
-    AiRuntimeInfoDto, AiTokenGenerateResponse, AiToolAction, DEFAULT_LMSTUDIO_BASE_URL,
+    AiAttachment, AiChatMessage, AiChatRequest, AiChatResponse, AiChatRole, AiConfigDto,
+    AiModelOption, AiModelsRequest, AiModelsResponse, AiProvider, AiRuntimeInfoDto,
+    AiThinkingLevel, AiTokenGenerateResponse, AiToolAction, DEFAULT_LMSTUDIO_BASE_URL,
     DEFAULT_LOCAL_MCP_PORT, DEFAULT_OLLAMA_BASE_URL, LocalLlmProbeRequest, LocalLlmProbeResponse,
+    MAX_AI_ATTACHMENT_BYTES, MAX_AI_ATTACHMENTS_PER_MESSAGE, MAX_AI_TEXT_ATTACHMENT_CHARS,
     UpdateAiConfigRequest, build_http_mcp_snippet, build_mcp_remote_bridge_snippet,
     build_stdio_mcp_snippet, normalize_https_remote_origin, normalize_local_llm_base_url,
     validate_local_mcp_port,
@@ -1830,6 +1832,7 @@ mod tests {
         let dto = AiConfigDto {
             active_provider: AiProvider::LocalLlm,
             model: "llama3.2".to_string(),
+            thinking_level: AiThinkingLevel::Auto,
             local_llm_base_url: DEFAULT_OLLAMA_BASE_URL.to_string(),
             local_llm_model: "llama3.2".to_string(),
             anthropic_model: AiProvider::Anthropic.default_model().to_string(),
@@ -2078,46 +2081,103 @@ mod tests {
         let legacy: UserPreferences =
             serde_json::from_str(r#"{"bean_fields":{"crop_country":false}}"#).unwrap();
         assert!(!legacy.bean_fields.crop_country);
-        assert!(legacy.bean_fields.desc_memo);
         assert!(legacy.recipe_fields.equip_grinder);
-        assert!(legacy.recipe_fields.memo_text);
 
         let mut bf = BeanFieldConfig {
             crop_country: false,
             roast_date: false,
             quality_size_grade: false,
-            desc_memo: false,
             ..BeanFieldConfig::default()
         };
         bf.reset_crop_info();
         assert!(bf.crop_country);
         assert!(!bf.roast_date);
         assert!(!bf.quality_size_grade);
-        assert!(!bf.desc_memo);
-
-        bf.reset_description();
-        assert!(bf.desc_memo);
-        assert!(!bf.roast_date);
 
         let mut rf = RecipeFieldConfig {
             equip_grinder: false,
             param_water_temp: false,
             pour_flow_rate: false,
-            memo_text: false,
             ..RecipeFieldConfig::default()
         };
         rf.reset_equipment();
         assert!(rf.equip_grinder);
         assert!(!rf.param_water_temp);
         assert!(!rf.pour_flow_rate);
-        assert!(!rf.memo_text);
         rf.reset_parameters();
         assert!(rf.param_water_temp);
         assert!(!rf.pour_flow_rate);
         rf.reset_pours();
         assert!(rf.pour_flow_rate);
-        assert!(!rf.memo_text);
-        rf.reset_memo();
-        assert!(rf.memo_text);
+    }
+
+    #[test]
+    fn ai_thinking_level_and_attachment_validation() {
+        for lvl in AiThinkingLevel::all() {
+            let parsed: AiThinkingLevel = lvl.as_str().parse().unwrap();
+            assert_eq!(parsed, lvl);
+            let json = serde_json::to_string(&lvl).unwrap();
+            let round: AiThinkingLevel = serde_json::from_str(&json).unwrap();
+            assert_eq!(round, lvl);
+        }
+        assert!("extreme".parse::<AiThinkingLevel>().is_err());
+
+        // Legacy AiChatMessage without attachments deserializes cleanly
+        let legacy_msg: AiChatMessage =
+            serde_json::from_str(r#"{"role":"user","content":"hello"}"#).unwrap();
+        assert!(legacy_msg.attachments.is_empty());
+
+        let img = AiAttachment {
+            name: "bean.png".to_string(),
+            mime_type: "image/png".to_string(),
+            text_content: None,
+            data_url: Some("data:image/png;base64,iVBORw0KGgo=".to_string()),
+            size_bytes: 8,
+        };
+        assert!(img.is_image());
+        assert!(!img.is_pdf());
+        assert_eq!(
+            img.parse_data_url_base64(),
+            Some(("image/png", "iVBORw0KGgo="))
+        );
+        assert!(img.validate().is_ok());
+
+        let pdf = AiAttachment {
+            name: "sheet.pdf".to_string(),
+            mime_type: "application/pdf".to_string(),
+            text_content: None,
+            data_url: Some("data:application/pdf;base64,JVBERi0xLjQ=".to_string()),
+            size_bytes: 8,
+        };
+        assert!(!pdf.is_image());
+        assert!(pdf.is_pdf());
+        assert!(pdf.validate().is_ok());
+
+        let txt = AiAttachment {
+            name: "notes.txt".to_string(),
+            mime_type: "text/plain".to_string(),
+            text_content: Some("V60 16g".to_string()),
+            data_url: None,
+            size_bytes: 7,
+        };
+        assert!(txt.validate().is_ok());
+
+        let empty_att = AiAttachment {
+            name: "empty.bin".to_string(),
+            mime_type: "application/octet-stream".to_string(),
+            text_content: None,
+            data_url: None,
+            size_bytes: 10,
+        };
+        assert!(empty_att.validate().is_err());
+
+        let too_big = AiAttachment {
+            name: "huge.png".to_string(),
+            mime_type: "image/png".to_string(),
+            text_content: None,
+            data_url: Some("data:image/png;base64,AAAA".to_string()),
+            size_bytes: MAX_AI_ATTACHMENT_BYTES + 1,
+        };
+        assert!(too_big.validate().is_err());
     }
 }

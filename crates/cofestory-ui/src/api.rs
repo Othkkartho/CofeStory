@@ -1,8 +1,8 @@
 use cofestory_core::{
-    AiChatRequest, AiChatResponse, AiConfigDto, AiProvider, AiTokenGenerateResponse, Bean,
-    CloudBackendConfig, CreateBeanRequest, CreateCuppingNoteRequest, CreateEquipmentRequest,
-    CreateRecipeRequest, CuppingNote, DbImportRequest, DbImportResultDto, EquipmentItem,
-    EquipmentKind, GoogleDriveAuthStatus, HealthStatus, LocalLlmProbeRequest,
+    AiChatRequest, AiChatResponse, AiConfigDto, AiModelsRequest, AiModelsResponse, AiProvider,
+    AiTokenGenerateResponse, Bean, CloudBackendConfig, CreateBeanRequest, CreateCuppingNoteRequest,
+    CreateEquipmentRequest, CreateRecipeRequest, CuppingNote, DbImportRequest, DbImportResultDto,
+    EquipmentItem, EquipmentKind, GoogleDriveAuthStatus, HealthStatus, LocalLlmProbeRequest,
     LocalLlmProbeResponse, NoteFilter, QuotaOverrideRequest, Recipe, Roastery,
     SaveGoogleCredentialsRequest, ScoreSystem, SyncOverviewDto, SyncResultDto, SyncSnapshot,
     UpdateAiConfigRequest, UpdateBeanRequest, UpdateCuppingNoteRequest, UpdateEquipmentRequest,
@@ -725,6 +725,22 @@ impl ApiClient {
                     req: &'a LocalLlmProbeRequest,
                 }
                 tauri_invoke("probe_local_llm", &Args { req }).await
+            }
+        }
+    }
+
+    pub async fn list_ai_models(&self, req: &AiModelsRequest) -> Result<AiModelsResponse, String> {
+        match &self.mode {
+            #[cfg(not(feature = "tauri"))]
+            ApiMode::WebRelative => http_post("/api/ai/models", req).await,
+            ApiMode::RemoteHttp(base) => http_post(&join_url(base, "/api/ai/models"), req).await,
+            #[cfg(feature = "tauri")]
+            ApiMode::TauriLocal => {
+                #[derive(Serialize)]
+                struct Args<'a> {
+                    req: &'a AiModelsRequest,
+                }
+                tauri_invoke("list_ai_models", &Args { req }).await
             }
         }
     }

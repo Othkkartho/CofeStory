@@ -14,6 +14,86 @@ pub const DEFAULT_OLLAMA_BASE_URL: &str = "http://localhost:11434/v1";
 /// Default OpenAI-compatible base URL for LM Studio.
 pub const DEFAULT_LMSTUDIO_BASE_URL: &str = "http://localhost:1234/v1";
 
+/// Maximum number of attachments allowed per chat message.
+pub const MAX_AI_ATTACHMENTS_PER_MESSAGE: usize = 5;
+
+/// Maximum raw file size (in bytes) allowed for a single AI attachment (15 MiB).
+pub const MAX_AI_ATTACHMENT_BYTES: usize = 15 * 1024 * 1024;
+
+/// Maximum characters included from a single text file attachment.
+pub const MAX_AI_TEXT_ATTACHMENT_CHARS: usize = 60_000;
+
+/// Reasoning / thinking depth requested for supported AI models.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AiThinkingLevel {
+    #[default]
+    Auto,
+    Off,
+    Low,
+    Medium,
+    High,
+}
+
+impl AiThinkingLevel {
+    pub const fn all() -> [Self; 5] {
+        [Self::Auto, Self::Off, Self::Low, Self::Medium, Self::High]
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Off => "off",
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+        }
+    }
+
+    pub const fn label_ko(self) -> &'static str {
+        match self {
+            Self::Auto => "자동 (모델 기본값)",
+            Self::Off => "끄기 (Off)",
+            Self::Low => "낮음 (Low)",
+            Self::Medium => "보통 (Medium)",
+            Self::High => "높음 (High)",
+        }
+    }
+
+    pub const fn short_label_ko(self) -> &'static str {
+        match self {
+            Self::Auto => "Thinking: 자동",
+            Self::Off => "Thinking: 끄기",
+            Self::Low => "Thinking: 낮음",
+            Self::Medium => "Thinking: 보통",
+            Self::High => "Thinking: 높음",
+        }
+    }
+}
+
+impl fmt::Display for AiThinkingLevel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for AiThinkingLevel {
+    type Err = CoreError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "auto" | "default" | "" => Ok(Self::Auto),
+            "off" | "none" | "disabled" => Ok(Self::Off),
+            "low" | "minimal" => Ok(Self::Low),
+            "medium" | "med" => Ok(Self::Medium),
+            "high" => Ok(Self::High),
+            other => Err(CoreError::InvalidAiThinkingLevel {
+                value: other.to_string(),
+            }),
+        }
+    }
+}
+
 /// Supported LLM providers for the in-app AI assistant.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -118,6 +198,8 @@ pub struct AiRuntimeInfoDto {
 pub struct AiConfigDto {
     pub active_provider: AiProvider,
     pub model: String,
+    #[serde(default)]
+    pub thinking_level: AiThinkingLevel,
     pub local_llm_base_url: String,
     pub local_llm_model: String,
     pub anthropic_model: String,
@@ -175,6 +257,8 @@ pub struct UpdateAiConfigRequest {
     #[serde(default)]
     pub model: Option<String>,
     #[serde(default)]
+    pub thinking_level: Option<AiThinkingLevel>,
+    #[serde(default)]
     pub local_llm_base_url: Option<String>,
     #[serde(default)]
     pub api_key: Option<String>,
@@ -220,11 +304,108 @@ pub enum AiChatRole {
     Assistant,
 }
 
+/// Single model option returned by provider model discovery APIs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AiModelOption {
+    pub id: String,
+    #[serde(default)]
+    pub display_name: Option<String>,
+}
+
+/// Request to fetch available models for a cloud or local LLM provider.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AiModelsRequest {
+    pub provider: AiProvider,
+    #[serde(default)]
+    pub api_key: Option<String>,
+    #[serde(default)]
+    pub base_url: Option<String>,
+}
+
+/// Response returned after querying a provider's available models endpoint.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AiModelsResponse {
+    pub ok: bool,
+    #[serde(default)]
+    pub models: Vec<AiModelOption>,
+    pub message: String,
+}
+
+/// Image or file attachment sent with a user message in the in-app AI assistant.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AiAttachment {
+    pub name: String,
+    pub mime_type: String,
+    #[serde(default)]
+    pub text_content: Option<String>,
+    #[serde(default)]
+    pub data_url: Option<String>,
+    #[serde(default)]
+    pub size_bytes: usize,
+}
+
+impl AiAttachment {
+    pub fn is_image(&self) -> bool {
+        self.mime_type
+            .trim()
+            .to_ascii_lowercase()
+            .starts_with("image/")
+    }
+
+    pub fn is_pdf(&self) -> bool {
+        self.mime_type
+            .trim()
+            .eq_ignore_ascii_case("application/pdf")
+    }
+
+    /// Parses a `data:<mime>;base64,<payload>` URL into `(mime, base64_payload)`.
+    pub fn parse_data_url_base64(&self) -> Option<(&str, &str)> {
+        let raw = self.data_url.as_deref()?.trim();
+        let rest = raw.strip_prefix("data:")?;
+        let (meta, payload) = rest.split_once(',')?;
+        let mime = meta.strip_suffix(";base64")?;
+        if mime.is_empty() || payload.is_empty() {
+            return None;
+        }
+        Some((mime, payload))
+    }
+
+    /// Validates attachment filename, size limit, and payload presence.
+    pub fn validate(&self) -> Result<(), CoreError> {
+        if self.name.trim().is_empty() {
+            return Err(CoreError::InvalidAiAttachment {
+                reason: "attachment name must not be empty".to_string(),
+            });
+        }
+        if self.size_bytes > MAX_AI_ATTACHMENT_BYTES {
+            return Err(CoreError::InvalidAiAttachment {
+                reason: format!(
+                    "attachment '{}' exceeds max size ({} bytes)",
+                    self.name, MAX_AI_ATTACHMENT_BYTES
+                ),
+            });
+        }
+        let has_text = self.text_content.as_deref().is_some_and(|s| !s.is_empty());
+        let has_data = self.parse_data_url_base64().is_some();
+        if !has_text && !has_data {
+            return Err(CoreError::InvalidAiAttachment {
+                reason: format!(
+                    "attachment '{}' must contain text_content or a base64 data_url",
+                    self.name
+                ),
+            });
+        }
+        Ok(())
+    }
+}
+
 /// Single chat turn sent to or returned from the AI assistant.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AiChatMessage {
     pub role: AiChatRole,
     pub content: String,
+    #[serde(default)]
+    pub attachments: Vec<AiAttachment>,
 }
 
 /// Summary of a CofeStory tool action executed during an AI assistant turn.
@@ -244,6 +425,8 @@ pub struct AiChatRequest {
     pub provider: Option<AiProvider>,
     #[serde(default)]
     pub model: Option<String>,
+    #[serde(default)]
+    pub thinking_level: Option<AiThinkingLevel>,
 }
 
 /// Response returned after completing an in-app AI assistant turn (including tool calls).

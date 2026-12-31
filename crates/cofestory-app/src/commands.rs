@@ -2,14 +2,15 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use cofestory_core::{
-    AiChatRequest, AiChatResponse, AiConfigDto, AiProvider, AiRuntimeInfoDto,
-    AiTokenGenerateResponse, Bean, CloudBackendConfig, CreateBeanRequest, CreateCuppingNoteRequest,
-    CreateEquipmentRequest, CreateRecipeRequest, CreateRoasteryRequest, CuppingNote,
-    DbImportRequest, DbImportResultDto, EquipmentItem, EquipmentKind, GoogleDriveAuthStatus,
-    HealthStatus, LocalLlmProbeRequest, LocalLlmProbeResponse, NoteFilter, QuotaOverrideRequest,
-    Recipe, Roastery, SaveGoogleCredentialsRequest, SyncOverviewDto, SyncResultDto, SyncSnapshot,
-    UpdateAiConfigRequest, UpdateBeanRequest, UpdateCuppingNoteRequest, UpdateEquipmentRequest,
-    UpdateRecipeRequest, UpdateRoasteryRequest, UpdateSyncSettingsRequest, UserPreferences,
+    AiChatRequest, AiChatResponse, AiConfigDto, AiModelsRequest, AiModelsResponse, AiProvider,
+    AiRuntimeInfoDto, AiTokenGenerateResponse, Bean, CloudBackendConfig, CreateBeanRequest,
+    CreateCuppingNoteRequest, CreateEquipmentRequest, CreateRecipeRequest, CreateRoasteryRequest,
+    CuppingNote, DbImportRequest, DbImportResultDto, EquipmentItem, EquipmentKind,
+    GoogleDriveAuthStatus, HealthStatus, LocalLlmProbeRequest, LocalLlmProbeResponse, NoteFilter,
+    QuotaOverrideRequest, Recipe, Roastery, SaveGoogleCredentialsRequest, SyncOverviewDto,
+    SyncResultDto, SyncSnapshot, UpdateAiConfigRequest, UpdateBeanRequest,
+    UpdateCuppingNoteRequest, UpdateEquipmentRequest, UpdateRecipeRequest, UpdateRoasteryRequest,
+    UpdateSyncSettingsRequest, UserPreferences,
 };
 use cofestory_storage::{AiService, SqliteRepository, StorageRepository, SyncManager};
 use tauri::State;
@@ -652,6 +653,14 @@ pub async fn probe_local_llm(
         .probe_local_llm(req)
         .await
         .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn list_ai_models(
+    state: State<'_, AppState>,
+    req: AiModelsRequest,
+) -> Result<AiModelsResponse, String> {
+    state.ai.list_models(req).await.map_err(|e| e.to_string())
 }
 
 #[tauri::command]
