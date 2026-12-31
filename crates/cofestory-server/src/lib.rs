@@ -1030,4 +1030,250 @@ mod tests {
         assert!(spec["components"]["securitySchemes"]["bearerAuth"].is_object());
         assert!(spec["paths"]["/api/ai/v1/recipes"].get("post").is_none());
     }
+
+    #[test]
+    fn host_classification_allows_local_and_private_networks_only() {
+        for allowed in [
+            "localhost",
+            "localhost:3000",
+            "sub.localhost",
+            "127.0.0.1:3000",
+            "[::1]:3000",
+            "192.168.0.10:3000",
+            "10.0.0.5:3000",
+            "172.16.0.1:3000",
+            "172.31.255.254:3000",
+            "169.254.1.2:3000",
+            "100.64.1.2:3000",
+            "[fd12::1]:3000",
+            "[fe80::1%eth0]:3000",
+            "[::ffff:192.168.1.5]:3000",
+            "nas:3000",
+            "my-nas.local:3000",
+            "home.lan",
+            "server.home.arpa",
+            "app.internal",
+            "box.localdomain",
+        ] {
+            assert!(
+                routes::is_local_or_private_host_str(allowed),
+                "expected allowed local/private host: {allowed}"
+            );
+        }
+
+        for rejected in [
+            "coffee.example.com",
+            "coffee.example.com:3000",
+            "203.0.113.10:3000",
+            "8.8.8.8:3000",
+            "172.15.0.1:3000",
+            "172.32.0.1:3000",
+            "100.63.0.1:3000",
+            "100.128.0.1:3000",
+            "[2001:db8::1]:3000",
+            "",
+        ] {
+            assert!(
+                !routes::is_local_or_private_host_str(rejected),
+                "expected rejected public/invalid host: {rejected}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn api_mcp_allows_lan_private_http_and_reflects_nas_host() {
+        let repo = Arc::new(SqliteRepository::connect_in_memory().await.unwrap());
+        let secrets = Arc::new(MemorySecretStore::new());
+        let sync = Arc::new(SyncManager::new(
+            Arc::clone(&repo),
+            Arc::clone(&secrets) as Arc<dyn cofestory_storage::SecretStore>,
+            cofestory_storage::GoogleOAuthEndpoints::default(),
+        ));
+        let ai = Arc::new(AiService::new(
+            Arc::clone(&repo),
+            secrets,
+            AiProviderEndpoints::default(),
+        ));
+        let app = build_router_with_security(
+            repo,
+            sync,
+            ai,
+            ServerMode::Web,
+            ServerSecurityOptions {
+                api_token: None,
+                tls_enabled: false,
+                public_url: None,
+                allow_insecure_remote_mcp: false,
+                db_path_display: ":memory:".to_string(),
+                listen_port: 3000,
+            },
+        );
+
+        // Private LAN IPs and local hostnames succeed over HTTP for /mcp and /api/ai/v1/*
+        for host in [
+            "192.168.0.10:3000",
+            "10.0.0.5:3000",
+            "172.16.1.2:3000",
+            "my-nas.local:3000",
+            "nas:3000",
+            "[fd12::1]:3000",
+        ] {
+            let res = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/mcp")
+                        .header(header::HOST, host)
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .body(Body::from(
+                            serde_json::to_vec(&serde_json::json!({
+                                "jsonrpc": "2.0", "id": 1, "method": "initialize",
+                                "params": { "protocolVersion": "2025-03-26" }
+                            }))
+                            .unwrap(),
+                        ))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(res.status(), StatusCode::OK, "POST /mcp failed for {host}");
+
+            let res = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri("/api/ai/v1/recipes")
+                        .header(header::HOST, host)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                res.status(),
+                StatusCode::OK,
+                "GET /api/ai/v1/recipes failed for {host}"
+            );
+        }
+
+        // Public hosts over HTTP remain blocked with 426 Upgrade Required
+        for host in ["coffee.example.com", "203.0.113.10:3000"] {
+            let res = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/mcp")
+                        .header(header::HOST, host)
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .body(Body::from(
+                            serde_json::to_vec(&serde_json::json!({
+                                "jsonrpc": "2.0", "id": 1, "method": "ping"
+                            }))
+                            .unwrap(),
+                        ))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                res.status(),
+                StatusCode::UPGRADE_REQUIRED,
+                "expected 426 for public host {host}"
+            );
+        }
+
+        // /api/ai/config reflects the actual NAS/LAN Host header
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/ai/config")
+                    .header(header::HOST, "192.168.0.10:3000")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let cfg: cofestory_core::AiConfigDto = read_json(res).await;
+        assert_eq!(
+            cfg.runtime.local_mcp_url.as_deref(),
+            Some("http://192.168.0.10:3000/mcp")
+        );
+
+        // /api/openapi.json uses http:// for LAN host when public_url is absent
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/openapi.json")
+                    .header(header::HOST, "192.168.0.10:3000")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let spec: serde_json::Value = read_json(res).await;
+        assert_eq!(spec["servers"][0]["url"], "http://192.168.0.10:3000");
+
+        // Bearer token enforcement still applies on LAN HTTP when configured
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/ai/token/generate")
+                    .header(header::HOST, "192.168.0.10:3000")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let generated: cofestory_core::AiTokenGenerateResponse = read_json(res).await;
+
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/mcp")
+                    .header(header::HOST, "192.168.0.10:3000")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        serde_json::to_vec(&serde_json::json!({
+                            "jsonrpc": "2.0", "id": 1, "method": "ping"
+                        }))
+                        .unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/mcp")
+                    .header(header::HOST, "192.168.0.10:3000")
+                    .header(header::AUTHORIZATION, format!("Bearer {}", generated.token))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        serde_json::to_vec(&serde_json::json!({
+                            "jsonrpc": "2.0", "id": 1, "method": "ping"
+                        }))
+                        .unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+    }
 }

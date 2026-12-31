@@ -214,9 +214,9 @@ CofeStoryProject/
 | `POST` / `DELETE` | `/api/ai/token/generate`, `/api/ai/token` | 원격 AI/MCP Bearer 토큰 발급(1회 반환) 및 삭제 |
 | `POST` | `/api/ai/local-llm/probe` | 로컬 LLM(Ollama/LM Studio/OpenAI 호환) 연결 테스트 및 모델 목록 조회 |
 | `POST` | `/api/ai/chat` | 앱 내 AI 어시스턴트 대화 실행 (도구 호출 포함) |
-| `POST` / `GET` / `DELETE` | `/mcp` | Streamable HTTP MCP JSON-RPC 2.0 엔드포인트 (원격 HTTPS 필수, Bearer 인증, `2025-03-26`·`2024-11-05`) |
+| `POST` / `GET` / `DELETE` | `/mcp` | Streamable HTTP MCP JSON-RPC 2.0 엔드포인트 (`localhost`·내부망 HTTP 허용, 공개 원격 접속은 HTTPS 필수, Bearer 인증, `2025-03-26`·`2024-11-05`) |
 | `GET` | `/api/openapi.json` | OpenAPI 3.1.0 스펙 (ChatGPT Custom GPT Actions·외부 REST용, `/api/ai/v1/*` 대상) |
-| `GET` / `POST` / `PUT` | `/api/ai/v1/{recipes,beans,equipment,notes,roasteries}` | AI 전용 REST API (HTTPS + Bearer + `read_only` 적용, **DELETE 미제공**) |
+| `GET` / `POST` / `PUT` | `/api/ai/v1/{recipes,beans,equipment,notes,roasteries}` | AI 전용 REST API (`localhost`·내부망 HTTP 허용, 공개 원격 접속은 HTTPS 필수 + Bearer + `read_only` 적용, **DELETE 미제공**) |
 
 > 참고: 무손실 원본 원두 이미지가 포함된 백업 JSON(`2.8 MiB+`) 및 대용량 요청을 수용하기 위해 HTTP 본문 제한(`DefaultBodyLimit`)을 **`64 MiB`**로 설정합니다.
 
@@ -231,7 +231,7 @@ CofeStoryProject/
    * **로컬 루프백 MCP HTTP 브리지 (`127.0.0.1:<port>`, 기본 `37210`)**: 데스크톱 앱(`cofestory-app`) 내 토글 가능한 HTTP MCP + OpenAPI 브리지로 PC 외부로 노출되지 않습니다.
    * **로컬 LLM (OpenAI 호환)**: Ollama(`http://localhost:11434/v1`), LM Studio(`http://localhost:1234/v1`), Open WebUI 등 연결 테스트/모델 목록 조회 및 도구 호출 미지원 모델용 데이터 요약 폴백을 지원합니다.
 2. **외부 클라우드 AI 클라이언트** (Claude, ChatGPT, Gemini):
-   * `POST /mcp` (Streamable HTTP, `Mcp-Session-Id` 지원, 원격 접속 시 HTTPS 필수 — 자체 `rustls` TLS 또는 `X-Forwarded-Proto: https` 리버스 프록시), `GET /api/openapi.json`, `/api/ai/v1/*`를 통해 연동하며 Bearer 토큰(`COFESTORY_API_TOKEN` 또는 보안 저장소 발급 토큰)으로 인증합니다.
+   * `POST /mcp` (Streamable HTTP, `Mcp-Session-Id` 지원, `localhost`·내부망 사설 IP/`.local`/단일 라벨 호스트명은 HTTP 허용, 공개 도메인·공인 IP 원격 접속 시 HTTPS 필수 — 자체 `rustls` TLS 또는 `X-Forwarded-Proto: https` 리버스 프록시; `X-Forwarded-Host`는 스푸핑 방지를 위해 신뢰하지 않음), `GET /api/openapi.json`, `/api/ai/v1/*`를 통해 연동하며 Bearer 토큰(`COFESTORY_API_TOKEN` 또는 보안 저장소 발급 토큰)으로 인증합니다.
 3. **권한 정책**:
    * **조회·생성·수정**만 지원하며 **삭제 도구 및 DELETE 엔드포인트는 제공하지 않습니다.**
    * 전역 **`읽기 전용 모드`** 토글이 SQLite에 저장되며 MCP·OpenAPI/AI-v1·앱 내 어시스턴트 전반에 실시간으로 적용됩니다.

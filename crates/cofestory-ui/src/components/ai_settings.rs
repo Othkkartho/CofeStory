@@ -1,12 +1,15 @@
 use cofestory_core::{
     AiConfigDto, AiProvider, DEFAULT_LMSTUDIO_BASE_URL, DEFAULT_LOCAL_MCP_PORT,
     DEFAULT_OLLAMA_BASE_URL, LocalLlmProbeRequest, LocalLlmProbeResponse, UpdateAiConfigRequest,
-    UserPreferences, build_http_mcp_snippet, build_stdio_mcp_snippet,
-    normalize_https_remote_origin, normalize_local_llm_base_url, validate_local_mcp_port,
+    UserPreferences, build_http_mcp_snippet, build_mcp_remote_bridge_snippet,
+    build_stdio_mcp_snippet, normalize_https_remote_origin, normalize_local_llm_base_url,
+    validate_local_mcp_port,
 };
 use leptos::prelude::*;
 
-use crate::api::{ApiClient, copy_text_to_clipboard, derive_https_remote_origin};
+use crate::api::{
+    ApiClient, copy_text_to_clipboard, derive_https_remote_origin, derive_pc_mcp_url,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SettingsTab {
@@ -493,19 +496,31 @@ pub fn AiSettingsSection(
                         let cfg = ai_config.get();
                         let is_desktop = cfg.as_ref().is_some_and(|c| c.runtime.is_desktop_app);
                         let running = cfg.as_ref().is_some_and(|c| c.runtime.local_mcp_running);
-                        let mcp_url = cfg
-                            .as_ref()
-                            .and_then(|c| c.runtime.local_mcp_url.clone())
-                            .unwrap_or_else(|| format!("http://127.0.0.1:{}/mcp", port_input.get()));
+                        let mcp_url = derive_pc_mcp_url(
+                            &api.get(),
+                            cfg.as_ref().and_then(|c| c.runtime.local_mcp_url.as_deref()),
+                            &port_input.get(),
+                        );
                         let mcp_err = cfg.as_ref().and_then(|c| c.runtime.local_mcp_error.clone());
                         let mcp_url_copy = mcp_url.clone();
+                        let (bridge_title, bridge_hint) = if is_desktop {
+                            (
+                                "로컬 MCP HTTP 브리지 (127.0.0.1 전용)",
+                                "PC 외부로 노출되지 않습니다. HTTP MCP를 지원하는 로컬 클라이언트 연결에 사용하세요.",
+                            )
+                        } else {
+                            (
+                                "로컬 · 내부망 MCP HTTP 엔드포인트",
+                                "localhost 및 내부망(192.168.x.x · 10.x.x.x · 172.16~31.x.x · .local 등)에서 HTTP로 바로 연결할 수 있습니다.",
+                            )
+                        };
 
                         view! {
                             <div class="ai-bridge-bar stack" style="gap: 0.5rem;">
                                 <div class="row-between" style="flex-wrap: wrap; gap: 0.5rem;">
                                     <div class="stack" style="gap: 0.1rem;">
-                                        <strong style="font-size: 0.9rem;">"로컬 MCP HTTP 브리지 (127.0.0.1 전용)"</strong>
-                                        <span class="hint">"PC 외부로 노출되지 않습니다. HTTP MCP를 지원하는 로컬 클라이언트 연결에 사용하세요."</span>
+                                        <strong style="font-size: 0.9rem;">{bridge_title}</strong>
+                                        <span class="hint">{bridge_hint}</span>
                                     </div>
                                     {if is_desktop {
                                         view! {
@@ -593,35 +608,53 @@ pub fn AiSettingsSection(
                             .map(|c| c.runtime.db_path.as_str())
                             .filter(|s| !s.is_empty())
                             .unwrap_or("./data/cofestory.db");
-                        let mcp_url = cfg
+                        let is_desktop = cfg.as_ref().is_some_and(|c| c.runtime.is_desktop_app);
+                        let has_token = cfg
                             .as_ref()
-                            .and_then(|c| c.runtime.local_mcp_url.clone())
-                            .unwrap_or_else(|| format!("http://127.0.0.1:{}/mcp", port_input.get()));
+                            .is_some_and(|c| c.runtime.has_remote_api_token);
+                        let include_auth = !is_desktop && has_token;
+                        let mcp_url = derive_pc_mcp_url(
+                            &api.get(),
+                            cfg.as_ref().and_then(|c| c.runtime.local_mcp_url.as_deref()),
+                            &port_input.get(),
+                        );
                         let openapi_url = format!("{}/api/openapi.json", mcp_url.trim_end_matches("/mcp"));
 
                         let (title, hint, snippet, copy_msg) = match local_client.get() {
-                            LocalClient::ClaudeDesktop => (
+                            LocalClient::ClaudeDesktop if is_desktop => (
                                 "Claude Desktop — MCP (stdio)",
                                 "claude_desktop_config.json 파일에 아래 설정을 붙여넣고 앱을 다시 시작하세요.",
                                 build_stdio_mcp_snippet(exe, db),
                                 "Claude Desktop MCP 설정을 복사했습니다.",
                             ),
-                            LocalClient::ChatGptDesktop => (
+                            LocalClient::ClaudeDesktop => (
+                                "Claude Desktop — MCP (내부망 HTTP 브리지)",
+                                "PC의 claude_desktop_config.json에 추가하고 앱을 다시 시작하세요. (Node.js 필요)",
+                                build_mcp_remote_bridge_snippet(&mcp_url, has_token),
+                                "Claude Desktop MCP 설정을 복사했습니다.",
+                            ),
+                            LocalClient::ChatGptDesktop if is_desktop => (
                                 "ChatGPT Desktop — MCP (stdio)",
                                 "ChatGPT Desktop의 MCP 설정에 아래 JSON을 추가하거나, 로컬 브리지를 켜서 OpenAPI 스펙을 연결하세요.",
                                 build_stdio_mcp_snippet(exe, db),
                                 "ChatGPT Desktop MCP 설정을 복사했습니다.",
                             ),
+                            LocalClient::ChatGptDesktop => (
+                                "ChatGPT Desktop — MCP (내부망 HTTP 브리지)",
+                                "PC의 ChatGPT Desktop MCP 설정에 추가하거나 OpenAPI 스펙 URL을 연결하세요.",
+                                build_mcp_remote_bridge_snippet(&mcp_url, has_token),
+                                "ChatGPT Desktop MCP 설정을 복사했습니다.",
+                            ),
                             LocalClient::GeminiCli => (
                                 "Gemini CLI — MCP (HTTP / stdio)",
                                 "~/.gemini/settings.json에 추가하세요. 로컬 MCP 브리지가 꺼져 있다면 stdio 방식을 사용할 수 있습니다.",
-                                build_http_mcp_snippet(&mcp_url, "httpUrl", false),
+                                build_http_mcp_snippet(&mcp_url, "httpUrl", include_auth),
                                 "Gemini CLI MCP 설정을 복사했습니다.",
                             ),
                             LocalClient::Antigravity => (
                                 "Antigravity — MCP (HTTP)",
                                 "Antigravity MCP 설정 파일(mcp_config.json)에 아래 내용을 추가하세요.",
-                                build_http_mcp_snippet(&mcp_url, "serverUrl", false),
+                                build_http_mcp_snippet(&mcp_url, "serverUrl", include_auth),
                                 "Antigravity MCP 설정을 복사했습니다.",
                             ),
                             LocalClient::LocalLlm => (
@@ -629,12 +662,11 @@ pub fn AiSettingsSection(
                                 "LM Studio의 mcp.json에 붙여넣거나 Open WebUI 도구 서버에 OpenAPI URL을 등록하세요.",
                                 format!(
                                     "{}\n\n// Open WebUI OpenAPI URL:\n// {openapi_url}",
-                                    build_http_mcp_snippet(&mcp_url, "url", false)
+                                    build_http_mcp_snippet(&mcp_url, "url", include_auth)
                                 ),
                                 "로컬 LLM MCP 설정을 복사했습니다.",
                             ),
                         };
-                        let is_desktop = cfg.as_ref().is_some_and(|c| c.runtime.is_desktop_app);
                         let running = cfg.as_ref().is_some_and(|c| c.runtime.local_mcp_running);
                         let uses_http = matches!(
                             local_client.get(),
@@ -656,6 +688,9 @@ pub fn AiSettingsSection(
                                     </button>
                                 </div>
                                 <span class="hint">{hint}</span>
+                                {include_auth.then(|| view! {
+                                    <span class="hint">"Bearer 토큰이 설정되어 있습니다. <YOUR_COFESTORY_API_TOKEN> 자리에 '외부 클라이언트' 탭에서 발급한 토큰 또는 COFESTORY_API_TOKEN 값을 입력하세요."</span>
+                                })}
                                 {needs_bridge_hint.then(|| view! {
                                     <span class="hint-warn">"연결하기 전에 위 '로컬 MCP HTTP 브리지' 스위치를 먼저 켜 주세요."</span>
                                 })}
