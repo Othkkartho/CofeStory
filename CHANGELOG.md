@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.3] - 2027-01-01
+
+### Added
+- **Grinder Click ↔ Micron Calibration & Interactive Detail View (`기물 관리`)**:
+  - Added optional `grinder_calibration` (`max_clicks` + 3 `(click, micron)` anchor points) to `EquipmentItem` (SQLite migration `0013_v0_4_3_grinder_calibration.sql`).
+  - Uses piecewise linear interpolation/extrapolation across the 3 anchor points to convert clicks (`0..=max_clicks`) ↔ microns bidirectionally.
+  - Added a **"자세히 보기"** modal on grinder cards with a live click slider/input and micron input (no static table). Uncalibrated grinders still save cleanly and show `—` for microns.
+- **Per-Category Field Editor for Recipes (`레시피`)**:
+  - Added `RecipeFieldConfig` to `UserPreferences` (persisted in SQLite) and placed a category-scoped **"필드 편집"** button inside each of the 4 collapsible categories (`기물 · 물 추천`, `기본 추출 조건`, `차수별 추출 · 타임라인`, `메모`).
+
+### Fixed
+- **Hidden Fields Strictly Obeyed While Preserving DB Values (`원두 관리` · `레시피`)**: removed `|| !field.is_empty()` overrides so fields turned off in `필드 편집` stay hidden in both edit forms and detail views even when they have values. Existing values remain intact in SQLite and reappear when the field is turned back on.
+- **Per-Category Field Editor for Beans (`원두 관리`)**: replaced the single bottom `필드 편집` button with category-scoped **"필드 편집"** buttons under each of the 4 categories (`생두 · 산지 정보`, `로스팅 정보`, `원두 품질 지표`, `설명 · 메모`), with category-scoped **"이 분류 기본값 복원"**.
+- **Decimal (`.5`) Typing in Brewing Notes (`브루잉 노트`)**: enhanced `DecimalInput` with `step_units`, string `id`, and `aria_describedby`, and replaced raw `<input type="number" step="0.5" | step="0.1">` fields for water temperature, overall score, 5 standard taste scores, and 8 CoE scores so `.5` and decimal values can be typed directly without WebView2/Chromium clearing them.
+
 ## [0.4.2] - 2026-12-31
 
 ### Fixed

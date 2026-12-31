@@ -164,7 +164,10 @@ CofeStoryProject/
 
 ### 3.3 기물(`EquipmentItem`), 원두(`Bean`) 및 로스팅 업체(`Roastery`) 관리
 
-* **`EquipmentItem`**: `kind`(`grinder`, `dripper`, `filter`), `name`, `is_switch`(스위치 드리퍼 여부), `dripper_shape`(`cone` / `flat_bottom` / `hybrid`, 선택), `filter_shape`(`cone` / `flat_bottom`, 선택), `memo`, `is_deleted`.
+* **`EquipmentItem`**: `kind`(`grinder`, `dripper`, `filter`), `name`, `is_switch`(스위치 드리퍼 여부), `dripper_shape`(`cone` / `flat_bottom` / `hybrid`, 선택), `filter_shape`(`cone` / `flat_bottom`, 선택), `grinder_calibration`(그라인더 전용 선택 항목: `max_clicks` + 3개 `(click, micron)` 기준점, SQLite `grinder_calibration_json` 컬럼 `0013_v0_4_3_grinder_calibration.sql`), `memo`, `is_deleted`.
+  * 그라인더 카드의 **`자세히 보기`** 모달은 정적 표 대신 슬라이더/숫자 입력 기반 **양방향 클릭 ↔ 마이크론 변환기**를 제공합니다. 3개 기준점 구간별 선형 보간/외삽으로 클릭→마이크론 및 마이크론→클릭(가장 가까운 정수 클릭과 소수점 근사 클릭)을 계산하며, 캘리브레이션이 없으면 마이크론만 `—`로 표시하고 저장은 정상 동작합니다.
+  * `BeanFieldConfig`·`RecipeFieldConfig` 기반 **`필드 편집`** 버튼은 각 분류(`생두 · 산지 정보`, `로스팅 정보`, `원두 품질 지표`, `설명 · 메모` / `기물 · 물 추천`, `기본 추출 조건`, `차수별 추출 · 타임라인`, `메모`) 하단에 개별 배치되어 해당 분류의 항목만 편집·기본값 복원할 수 있습니다. 숨김 처리한 필드는 값이 있어도 입력 폼·상세 모달에서 즉시 숨겨지며, 기존 DB 값은 유지되어 다시 켜면 복원됩니다.
+  * 브루잉 노트의 소수점 입력 필드(물 온도, 종합 점수, 기본 5항목 및 CoE 8항목 점수, 추출 변수)는 `DecimalInput`(`type="text" inputmode="decimal"`, `step_units` 지원)을 사용해 `.5` 등 소수점 직접 입력과 증감 버튼 조작을 모두 안정적으로 지원합니다.
   * 레시피·커피 노트 작성 시 입력한 새 기물명은 대소문자 구분 없이 중복을 피해 자동 등록됩니다.
   * 기물 관리에서 이름, 드리퍼 형태, 필터 형태로 검색/필터할 수 있습니다.
   * 드리퍼에 형태가 지정되어 있으면 필터 `ComboBox`에는 호환 필터만 표시됩니다(`cone` → `cone`, `flat_bottom` → `flat_bottom`, `hybrid` → `cone` & `flat_bottom`).
