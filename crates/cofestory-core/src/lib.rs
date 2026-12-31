@@ -25,7 +25,10 @@ pub use equipment::{
     UpdateEquipmentRequest,
 };
 pub use error::CoreError;
-pub use preferences::{BeanFieldConfig, BeanFilterState, UserPreferences};
+pub use preferences::{
+    BeanFieldConfig, BeanFilterState, BeanSortBy, RecipeFilterState, RecipeSortBy, UserPreferences,
+    reorder_custom_ids, sort_beans, sort_recipes,
+};
 pub use recipe::{
     BrewPhase, BrewPhaseSegment, BrewStyle, BrewTimerPlan, CreateRecipeRequest, GrindSpec,
     PourMethod, PourSchedulePoint, PourStep, Recipe, SwitchInterval, SwitchPreAlert, SwitchState,
@@ -1580,5 +1583,151 @@ mod tests {
             AiProvider::Anthropic
         );
         assert_eq!("chatgpt".parse::<AiProvider>().unwrap(), AiProvider::OpenAi);
+    }
+
+    #[test]
+    fn v030_recipe_and_bean_sorting_custom_reorder_and_legacy_prefs() {
+        let t1 = sample_time();
+        let t2 = t1 + Duration::minutes(10);
+        let t3 = t1 + Duration::minutes(20);
+
+        let make_recipe = |name: &str, created: DateTime<Utc>, updated: DateTime<Utc>| {
+            let mut r = Recipe::from_create_request(
+                CreateRecipeRequest {
+                    name: name.to_string(),
+                    grinder: None,
+                    dripper: "V60".to_string(),
+                    filter: None,
+                    brew_style: BrewStyle::Hot,
+                    ice_g: None,
+                    is_switch_dripper: false,
+                    grind: GrindSpec::default(),
+                    water_temp_min_c: Some(92.0),
+                    water_temp_max_c: None,
+                    ref_coffee_g: 15.0,
+                    ref_yield_g: None,
+                    ref_yield_max_g: None,
+                    total_time_min_sec: None,
+                    total_time_max_sec: None,
+                    pours: vec![simple_pour(1, 240.0, 150)],
+                    description: None,
+                    water_recommendation: None,
+                    memo: None,
+                },
+                created,
+            )
+            .unwrap();
+            r.updated_at = updated;
+            r
+        };
+
+        let r_b = make_recipe("beta", t1, t3);
+        let r_a = make_recipe("Alpha", t2, t1);
+        let r_c = make_recipe("gamma", t3, t2);
+        let base_recipes = vec![r_b.clone(), r_a.clone(), r_c.clone()];
+
+        let check_r = |sort: RecipeSortBy, custom: &[uuid::Uuid]| -> Vec<String> {
+            let mut v = base_recipes.clone();
+            sort_recipes(&mut v, sort, custom);
+            v.into_iter().map(|r| r.name).collect()
+        };
+
+        assert_eq!(
+            check_r(RecipeSortBy::NameAsc, &[]),
+            vec!["Alpha", "beta", "gamma"]
+        );
+        assert_eq!(
+            check_r(RecipeSortBy::NameDesc, &[]),
+            vec!["gamma", "beta", "Alpha"]
+        );
+        assert_eq!(
+            check_r(RecipeSortBy::CreatedAtDesc, &[]),
+            vec!["gamma", "Alpha", "beta"]
+        );
+        assert_eq!(
+            check_r(RecipeSortBy::CreatedAtAsc, &[]),
+            vec!["beta", "Alpha", "gamma"]
+        );
+        assert_eq!(
+            check_r(RecipeSortBy::UpdatedAtDesc, &[]),
+            vec!["beta", "gamma", "Alpha"]
+        );
+        assert_eq!(
+            check_r(RecipeSortBy::UpdatedAtAsc, &[]),
+            vec!["Alpha", "gamma", "beta"]
+        );
+        assert_eq!(
+            check_r(RecipeSortBy::Custom, &[r_c.id, r_a.id]),
+            vec!["gamma", "Alpha", "beta"]
+        );
+
+        let reordered =
+            reorder_custom_ids(&[r_c.id, r_b.id], &[r_c.id, r_a.id, r_b.id], r_b.id, true);
+        assert_eq!(reordered, vec![r_b.id, r_a.id, r_c.id]);
+        // Moving the already-first visible item up is a no-op.
+        assert_eq!(
+            reorder_custom_ids(&[r_b.id, r_c.id], &reordered, r_b.id, true),
+            reordered
+        );
+
+        let make_bean = |name: &str, roast_date: Option<&str>, created: DateTime<Utc>| {
+            Bean::from_create_request(
+                CreateBeanRequest {
+                    name: name.to_string(),
+                    roast_date: roast_date.map(str::to_string),
+                    ..CreateBeanRequest::default()
+                },
+                created,
+            )
+            .unwrap()
+        };
+        let b_old = make_bean("Kenya", Some("2026-12-01"), t1);
+        let b_new = make_bean("Ethiopia", Some("2026-12-20"), t2);
+        let b_none = make_bean("Panama", None, t3);
+        let base_beans = vec![b_old.clone(), b_new.clone(), b_none.clone()];
+
+        let check_b = |sort: BeanSortBy, custom: &[uuid::Uuid]| -> Vec<String> {
+            let mut v = base_beans.clone();
+            sort_beans(&mut v, sort, custom);
+            v.into_iter().map(|b| b.name).collect()
+        };
+
+        assert_eq!(
+            check_b(BeanSortBy::RoastDateDesc, &[]),
+            vec!["Ethiopia", "Kenya", "Panama"]
+        );
+        assert_eq!(
+            check_b(BeanSortBy::RoastDateAsc, &[]),
+            vec!["Kenya", "Ethiopia", "Panama"]
+        );
+        assert_eq!(
+            check_b(BeanSortBy::CreatedAtDesc, &[]),
+            vec!["Panama", "Ethiopia", "Kenya"]
+        );
+        assert_eq!(
+            check_b(BeanSortBy::CreatedAtAsc, &[]),
+            vec!["Kenya", "Ethiopia", "Panama"]
+        );
+        assert_eq!(
+            check_b(BeanSortBy::NameAsc, &[]),
+            vec!["Ethiopia", "Kenya", "Panama"]
+        );
+        assert_eq!(
+            check_b(BeanSortBy::NameDesc, &[]),
+            vec!["Panama", "Kenya", "Ethiopia"]
+        );
+        assert_eq!(
+            check_b(BeanSortBy::Custom, &[b_old.id, b_none.id, b_new.id]),
+            vec!["Kenya", "Panama", "Ethiopia"]
+        );
+
+        let legacy_json =
+            r#"{"bean_fields":{},"bean_filter":{"list_filter":"all","search_q":"Kenya"}}"#;
+        let parsed: UserPreferences = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(parsed.bean_filter.list_filter, "all");
+        assert_eq!(parsed.bean_filter.search_q, "Kenya");
+        assert_eq!(parsed.bean_filter.sort_by, BeanSortBy::RoastDateDesc);
+        assert!(parsed.bean_filter.custom_order.is_empty());
+        assert_eq!(parsed.recipe_filter.sort_by, RecipeSortBy::CreatedAtDesc);
     }
 }
