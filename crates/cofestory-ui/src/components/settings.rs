@@ -1,7 +1,7 @@
 use cofestory_core::{
     CloudBackendConfig, DbImportMode, DbImportRequest, DbImportResultDto, DbSnapshotCounts,
     HealthStatus, QuotaOverrideRequest, SaveGoogleCredentialsRequest, ScoreSystem, SyncOverviewDto,
-    SyncResultDto, SyncSnapshot, SyncTriggerMode, UpdateSyncSettingsRequest,
+    SyncResultDto, SyncSnapshot, SyncTriggerMode, UpdateSyncSettingsRequest, UserPreferences,
 };
 use leptos::prelude::*;
 
@@ -9,6 +9,7 @@ use crate::api::{
     ApiClient, SaveJsonOutcome, apply_theme_preference, read_remote_url, read_theme_preference,
     save_json_file, write_default_score_system, write_remote_url,
 };
+use crate::components::ai_settings::AiSettingsSection;
 use crate::components::confirm_dialog::ConfirmDialog;
 
 #[component]
@@ -17,6 +18,8 @@ pub fn SettingsView(
     health: RwSignal<Option<HealthStatus>>,
     db_counts: Signal<DbSnapshotCounts>,
     default_score_system: RwSignal<ScoreSystem>,
+    user_prefs: RwSignal<UserPreferences>,
+    on_open_ai_assistant: Callback<()>,
     on_mode_changed: Callback<()>,
     on_notify: Callback<(String, bool)>,
 ) -> impl IntoView {
@@ -1175,6 +1178,14 @@ pub fn SettingsView(
                     </form>
                 </div>
             </details>
+
+            // Clean, tabbed AI integration (PC local clients, External cloud clients, In-app assistant)
+            <AiSettingsSection
+                api=api
+                user_prefs=user_prefs
+                on_open_ai_assistant=on_open_ai_assistant
+                on_notify=on_notify
+            />
 
             // Quota Override Warning Native Dialog
             <dialog
