@@ -401,12 +401,22 @@ pub struct AiKeyQuery {
     pub provider: String,
 }
 
-fn build_server_runtime_info(state: &AppState) -> AiRuntimeInfoDto {
+fn build_server_runtime_info(state: &AppState, headers: &HeaderMap) -> AiRuntimeInfoDto {
     let executable_path = std::env::current_exe()
         .map(|p| p.display().to_string())
         .unwrap_or_else(|_| "cofestory-server".to_string());
-    let scheme = if state.tls_enabled { "https" } else { "http" };
-    let local_mcp_url = format!("{scheme}://127.0.0.1:{}/mcp", state.listen_port);
+    let scheme = if is_https_request(headers, state.tls_enabled) {
+        "https"
+    } else {
+        "http"
+    };
+    let local_mcp_url = headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|host| format!("{scheme}://{host}/mcp"))
+        .unwrap_or_else(|| format!("{scheme}://127.0.0.1:{}/mcp", state.listen_port));
     let remote_token_from_env = state
         .api_token_env
         .as_deref()
@@ -426,39 +436,46 @@ fn build_server_runtime_info(state: &AppState) -> AiRuntimeInfoDto {
     }
 }
 
-pub async fn get_ai_config(State(state): State<AppState>) -> Result<Json<AiConfigDto>, ApiError> {
-    let rt = build_server_runtime_info(&state);
+pub async fn get_ai_config(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<AiConfigDto>, ApiError> {
+    let rt = build_server_runtime_info(&state, &headers);
     Ok(Json(state.ai.get_config(rt).await?))
 }
 
 pub async fn update_ai_config(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Json(req): Json<UpdateAiConfigRequest>,
 ) -> Result<Json<AiConfigDto>, ApiError> {
-    let rt = build_server_runtime_info(&state);
+    let rt = build_server_runtime_info(&state, &headers);
     Ok(Json(state.ai.update_config(req, rt).await?))
 }
 
 pub async fn delete_ai_key(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Query(query): Query<AiKeyQuery>,
 ) -> Result<Json<AiConfigDto>, ApiError> {
     let provider: AiProvider = query.provider.parse()?;
-    let rt = build_server_runtime_info(&state);
+    let rt = build_server_runtime_info(&state, &headers);
     Ok(Json(state.ai.delete_api_key(provider, rt).await?))
 }
 
 pub async fn generate_ai_remote_token(
     State(state): State<AppState>,
+    headers: HeaderMap,
 ) -> Result<Json<AiTokenGenerateResponse>, ApiError> {
-    let rt = build_server_runtime_info(&state);
+    let rt = build_server_runtime_info(&state, &headers);
     Ok(Json(state.ai.generate_remote_api_token(rt).await?))
 }
 
 pub async fn delete_ai_remote_token(
     State(state): State<AppState>,
+    headers: HeaderMap,
 ) -> Result<Json<AiConfigDto>, ApiError> {
-    let rt = build_server_runtime_info(&state);
+    let rt = build_server_runtime_info(&state, &headers);
     Ok(Json(state.ai.delete_remote_api_token(rt).await?))
 }
 
@@ -514,36 +531,96 @@ pub fn is_https_request(headers: &HeaderMap, tls_enabled: bool) -> bool {
     false
 }
 
-/// Returns `true` when `Host` is absent (in-process tests) or targets a loopback interface.
-pub fn is_loopback_host(headers: &HeaderMap) -> bool {
-    let Some(raw) = headers.get(header::HOST).and_then(|v| v.to_str().ok()) else {
-        return true;
-    };
+fn extract_host_only(raw: &str) -> &str {
     let trimmed = raw.trim();
     let host_only = if let Some(rest) = trimmed.strip_prefix('[') {
-        rest.split(']').next().unwrap_or("")
+        let inside = rest.split(']').next().unwrap_or("");
+        inside.split('%').next().unwrap_or("")
     } else if trimmed.matches(':').count() == 1 {
         trimmed.split(':').next().unwrap_or("")
     } else {
         trimmed
     };
+    host_only.trim_end_matches('.')
+}
+
+fn is_private_or_local_ipv4(v4: std::net::Ipv4Addr) -> bool {
+    let octets = v4.octets();
+    v4.is_loopback()
+        || v4.is_private()
+        || v4.is_link_local()
+        // RFC 6598 CGNAT / Tailscale (100.64.0.0/10)
+        || (octets[0] == 100 && (octets[1] & 0b1100_0000) == 64)
+}
+
+/// Returns `true` when `raw_host` targets a loopback, RFC 1918 / link-local / CGNAT / ULA
+/// private IP address, or an internal/mDNS hostname (single-label or local domain suffix).
+pub fn is_local_or_private_host_str(raw_host: &str) -> bool {
+    let host = extract_host_only(raw_host);
+    if host.is_empty() {
+        return false;
+    }
+    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        return match ip {
+            std::net::IpAddr::V4(v4) => is_private_or_local_ipv4(v4),
+            std::net::IpAddr::V6(v6) => {
+                v6.is_loopback()
+                    || (v6.segments()[0] & 0xfe00) == 0xfc00
+                    || (v6.segments()[0] & 0xffc0) == 0xfe80
+                    || v6.to_ipv4_mapped().is_some_and(is_private_or_local_ipv4)
+            }
+        };
+    }
+    let lower = host.to_ascii_lowercase();
+    if lower.chars().any(char::is_whitespace) || lower.contains('/') {
+        return false;
+    }
+    lower == "localhost"
+        || lower.ends_with(".localhost")
+        || !lower.contains('.')
+        || [
+            ".local",
+            ".lan",
+            ".home",
+            ".home.arpa",
+            ".internal",
+            ".localdomain",
+        ]
+        .iter()
+        .any(|suffix| lower.ends_with(suffix))
+}
+
+/// Returns `true` when `Host` is absent (in-process tests) or targets a loopback interface.
+pub fn is_loopback_host(headers: &HeaderMap) -> bool {
+    let Some(raw) = headers.get(header::HOST).and_then(|v| v.to_str().ok()) else {
+        return true;
+    };
     matches!(
-        host_only.to_ascii_lowercase().as_str(),
+        extract_host_only(raw).to_ascii_lowercase().as_str(),
         "localhost" | "127.0.0.1" | "::1"
     )
+}
+
+/// Returns `true` when `Host` is absent (in-process tests) or targets a loopback or private/internal network host.
+/// Intentionally ignores `X-Forwarded-Host` so external clients cannot spoof a private host header through a proxy.
+pub fn is_local_or_private_host(headers: &HeaderMap) -> bool {
+    let Some(raw) = headers.get(header::HOST).and_then(|v| v.to_str().ok()) else {
+        return true;
+    };
+    is_local_or_private_host_str(raw)
 }
 
 #[allow(clippy::result_large_err)]
 fn verify_ai_endpoint_security(state: &AppState, headers: &HeaderMap) -> Result<bool, Response> {
     let is_https = is_https_request(headers, state.tls_enabled);
-    if !state.allow_insecure_remote_mcp && !is_loopback_host(headers) && !is_https {
+    if !state.allow_insecure_remote_mcp && !is_local_or_private_host(headers) && !is_https {
         return Err((
             StatusCode::UPGRADE_REQUIRED,
             Json(serde_json::json!({
                 "jsonrpc": "2.0",
                 "error": {
                     "code": -32002,
-                    "message": "Remote AI/MCP endpoint requires HTTPS. Configure TLS (COFESTORY_TLS_CERT_PATH / COFESTORY_TLS_KEY_PATH) or terminate HTTPS at a reverse proxy forwarding X-Forwarded-Proto: https."
+                    "message": "Public remote AI/MCP endpoints require HTTPS. Localhost and private LAN hosts are allowed over HTTP. For public access, configure TLS (COFESTORY_TLS_CERT_PATH / COFESTORY_TLS_KEY_PATH) or terminate HTTPS at a reverse proxy forwarding X-Forwarded-Proto: https."
                 }
             })),
         )
@@ -667,11 +744,12 @@ pub async fn openapi_spec(
         .get(header::HOST)
         .and_then(|v| v.to_str().ok())
         .unwrap_or("localhost:3000");
-    let scheme = if is_loopback_host(&headers) && !is_https_request(&headers, state.tls_enabled) {
-        "http"
-    } else {
-        "https"
-    };
+    let scheme =
+        if is_local_or_private_host(&headers) && !is_https_request(&headers, state.tls_enabled) {
+            "http"
+        } else {
+            "https"
+        };
     Json(build_openapi_spec(
         &format!("{scheme}://{host}"),
         read_only,
