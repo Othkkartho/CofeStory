@@ -8,10 +8,11 @@ use cofestory_core::{
     Bean, BeanType, BlendComponent, BrewStyle, CreateBeanRequest, CreateCuppingNoteRequest,
     CreateEquipmentRequest, CreateRecipeRequest, CreateRoasteryRequest, CuppingNote, CuppingScores,
     DbImportMode, DbImportRequest, DbImportResultDto, DripperShape, EquipmentItem, EquipmentKind,
-    FilterShape, GrindSpec, NoteFilter, NoteSortBy, PourStep, Recipe, RoastLevel, Roastery,
-    SyncQuotaState, SyncSettings, SyncSnapshot, SyncTriggerMode, UpdateBeanRequest,
-    UpdateCuppingNoteRequest, UpdateEquipmentRequest, UpdateRecipeRequest, UpdateRoasteryRequest,
-    UserPreferences, WaterRecommendation, WaterRecommendationKind, merge_lww,
+    FilterShape, GrindSpec, GrinderClickCalibration, NoteFilter, NoteSortBy, PourStep, Recipe,
+    RoastLevel, Roastery, SyncQuotaState, SyncSettings, SyncSnapshot, SyncTriggerMode,
+    UpdateBeanRequest, UpdateCuppingNoteRequest, UpdateEquipmentRequest, UpdateRecipeRequest,
+    UpdateRoasteryRequest, UserPreferences, WaterRecommendation, WaterRecommendationKind,
+    merge_lww,
 };
 use sqlx::Row;
 use sqlx::migrate::{Migration, Migrator};
@@ -219,7 +220,7 @@ impl SqliteRepository {
         id: Uuid,
     ) -> Result<Option<EquipmentItem>, StorageError> {
         let row = sqlx::query(
-            "SELECT id, kind, name, is_switch, dripper_shape, filter_shape, memo, \
+            "SELECT id, kind, name, is_switch, dripper_shape, filter_shape, grinder_calibration_json, memo, \
                     created_at, updated_at, is_deleted \
              FROM equipment WHERE id = ?1",
         )
@@ -667,7 +668,7 @@ impl StorageRepository for SqliteRepository {
         let rows = match kind {
             Some(k) => {
                 sqlx::query(
-                    "SELECT id, kind, name, is_switch, dripper_shape, filter_shape, memo, \
+                    "SELECT id, kind, name, is_switch, dripper_shape, filter_shape, grinder_calibration_json, memo, \
                             created_at, updated_at, is_deleted \
                      FROM equipment WHERE is_deleted = 0 AND kind = ?1 \
                      ORDER BY name COLLATE NOCASE ASC",
@@ -678,7 +679,7 @@ impl StorageRepository for SqliteRepository {
             }
             None => {
                 sqlx::query(
-                    "SELECT id, kind, name, is_switch, dripper_shape, filter_shape, memo, \
+                    "SELECT id, kind, name, is_switch, dripper_shape, filter_shape, grinder_calibration_json, memo, \
                             created_at, updated_at, is_deleted \
                      FROM equipment WHERE is_deleted = 0 \
                      ORDER BY kind ASC, name COLLATE NOCASE ASC",
@@ -703,11 +704,16 @@ impl StorageRepository for SqliteRepository {
         req: CreateEquipmentRequest,
     ) -> Result<EquipmentItem, StorageError> {
         let item = EquipmentItem::from_create_request(req, Utc::now())?;
+        let cal_json = item
+            .grinder_calibration
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()?;
         sqlx::query(
             "INSERT INTO equipment \
-             (id, kind, name, is_switch, dripper_shape, filter_shape, memo, \
+             (id, kind, name, is_switch, dripper_shape, filter_shape, grinder_calibration_json, memo, \
               created_at, updated_at, is_deleted) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
         )
         .bind(item.id.to_string())
         .bind(item.kind.as_str())
@@ -715,6 +721,7 @@ impl StorageRepository for SqliteRepository {
         .bind(i64::from(item.is_switch))
         .bind(item.dripper_shape.map(|s| s.as_str()))
         .bind(item.filter_shape.map(|s| s.as_str()))
+        .bind(&cal_json)
         .bind(&item.memo)
         .bind(item.created_at.to_rfc3339())
         .bind(item.updated_at.to_rfc3339())
@@ -732,18 +739,24 @@ impl StorageRepository for SqliteRepository {
     ) -> Result<EquipmentItem, StorageError> {
         let mut item = self.get_equipment(id).await?;
         item.apply_update(req, Utc::now())?;
+        let cal_json = item
+            .grinder_calibration
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()?;
 
         sqlx::query(
             "UPDATE equipment \
              SET kind = ?1, name = ?2, is_switch = ?3, dripper_shape = ?4, filter_shape = ?5, \
-                 memo = ?6, updated_at = ?7 \
-             WHERE id = ?8 AND is_deleted = 0",
+                 grinder_calibration_json = ?6, memo = ?7, updated_at = ?8 \
+             WHERE id = ?9 AND is_deleted = 0",
         )
         .bind(item.kind.as_str())
         .bind(&item.name)
         .bind(i64::from(item.is_switch))
         .bind(item.dripper_shape.map(|s| s.as_str()))
         .bind(item.filter_shape.map(|s| s.as_str()))
+        .bind(&cal_json)
         .bind(&item.memo)
         .bind(item.updated_at.to_rfc3339())
         .bind(id.to_string())
@@ -774,7 +787,7 @@ impl StorageRepository for SqliteRepository {
     ) -> Result<EquipmentItem, StorageError> {
         let trimmed = name.trim();
         let existing = sqlx::query(
-            "SELECT id, kind, name, is_switch, dripper_shape, filter_shape, memo, \
+            "SELECT id, kind, name, is_switch, dripper_shape, filter_shape, grinder_calibration_json, memo, \
                     created_at, updated_at, is_deleted \
              FROM equipment \
              WHERE is_deleted = 0 AND kind = ?1 AND lower(name) = lower(?2) \
@@ -805,6 +818,7 @@ impl StorageRepository for SqliteRepository {
             is_switch,
             dripper_shape: None,
             filter_shape: None,
+            grinder_calibration: None,
             memo: None,
         })
         .await
@@ -1120,7 +1134,7 @@ impl StorageRepository for SqliteRepository {
         .await?;
 
         let equipment_rows = sqlx::query(
-            "SELECT id, kind, name, is_switch, dripper_shape, filter_shape, memo, \
+            "SELECT id, kind, name, is_switch, dripper_shape, filter_shape, grinder_calibration_json, memo, \
                     created_at, updated_at, is_deleted \
              FROM equipment ORDER BY created_at ASC",
         )
@@ -1647,6 +1661,7 @@ fn row_to_equipment(row: SqliteRow) -> Result<EquipmentItem, StorageError> {
     let is_switch_int: i64 = row.try_get("is_switch")?;
     let dripper_shape_opt: Option<String> = row.try_get("dripper_shape")?;
     let filter_shape_opt: Option<String> = row.try_get("filter_shape")?;
+    let cal_json_opt: Option<String> = row.try_get("grinder_calibration_json")?;
     let created_str: String = row.try_get("created_at")?;
     let updated_str: String = row.try_get("updated_at")?;
     let is_deleted_int: i64 = row.try_get("is_deleted")?;
@@ -1661,6 +1676,10 @@ fn row_to_equipment(row: SqliteRow) -> Result<EquipmentItem, StorageError> {
         .filter(|s| !s.trim().is_empty())
         .map(|s| s.parse::<FilterShape>())
         .transpose()?;
+    let grinder_calibration: Option<GrinderClickCalibration> = match cal_json_opt.as_deref() {
+        Some(raw) if !raw.trim().is_empty() => serde_json::from_str(raw)?,
+        _ => None,
+    };
 
     Ok(EquipmentItem {
         id: parse_uuid("equipment.id", &id_str)?,
@@ -1669,6 +1688,7 @@ fn row_to_equipment(row: SqliteRow) -> Result<EquipmentItem, StorageError> {
         is_switch: is_switch_int != 0,
         dripper_shape,
         filter_shape,
+        grinder_calibration,
         memo: row.try_get("memo")?,
         created_at: parse_datetime("equipment.created_at", &created_str)?,
         updated_at: parse_datetime("equipment.updated_at", &updated_str)?,
@@ -1790,17 +1810,23 @@ async fn upsert_snapshot_in_tx(
     }
 
     for item in &snapshot.equipment {
+        let cal_json = item
+            .grinder_calibration
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()?;
         sqlx::query(
             "INSERT INTO equipment \
-             (id, kind, name, is_switch, dripper_shape, filter_shape, memo, \
+             (id, kind, name, is_switch, dripper_shape, filter_shape, grinder_calibration_json, memo, \
               created_at, updated_at, is_deleted) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11) \
              ON CONFLICT(id) DO UPDATE SET \
                kind = excluded.kind, \
                name = excluded.name, \
                is_switch = excluded.is_switch, \
                dripper_shape = excluded.dripper_shape, \
                filter_shape = excluded.filter_shape, \
+               grinder_calibration_json = excluded.grinder_calibration_json, \
                memo = excluded.memo, \
                created_at = excluded.created_at, \
                updated_at = excluded.updated_at, \
@@ -1812,6 +1838,7 @@ async fn upsert_snapshot_in_tx(
         .bind(i64::from(item.is_switch))
         .bind(item.dripper_shape.map(|s| s.as_str()))
         .bind(item.filter_shape.map(|s| s.as_str()))
+        .bind(&cal_json)
         .bind(&item.memo)
         .bind(item.created_at.to_rfc3339())
         .bind(item.updated_at.to_rfc3339())

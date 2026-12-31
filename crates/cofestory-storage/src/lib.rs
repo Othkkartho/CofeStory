@@ -323,6 +323,7 @@ mod tests {
                 is_switch: false,
                 dripper_shape: Some(cofestory_core::DripperShape::FlatBottom),
                 filter_shape: None,
+                grinder_calibration: None,
                 memo: None,
             })
             .await
@@ -1549,5 +1550,69 @@ mod tests {
         assert!(ai.effective_remote_api_token(None).is_none());
 
         server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn grinder_calibration_and_recipe_field_prefs_round_trip() {
+        let repo = SqliteRepository::connect_in_memory().await.unwrap();
+        let cal = cofestory_core::GrinderClickCalibration {
+            max_clicks: Some(60),
+            calibration_points: vec![
+                cofestory_core::GrinderCalibrationPoint {
+                    click: 10,
+                    micron: 300,
+                },
+                cofestory_core::GrinderCalibrationPoint {
+                    click: 25,
+                    micron: 750,
+                },
+                cofestory_core::GrinderCalibrationPoint {
+                    click: 40,
+                    micron: 1200,
+                },
+            ],
+        };
+        let created = repo
+            .create_equipment(cofestory_core::CreateEquipmentRequest {
+                kind: EquipmentKind::Grinder,
+                name: "Comandante C40".to_string(),
+                is_switch: false,
+                dripper_shape: None,
+                filter_shape: None,
+                grinder_calibration: Some(cal.clone()),
+                memo: Some("Red Clix 미장착".to_string()),
+            })
+            .await
+            .unwrap();
+        assert_eq!(created.grinder_calibration, Some(cal.clone()));
+
+        let listed = repo
+            .list_equipment(Some(EquipmentKind::Grinder))
+            .await
+            .unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].grinder_calibration, Some(cal.clone()));
+
+        let snapshot = repo.export_snapshot().await.unwrap();
+        let repo2 = SqliteRepository::connect_in_memory().await.unwrap();
+        repo2
+            .import_database(&cofestory_core::DbImportRequest {
+                mode: cofestory_core::DbImportMode::Replace,
+                snapshot,
+            })
+            .await
+            .unwrap();
+        let imported = repo2.get_equipment(created.id).await.unwrap();
+        assert_eq!(imported.grinder_calibration, Some(cal));
+
+        let mut prefs = cofestory_core::UserPreferences::default();
+        prefs.recipe_fields.equip_grinder = false;
+        prefs.recipe_fields.memo_text = false;
+        prefs.bean_fields.desc_memo = false;
+        repo.save_user_preferences(&prefs).await.unwrap();
+        let loaded = repo.load_user_preferences().await.unwrap();
+        assert!(!loaded.recipe_fields.equip_grinder);
+        assert!(!loaded.recipe_fields.memo_text);
+        assert!(!loaded.bean_fields.desc_memo);
     }
 }

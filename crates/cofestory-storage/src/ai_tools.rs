@@ -1230,6 +1230,7 @@ async fn exec_create_equipment(repo: &SqliteRepository, args: &Value) -> ToolExe
             .unwrap_or(false),
         dripper_shape,
         filter_shape,
+        grinder_calibration: None,
         memo: opt_str(args, "memo"),
     };
     match repo.create_equipment(req).await {
@@ -1281,6 +1282,7 @@ async fn exec_update_equipment(repo: &SqliteRepository, args: &Value) -> ToolExe
             .unwrap_or(existing.is_switch),
         dripper_shape,
         filter_shape,
+        grinder_calibration: existing.grinder_calibration,
         memo: patch_opt_str(args, "memo", &existing.memo),
     };
     match repo.update_equipment(id, req).await {

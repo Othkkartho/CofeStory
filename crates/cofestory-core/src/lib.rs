@@ -26,12 +26,12 @@ pub use cupping_note::{
 };
 pub use equipment::{
     CreateEquipmentRequest, DripperShape, EquipmentItem, EquipmentKind, FilterShape,
-    UpdateEquipmentRequest,
+    GrinderCalibrationPoint, GrinderClickCalibration, GrinderClickMatch, UpdateEquipmentRequest,
 };
 pub use error::CoreError;
 pub use preferences::{
-    BeanFieldConfig, BeanFilterState, BeanSortBy, RecipeFilterState, RecipeSortBy, UserPreferences,
-    reorder_custom_ids, sort_beans, sort_recipes,
+    BeanFieldConfig, BeanFilterState, BeanSortBy, RecipeFieldConfig, RecipeFilterState,
+    RecipeSortBy, UserPreferences, reorder_custom_ids, sort_beans, sort_recipes,
 };
 pub use recipe::{
     BrewPhase, BrewPhaseSegment, BrewStyle, BrewTimerPlan, CreateRecipeRequest, GrindSpec,
@@ -411,6 +411,7 @@ mod tests {
                 is_switch: true,
                 dripper_shape: Some(DripperShape::Hybrid),
                 filter_shape: Some(FilterShape::Cone), // ignored for dripper
+                grinder_calibration: None,
                 memo: None,
             },
             t0,
@@ -427,6 +428,7 @@ mod tests {
                 is_switch: true, // ignored for non-dripper
                 dripper_shape: Some(DripperShape::Cone),
                 filter_shape: Some(FilterShape::Cone),
+                grinder_calibration: None,
                 memo: None,
             },
             t0,
@@ -1847,5 +1849,275 @@ mod tests {
         assert!(dto.is_provider_ready(AiProvider::Anthropic));
         assert!(!dto.is_provider_ready(AiProvider::Gemini));
         assert!(!dto.is_provider_ready(AiProvider::OpenAi));
+    }
+
+    #[test]
+    fn grinder_calibration_interpolation_extrapolation_inverse_and_validation() {
+        let t0 = sample_time();
+
+        // Empty or max_clicks-only saves cleanly without micron output
+        let max_only = GrinderClickCalibration {
+            max_clicks: Some(60),
+            calibration_points: vec![],
+        };
+        assert!(max_only.validate().is_ok());
+        assert!(!max_only.is_calculable());
+        assert!(max_only.micron_for_click(20.0).is_none());
+        assert!(max_only.click_for_micron(600.0).is_none());
+
+        // Non-grinder ignores calibration
+        let dripper = EquipmentItem::from_create_request(
+            CreateEquipmentRequest {
+                kind: EquipmentKind::Dripper,
+                name: "V60".to_string(),
+                is_switch: false,
+                dripper_shape: Some(DripperShape::Cone),
+                filter_shape: None,
+                grinder_calibration: Some(max_only.clone()),
+                memo: None,
+            },
+            t0,
+        )
+        .unwrap();
+        assert!(dripper.grinder_calibration.is_none());
+
+        // Unsorted uniform 3 points normalize and interpolate/extrapolate accurately
+        let uniform = EquipmentItem::from_create_request(
+            CreateEquipmentRequest {
+                kind: EquipmentKind::Grinder,
+                name: "C40".to_string(),
+                is_switch: false,
+                dripper_shape: None,
+                filter_shape: None,
+                grinder_calibration: Some(GrinderClickCalibration {
+                    max_clicks: Some(60),
+                    calibration_points: vec![
+                        GrinderCalibrationPoint {
+                            click: 40,
+                            micron: 1200,
+                        },
+                        GrinderCalibrationPoint {
+                            click: 10,
+                            micron: 300,
+                        },
+                        GrinderCalibrationPoint {
+                            click: 25,
+                            micron: 750,
+                        },
+                    ],
+                }),
+                memo: None,
+            },
+            t0,
+        )
+        .unwrap();
+        let cal = uniform.grinder_calibration.unwrap();
+        assert!(cal.is_calculable());
+        assert_eq!(cal.calibration_points[0].click, 10);
+        assert_eq!(cal.micron_for_click_rounded(0), Some(0));
+        assert_eq!(cal.micron_for_click_rounded(5), Some(150));
+        assert_eq!(cal.micron_for_click_rounded(15), Some(450));
+        assert_eq!(cal.micron_for_click_rounded(30), Some(900));
+        assert_eq!(cal.micron_for_click_rounded(50), Some(1500));
+        assert_eq!(cal.micron_for_click_rounded(60), Some(1800));
+        assert_eq!(cal.micron_range(), Some((0, 1800)));
+
+        // Non-uniform slopes: s1 = 30 um/click, s2 = 40 um/click
+        let non_uniform = GrinderClickCalibration {
+            max_clicks: Some(50),
+            calibration_points: vec![
+                GrinderCalibrationPoint {
+                    click: 10,
+                    micron: 200,
+                },
+                GrinderCalibrationPoint {
+                    click: 20,
+                    micron: 500,
+                },
+                GrinderCalibrationPoint {
+                    click: 40,
+                    micron: 1300,
+                },
+            ],
+        };
+        assert_eq!(non_uniform.slopes_micron_per_click(), Some((30.0, 40.0)));
+        assert_eq!(non_uniform.micron_for_click_rounded(15), Some(350));
+        assert_eq!(non_uniform.micron_for_click_rounded(30), Some(900));
+        assert_eq!(non_uniform.micron_for_click_rounded(50), Some(1700));
+        assert!(non_uniform.micron_for_click(51.0).is_none());
+
+        let m = non_uniform.click_for_micron(900.0).unwrap();
+        assert!((m.exact_click - 30.0).abs() < 1e-6);
+        assert_eq!(m.nearest_click, 30);
+        assert_eq!(m.nearest_click_micron, 900);
+        assert!(!m.clamped);
+
+        let clamped_hi = non_uniform.click_for_micron(2500.0).unwrap();
+        assert!(clamped_hi.clamped);
+        assert_eq!(clamped_hi.nearest_click, 50);
+
+        let in_range_zero = non_uniform.click_for_micron(0.0).unwrap();
+        assert!(!in_range_zero.clamped);
+        assert!((in_range_zero.exact_click - (10.0 - 200.0 / 30.0)).abs() < 1e-6);
+        assert_eq!(in_range_zero.nearest_click, 3);
+
+        let steeper_lo = GrinderClickCalibration {
+            max_clicks: Some(50),
+            calibration_points: vec![
+                GrinderCalibrationPoint {
+                    click: 5,
+                    micron: 250,
+                },
+                GrinderCalibrationPoint {
+                    click: 15,
+                    micron: 550,
+                },
+                GrinderCalibrationPoint {
+                    click: 35,
+                    micron: 1350,
+                },
+            ],
+        };
+        let clamped_lo = steeper_lo.click_for_micron(0.0).unwrap();
+        assert!(clamped_lo.clamped);
+        assert_eq!(clamped_lo.nearest_click, 0);
+
+        // Invalid calibrations are rejected
+        assert!(
+            GrinderClickCalibration {
+                max_clicks: Some(0),
+                calibration_points: vec![],
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            GrinderClickCalibration {
+                max_clicks: Some(60),
+                calibration_points: vec![
+                    GrinderCalibrationPoint {
+                        click: 10,
+                        micron: 300
+                    },
+                    GrinderCalibrationPoint {
+                        click: 20,
+                        micron: 600
+                    },
+                ],
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            GrinderClickCalibration {
+                max_clicks: Some(60),
+                calibration_points: vec![
+                    GrinderCalibrationPoint {
+                        click: 10,
+                        micron: 300
+                    },
+                    GrinderCalibrationPoint {
+                        click: 10,
+                        micron: 600
+                    },
+                    GrinderCalibrationPoint {
+                        click: 30,
+                        micron: 900
+                    },
+                ],
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            GrinderClickCalibration {
+                max_clicks: Some(30),
+                calibration_points: vec![
+                    GrinderCalibrationPoint {
+                        click: 10,
+                        micron: 300
+                    },
+                    GrinderCalibrationPoint {
+                        click: 20,
+                        micron: 600
+                    },
+                    GrinderCalibrationPoint {
+                        click: 35,
+                        micron: 900
+                    },
+                ],
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            GrinderClickCalibration {
+                max_clicks: Some(60),
+                calibration_points: vec![
+                    GrinderCalibrationPoint {
+                        click: 10,
+                        micron: 500
+                    },
+                    GrinderCalibrationPoint {
+                        click: 20,
+                        micron: 500
+                    },
+                    GrinderCalibrationPoint {
+                        click: 30,
+                        micron: 900
+                    },
+                ],
+            }
+            .validate()
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn recipe_and_bean_field_config_category_resets_and_backward_compat() {
+        let legacy: UserPreferences =
+            serde_json::from_str(r#"{"bean_fields":{"crop_country":false}}"#).unwrap();
+        assert!(!legacy.bean_fields.crop_country);
+        assert!(legacy.bean_fields.desc_memo);
+        assert!(legacy.recipe_fields.equip_grinder);
+        assert!(legacy.recipe_fields.memo_text);
+
+        let mut bf = BeanFieldConfig {
+            crop_country: false,
+            roast_date: false,
+            quality_size_grade: false,
+            desc_memo: false,
+            ..BeanFieldConfig::default()
+        };
+        bf.reset_crop_info();
+        assert!(bf.crop_country);
+        assert!(!bf.roast_date);
+        assert!(!bf.quality_size_grade);
+        assert!(!bf.desc_memo);
+
+        bf.reset_description();
+        assert!(bf.desc_memo);
+        assert!(!bf.roast_date);
+
+        let mut rf = RecipeFieldConfig {
+            equip_grinder: false,
+            param_water_temp: false,
+            pour_flow_rate: false,
+            memo_text: false,
+            ..RecipeFieldConfig::default()
+        };
+        rf.reset_equipment();
+        assert!(rf.equip_grinder);
+        assert!(!rf.param_water_temp);
+        assert!(!rf.pour_flow_rate);
+        assert!(!rf.memo_text);
+        rf.reset_parameters();
+        assert!(rf.param_water_temp);
+        assert!(!rf.pour_flow_rate);
+        rf.reset_pours();
+        assert!(rf.pour_flow_rate);
+        assert!(!rf.memo_text);
+        rf.reset_memo();
+        assert!(rf.memo_text);
     }
 }

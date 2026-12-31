@@ -165,6 +165,10 @@ impl FromStr for BeanSortBy {
     }
 }
 
+const fn default_true() -> bool {
+    true
+}
+
 /// Controls which optional bean metadata fields are visible in forms and detail views.
 ///
 /// Defaults reflect fields that everyday home-brewing consumers commonly check,
@@ -201,6 +205,56 @@ pub struct BeanFieldConfig {
     pub quality_avg_bean_diameter: bool,
     pub quality_screen_size: bool,
     pub quality_size_grade: bool,
+
+    // Description (설명 · 메모)
+    #[serde(default = "default_true")]
+    pub desc_memo: bool,
+}
+
+impl BeanFieldConfig {
+    /// Restores only the Crop Info category visibility flags to defaults.
+    pub fn reset_crop_info(&mut self) {
+        let d = Self::default();
+        self.crop_country = d.crop_country;
+        self.crop_region = d.crop_region;
+        self.crop_farm_producer = d.crop_farm_producer;
+        self.crop_variety = d.crop_variety;
+        self.crop_process = d.crop_process;
+        self.crop_altitude = d.crop_altitude;
+        self.crop_lot_id = d.crop_lot_id;
+        self.crop_year = d.crop_year;
+        self.crop_harvest_date = d.crop_harvest_date;
+    }
+
+    /// Restores only the Roast Info category visibility flags to defaults.
+    pub fn reset_roast_info(&mut self) {
+        let d = Self::default();
+        self.roast_date = d.roast_date;
+        self.roast_roaster_name = d.roast_roaster_name;
+        self.roast_roaster_type = d.roast_roaster_type;
+        self.roast_level = d.roast_level;
+        self.roast_lot_id = d.roast_lot_id;
+        self.roast_duration = d.roast_duration;
+        self.roast_recommended_degassing_date = d.roast_recommended_degassing_date;
+    }
+
+    /// Restores only the Bean Qualities category visibility flags to defaults.
+    pub fn reset_qualities(&mut self) {
+        let d = Self::default();
+        self.quality_roaster_indicators = d.quality_roaster_indicators;
+        self.quality_roast_color = d.quality_roast_color;
+        self.quality_moisture = d.quality_moisture;
+        self.quality_bulk_density = d.quality_bulk_density;
+        self.quality_true_density = d.quality_true_density;
+        self.quality_avg_bean_diameter = d.quality_avg_bean_diameter;
+        self.quality_screen_size = d.quality_screen_size;
+        self.quality_size_grade = d.quality_size_grade;
+    }
+
+    /// Restores only the Description category visibility flag to default.
+    pub fn reset_description(&mut self) {
+        self.desc_memo = Self::default().desc_memo;
+    }
 }
 
 impl Default for BeanFieldConfig {
@@ -235,7 +289,99 @@ impl Default for BeanFieldConfig {
             quality_avg_bean_diameter: false,
             quality_screen_size: false,
             quality_size_grade: true,
+
+            // Description
+            desc_memo: true,
         }
+    }
+}
+
+/// Controls which optional recipe fields are visible in forms and detail views.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RecipeFieldConfig {
+    // Equipment & Water (기물 · 물 추천)
+    pub equip_grinder: bool,
+    pub equip_filter: bool,
+    pub equip_switch_toggle: bool,
+    pub equip_water_recommendation: bool,
+
+    // Brew Parameters (기본 추출 조건)
+    pub param_ref_yield: bool,
+    pub param_total_time: bool,
+    pub param_grind_setting: bool,
+    pub param_grind_micron: bool,
+    pub param_water_temp: bool,
+
+    // Pour Steps (차수별 추출 · 타임라인)
+    pub pour_interval_sec: bool,
+    pub pour_water_temp: bool,
+    pub pour_flow_rate: bool,
+    pub pour_method: bool,
+    pub pour_agitate: bool,
+    pub pour_timeline_preview: bool,
+
+    // Memo (메모)
+    pub memo_text: bool,
+}
+
+impl Default for RecipeFieldConfig {
+    fn default() -> Self {
+        Self {
+            equip_grinder: true,
+            equip_filter: true,
+            equip_switch_toggle: true,
+            equip_water_recommendation: true,
+            param_ref_yield: true,
+            param_total_time: true,
+            param_grind_setting: true,
+            param_grind_micron: true,
+            param_water_temp: true,
+            pour_interval_sec: true,
+            pour_water_temp: true,
+            pour_flow_rate: true,
+            pour_method: true,
+            pour_agitate: true,
+            pour_timeline_preview: true,
+            memo_text: true,
+        }
+    }
+}
+
+impl RecipeFieldConfig {
+    /// Restores only the Equipment & Water category visibility flags to defaults.
+    pub fn reset_equipment(&mut self) {
+        let d = Self::default();
+        self.equip_grinder = d.equip_grinder;
+        self.equip_filter = d.equip_filter;
+        self.equip_switch_toggle = d.equip_switch_toggle;
+        self.equip_water_recommendation = d.equip_water_recommendation;
+    }
+
+    /// Restores only the Brew Parameters category visibility flags to defaults.
+    pub fn reset_parameters(&mut self) {
+        let d = Self::default();
+        self.param_ref_yield = d.param_ref_yield;
+        self.param_total_time = d.param_total_time;
+        self.param_grind_setting = d.param_grind_setting;
+        self.param_grind_micron = d.param_grind_micron;
+        self.param_water_temp = d.param_water_temp;
+    }
+
+    /// Restores only the Pour Steps category visibility flags to defaults.
+    pub fn reset_pours(&mut self) {
+        let d = Self::default();
+        self.pour_interval_sec = d.pour_interval_sec;
+        self.pour_water_temp = d.pour_water_temp;
+        self.pour_flow_rate = d.pour_flow_rate;
+        self.pour_method = d.pour_method;
+        self.pour_agitate = d.pour_agitate;
+        self.pour_timeline_preview = d.pour_timeline_preview;
+    }
+
+    /// Restores only the Memo category visibility flag to default.
+    pub fn reset_memo(&mut self) {
+        self.memo_text = Self::default().memo_text;
     }
 }
 
@@ -288,6 +434,7 @@ impl Default for BeanFilterState {
 #[serde(default)]
 pub struct UserPreferences {
     pub bean_fields: BeanFieldConfig,
+    pub recipe_fields: RecipeFieldConfig,
     pub bean_filter: BeanFilterState,
     pub recipe_filter: RecipeFilterState,
     #[serde(default)]
