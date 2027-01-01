@@ -10,7 +10,8 @@ description = "Axum REST API and embedded WASM static server for CofeStory self-
 cofestory-core.workspace = true
 cofestory-storage.workspace = true
 axum.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["sync", "time"] }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 tower-http.workspace = true
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }

@@ -3,6 +3,7 @@ use std::f64::consts::PI;
 use leptos::prelude::*;
 
 use crate::api::open_external_url;
+use crate::components::info_tip::InfoTip;
 use crate::components::sensory_lexicon::{LEXICON_SOURCE_URL, lookup_lexicon};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -409,7 +410,6 @@ pub fn FlavorWheelView(on_notify: Callback<(String, bool)>) -> impl IntoView {
             <div class="page-header">
                 <div>
                     <h1>"플레이버 휠 (Flavor Wheel)"</h1>
-                    <p>"SCA / World Coffee Research 공식 플레이버 휠을 탐색하고, 향미를 선택해 Sensory Lexicon 정의와 기준표를 확인하세요."</p>
                 </div>
                 <button
                     type="button"
@@ -424,9 +424,9 @@ pub fn FlavorWheelView(on_notify: Callback<(String, bool)>) -> impl IntoView {
                 {move || match selected_flavor.get() {
                     None => view! {
                         <div class="row-between" style="flex-wrap: wrap; gap: 0.75rem;">
-                            <div class="stack" style="gap: 0.25rem;">
-                                <strong>"WCR Sensory Lexicon 상세 정보"</strong>
-                                <span class="hint">"아래 플레이버 휠, 세부 목록 또는 검색 결과에서 향미를 클릭하면 정의와 Reference / Intensity / Preparation 기준표가 표시됩니다."</span>
+                            <div class="label-with-tip">
+                                <strong>"향미를 선택해 정의 보기"</strong>
+                                <InfoTip id="tip-flavor-lexicon" label="Sensory Lexicon 설명" text="World Coffee Research Sensory Lexicon v2.0의 정의와 기준 시료·강도·준비 방법을 보여 줍니다." />
                             </div>
                             <button
                                 type="button"
@@ -489,7 +489,7 @@ pub fn FlavorWheelView(on_notify: Callback<(String, bool)>) -> impl IntoView {
                                         {if e.references.is_empty() {
                                             view! {
                                                 <p class="hint" style="margin: 0;">
-                                                    "해당 항목은 WCR Sensory Lexicon v2.0에 별도 물리적 기준 시료 표가 수록되어 있지 않습니다."
+                                                    "Sensory Lexicon v2.0에 기준 시료 표가 없는 항목입니다."
                                                 </p>
                                             }.into_any()
                                         } else {
@@ -570,7 +570,7 @@ pub fn FlavorWheelView(on_notify: Callback<(String, bool)>) -> impl IntoView {
                                     }.into_any(),
                                     None => view! {
                                         <p class="hint" style="margin: 0;">
-                                            "이 항목의 Sensory Lexicon 상세 정보를 찾을 수 없습니다."
+                                            "Sensory Lexicon 정보가 없습니다."
                                         </p>
                                     }.into_any(),
                                 }}
@@ -596,9 +596,7 @@ fn FlavorWheelExplorer(
 ) -> impl IntoView {
     let focus_cat = RwSignal::new(Option::<usize>::None);
     let focus_sub = RwSignal::new(Option::<usize>::None);
-    let hover_path = RwSignal::new(String::from(
-        "카테고리를 클릭해 확대하거나 향미를 클릭해 Sensory Lexicon을 확인하세요.",
-    ));
+    let hover_path = RwSignal::new(String::from("카테고리 또는 향미를 선택하세요."));
     let search_q = RwSignal::new(String::new());
 
     let search_results = Memo::new(move |_| {

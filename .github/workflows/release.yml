@@ -91,13 +91,28 @@ jobs:
           path: dist-assets/*
 
   build-server:
-    name: Build Static Linux Server (musl)
+    name: Build Server (${{ matrix.label }})
     needs: prepare-release
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: linux-x86_64
+            os: ubuntu-latest
+            rust_targets: x86_64-unknown-linux-musl
+          - label: windows-x86_64
+            os: windows-latest
+            rust_targets: x86_64-pc-windows-msvc
+          - label: macos-universal
+            os: macos-latest
+            rust_targets: aarch64-apple-darwin,x86_64-apple-darwin
+
     steps:
       - uses: actions/checkout@v7
 
       - name: Install musl toolchain
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends musl-tools
@@ -105,7 +120,7 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: wasm32-unknown-unknown,x86_64-unknown-linux-musl
+          targets: wasm32-unknown-unknown,${{ matrix.rust_targets }}
 
       - uses: Swatinem/rust-cache@v2
 
@@ -114,36 +129,76 @@ jobs:
         with:
           tool: trunk
 
+      # Must run before the server build: rust-embed bundles crates/cofestory-ui/dist.
       - name: Build UI bundle (Web mode)
         working-directory: crates/cofestory-ui
         run: trunk build --release --no-default-features --features web
 
-      - name: Build static cofestory-server (x86_64-unknown-linux-musl)
+      - name: Build static server (Linux musl)
+        if: runner.os == 'Linux'
         env:
           CC_x86_64_unknown_linux_musl: musl-gcc
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
-        run: cargo build --release -p cofestory-server --target x86_64-unknown-linux-musl
-
-      - name: Verify static binary
         run: |
-          BIN="target/x86_64-unknown-linux-musl/release/cofestory-server"
+          cargo build --release -p cofestory-server --target x86_64-unknown-linux-musl
+          mkdir -p server-bin
+          cp target/x86_64-unknown-linux-musl/release/cofestory-server server-bin/
+
+      - name: Build server (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          cargo build --release -p cofestory-server --target x86_64-pc-windows-msvc
+          mkdir -p server-bin
+          cp target/x86_64-pc-windows-msvc/release/cofestory-server.exe server-bin/
+
+      - name: Build universal server (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          cargo build --release -p cofestory-server --target aarch64-apple-darwin
+          cargo build --release -p cofestory-server --target x86_64-apple-darwin
+          mkdir -p server-bin
+          lipo -create \
+            target/aarch64-apple-darwin/release/cofestory-server \
+            target/x86_64-apple-darwin/release/cofestory-server \
+            -output server-bin/cofestory-server
+          lipo server-bin/cofestory-server -verify_arch arm64 x86_64
+
+      - name: Verify static binary (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          BIN="server-bin/cofestory-server"
           file "$BIN"
           if readelf -d "$BIN" 2>/dev/null | grep -q 'NEEDED'; then
             echo "ERROR: cofestory-server has dynamic library dependencies!" >&2
             readelf -d "$BIN"
             exit 1
           fi
-          printf '{"jsonrpc":"2.0","id":1,"method":"ping"}\n' | "$BIN" --mcp --db /tmp/cofestory-rel-smoke.db | grep -q '"result":{}'
 
-      - name: Package server archive
+      - name: Smoke test (--mcp)
+        shell: bash
+        run: |
+          printf '{"jsonrpc":"2.0","id":1,"method":"ping"}\n' \
+            | ./server-bin/cofestory-server --mcp --db smoke/cofestory.db \
+            | grep '"result":{}'
+
+      - name: Package server archive (.tar.gz)
+        if: runner.os != 'Windows'
         run: |
           mkdir -p dist-assets
-          tar -czf dist-assets/cofestory-server-linux-x86_64.tar.gz -C target/x86_64-unknown-linux-musl/release cofestory-server
+          tar -czf "dist-assets/cofestory-server-${{ matrix.label }}.tar.gz" -C server-bin cofestory-server
+
+      - name: Package server archive (.zip)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist-assets | Out-Null
+          Compress-Archive -Path "server-bin/cofestory-server.exe" -DestinationPath "dist-assets/cofestory-server-${{ matrix.label }}.zip" -Force
 
       - name: Upload server artifact
         uses: actions/upload-artifact@v7
         with:
-          name: server-linux-x86_64
+          name: server-${{ matrix.label }}
           path: dist-assets/*
 
   publish-release:

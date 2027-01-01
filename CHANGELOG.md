@@ -5,6 +5,30 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.4] - 2027-01-01
+
+### Added
+- **Automatic Bean Archive Numbers (`원두 관리`)**: new beans get a permanent `#N` label (`#1 - 원두 이름`) from a monotonic SQLite counter (`app_sequences`, migration `0014_v0_4_4_archive_and_revision.sql`). Numbers are never reused after deletion, and existing beans are numbered in creation order. Includes an on/off toggle (`bean_archive_numbering`) and `#1`/`1` search.
+- **Bean Lookup by Number over AI/MCP**: `list_beans` and `get_bean` accept `archive_number` and `#N` queries.
+- **Live UI Updates Without Refresh**: added a trigger-maintained `db_revision` table, `GET /api/revision`, and `GET /api/events` (SSE), with polling fallback, so changes from other devices, sync, and external `--mcp` processes appear automatically.
+- **Mobile Home & Navigation**: added a Home dashboard, a fixed 5-tab bottom bar (`홈`/`브루잉`/`관리`/`유틸`/`설정`), contextual sub-tabs, and safe-area support (`viewport-fit=cover`).
+- **Tutorial & In-App Manual**: added a 5-step first-visit tutorial (`tutorial_completed`) and a `?` manual modal, both reopenable from Settings.
+- **Cross-Platform Server Releases**: `cofestory-server` now ships for Windows x86_64 (`.zip`) and macOS Universal (`.tar.gz`) alongside static Linux musl.
+- **`--open` Flag**: `cofestory-server --open` (or `COFESTORY_OPEN_BROWSER=true`) opens the web UI in the default browser.
+- **User Manual**: added `docs/USER_MANUAL.md` (Korean).
+
+### Changed
+- **Decimal Grinder Calibration (`기물 관리`)**: max clicks, calibration points, and the click ↔ micron converter now support `0.1` click steps. Existing integer data remains compatible.
+- **Grinder Detail Modal**: closes only through its `닫기` button to prevent accidental dismissal.
+- **Settings Redesign**: reorganized into 4 tabs (`일반`/`동기화`/`백업`/`AI 연동`) and merged Google Drive and OpenDAL backends into one Cloud Sync card.
+- **Simplified Execution**: removed the execution-mode and remote-server UI in favor of running the server and opening a browser. The web build always uses its own server.
+- **Leaner UI Copy**: shortened descriptions and moved secondary help into `!` tooltips.
+- **Documentation**: rewrote `README.md` around the server-and-browser workflow and updated `docs/SW_DESIGN.md`.
+
+### Fixed
+- **Pour Timeline Colors**: defined the missing `--positive` CSS variable so the finish dot and positive highlights render in light and dark themes.
+- **Server Shutdown with Open Tabs**: shutdown no longer waits indefinitely on live event streams, so sync-on-exit still runs.
+
 ## [0.4.3] - 2027-01-01
 
 ### Added

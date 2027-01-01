@@ -10,6 +10,7 @@ use uuid::Uuid;
 use crate::api::ApiClient;
 use crate::components::combobox::{ComboBox, ComboOption, SearchableSelect, SelectOption};
 use crate::components::confirm_dialog::ConfirmDialog;
+use crate::components::info_tip::InfoTip;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RecipeFieldCategory {
@@ -306,13 +307,9 @@ pub fn RecipesView(
     });
 
     let filter_hint = Signal::derive(move || match selected_dripper_shape.get() {
-        Some(DripperShape::Cone) => "콘 드리퍼 호환 필터(콘 필터)만 표시됩니다.".to_string(),
-        Some(DripperShape::FlatBottom) => {
-            "플랫바텀 드리퍼 호환 필터(플랫바텀 필터)만 표시됩니다.".to_string()
-        }
-        Some(DripperShape::Hybrid) => {
-            "하이브리드 드리퍼 호환 필터(콘·플랫바텀)가 표시됩니다.".to_string()
-        }
+        Some(DripperShape::Cone) => "콘 필터만 표시".to_string(),
+        Some(DripperShape::FlatBottom) => "플랫바텀 필터만 표시".to_string(),
+        Some(DripperShape::Hybrid) => "콘·플랫바텀 필터 표시".to_string(),
         None => String::new(),
     });
 
@@ -1306,7 +1303,6 @@ pub fn RecipesView(
                     <div class="page-header">
                         <div>
                             <h1>"고정 레시피"</h1>
-                            <p>"고정 레시피, 분쇄도·온도·총 추출 시간, 차수별 추출 타임라인을 관리합니다."</p>
                         </div>
                         <button type="button" class="btn btn-primary" on:click=open_create>
                             "+ 새 레시피"
@@ -1390,7 +1386,7 @@ pub fn RecipesView(
                         if items.is_empty() {
                             view! {
                                 <div class="empty-state">
-                                    <p>"등록된 레시피가 없습니다. 새 레시피를 추가해 브루잉 기록을 시작해 보세요."</p>
+                                    <p>"등록된 레시피가 없습니다."</p>
                                 </div>
                             }
                             .into_any()
@@ -1500,7 +1496,6 @@ pub fn RecipesView(
                 <div class="editor-header">
                     <div>
                         <h1>{move || if editing_id.get().is_some() { "레시피 수정" } else { "새 레시피 등록" }}</h1>
-                        <p>"고정 기물과 분쇄도·물 온도·차수별 추출 조건을 입력합니다."</p>
                     </div>
                     <button type="button" class="btn" on:click=close_editor>
                         "← 목록으로"
@@ -1532,7 +1527,6 @@ pub fn RecipesView(
                                         }
                                     })
                                 />
-                                <span class="hint">"기존 레시피를 검색해 선택하면 모든 설정이 바로 채워집니다."</span>
                             </div>
                         </div>
                     </Show>
@@ -1656,6 +1650,7 @@ pub fn RecipesView(
                             </div>
 
                             <Show when=move || user_prefs.get().recipe_fields.equip_switch_toggle>
+                                <div class="label-with-tip">
                                 <label class="checkbox-inline" for="recipe-switch-toggle">
                                     <input
                                         id="recipe-switch-toggle"
@@ -1664,8 +1659,10 @@ pub fn RecipesView(
                                         prop:checked=move || is_switch_dripper.get()
                                         on:change=move |ev| is_switch_dripper.set(event_target_checked(&ev))
                                     />
-                                    <span>"스위치 드리퍼 사용 (각 차수별로 스위치 열림/닫힘 및 오픈 시간 설정)"</span>
+                                    <span>"스위치 드리퍼 사용"</span>
                                 </label>
+                                <InfoTip id="tip-recipe-switch" label="스위치 드리퍼 설명" text="차수마다 스위치 열림/닫힘을 정하고, 닫힘이면 몇 초 후 열지 설정할 수 있습니다." />
+                                </div>
                             </Show>
 
                             <Show when=move || user_prefs.get().recipe_fields.equip_water_recommendation>
@@ -1964,10 +1961,10 @@ pub fn RecipesView(
                                 rf.param_grind_setting || rf.param_grind_micron || rf.param_water_temp
                             }>
                                 <div class="sub-panel stack">
-                                    <div class="stack" style="gap: 0.2rem;">
+                                    <div class="label-with-tip">
                                         <strong>"분쇄도 및 물 온도 범위 (선택)"</strong>
                                         <Show when=move || user_prefs.get().recipe_fields.param_grind_setting>
-                                            <span class="hint-accent">"분쇄도는 사용 그라인더와 상관없이 EK43 또는 코만단테 C40 기준으로 작성해 주세요."</span>
+                                            <InfoTip id="tip-recipe-grind" label="분쇄도 기준 설명" text="분쇄도는 사용 그라인더와 상관없이 EK43 또는 코만단테 C40 기준으로 작성해 주세요." />
                                         </Show>
                                     </div>
                                     <div class="form-grid-3">
@@ -2083,12 +2080,14 @@ pub fn RecipesView(
                         </summary>
                         <div class="bean-category-body stack">
                         <div class="row-between">
-                            <strong>"차수별 물량 · 다음 차수 간격 · 교반 · 스위치 · 온도"</strong>
+                            <div class="label-with-tip">
+                                <strong>"차수별 추출"</strong>
+                                <InfoTip id="tip-recipe-pours" label="차수 간격·총 추출 시간 설명" text="차수마다 다음 차수까지의 시간(초)을 입력합니다. 마지막 차수(완료 대기)까지 채우면 총 추출 시간이, 총 추출 시간만 채우면 마지막 차수가 저장 시 자동 계산됩니다." />
+                            </div>
                             <button type="button" class="btn btn-sm" on:click=add_pour>
                                 "+ 차수 추가"
                             </button>
                         </div>
-                        <span class="hint">"각 차수에 다음 차수까지 기다리는 시간(초)을 입력하세요. 마지막 차수(완료 대기)까지 모두 입력하면 총 추출 시간이 자동으로 채워지며, 총 추출 시간만 입력하고 마지막 차수를 비워두면 저장 시 자동 계산됩니다."</span>
 
                         <For
                             each={move || pours.get().into_iter().enumerate().collect::<Vec<_>>()}
@@ -2410,10 +2409,7 @@ pub fn RecipesView(
 
                         <Show when=move || user_prefs.get().recipe_fields.pour_timeline_preview>
                             <div class="sub-panel stack" style="gap: 0.65rem;">
-                                <div class="row-between" style="flex-wrap: wrap; gap: 0.35rem;">
-                                    <strong>"추출 타임라인 미리보기"</strong>
-                                    <span class="hint">"입력 내용에 따라 시간 순서대로 실시간 업데이트됩니다."</span>
-                                </div>
+                                <strong>"추출 타임라인 미리보기"</strong>
                                 {move || {
                                     let (schedule, total_water_g, style_val, ice_opt, total_time_label, yield_label) = preview_timeline.get();
                                     view! {
@@ -2745,7 +2741,7 @@ pub fn RecipesView(
                         "닫기"
                     </button>
                 </div>
-                <p class="hint" style="margin: 0;">"표시할 항목을 선택하세요. 숨긴 항목의 기존 값은 DB에 그대로 보존되며, 다시 켜면 바로 표시됩니다."</p>
+                <p class="hint" style="margin: 0;">"숨긴 항목의 기존 값은 그대로 보존됩니다."</p>
 
                 <div class="stack" style="gap: 0.9rem;">
                     {move || match active_field_category.get() {
@@ -2757,7 +2753,7 @@ pub fn RecipesView(
                                     <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().recipe_fields.equip_switch_toggle on:change=move |ev| update_recipe_field_cfg(|c, v| c.equip_switch_toggle = v, event_target_checked(&ev)) /><span>"스위치 드리퍼 설정"</span></label>
                                     <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().recipe_fields.equip_water_recommendation on:change=move |ev| update_recipe_field_cfg(|c, v| c.equip_water_recommendation = v, event_target_checked(&ev)) /><span>"물 추천"</span></label>
                                 </div>
-                                <p class="hint" style="margin: 0.5rem 0 0;">"※ 드리퍼는 필수 항목이라 항상 표시됩니다."</p>
+                                <p class="hint" style="margin: 0.5rem 0 0;">"드리퍼는 항상 표시"</p>
                             </section>
                         }.into_any(),
                         Some(RecipeFieldCategory::Parameters) => view! {
@@ -2769,7 +2765,7 @@ pub fn RecipesView(
                                     <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().recipe_fields.param_grind_micron on:change=move |ev| update_recipe_field_cfg(|c, v| c.param_grind_micron = v, event_target_checked(&ev)) /><span>"마이크론 (µm)"</span></label>
                                     <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().recipe_fields.param_water_temp on:change=move |ev| update_recipe_field_cfg(|c, v| c.param_water_temp = v, event_target_checked(&ev)) /><span>"물 온도 (°C)"</span></label>
                                 </div>
-                                <p class="hint" style="margin: 0.5rem 0 0;">"※ 기준 커피 양은 필수 항목이라 항상 표시됩니다."</p>
+                                <p class="hint" style="margin: 0.5rem 0 0;">"기준 커피 양은 항상 표시"</p>
                             </section>
                         }.into_any(),
                         Some(RecipeFieldCategory::Pours) => view! {
@@ -2782,7 +2778,7 @@ pub fn RecipesView(
                                     <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().recipe_fields.pour_agitate on:change=move |ev| update_recipe_field_cfg(|c, v| c.pour_agitate = v, event_target_checked(&ev)) /><span>"교반 진행"</span></label>
                                     <label class="checkbox-inline"><input type="checkbox" class="checkbox-custom" prop:checked=move || user_prefs.get().recipe_fields.pour_timeline_preview on:change=move |ev| update_recipe_field_cfg(|c, v| c.pour_timeline_preview = v, event_target_checked(&ev)) /><span>"추출 타임라인 미리보기"</span></label>
                                 </div>
-                                <p class="hint" style="margin: 0.5rem 0 0;">"※ 차수별 물량은 필수 항목이라 항상 표시됩니다."</p>
+                                <p class="hint" style="margin: 0.5rem 0 0;">"차수별 물량은 항상 표시"</p>
                             </section>
                         }.into_any(),
                         None => view! { <div /> }.into_any(),

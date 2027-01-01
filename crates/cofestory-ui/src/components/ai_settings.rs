@@ -11,6 +11,7 @@ use crate::api::{
     ApiClient, copy_text_to_clipboard, derive_https_remote_origin, derive_pc_mcp_url,
 };
 use crate::components::combobox::{ComboBox, ComboOption};
+use crate::components::info_tip::InfoTip;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SettingsTab {
@@ -542,9 +543,13 @@ pub fn AiSettingsSection(
 
             // Global Read-only Permission Toggle
             <div class="ai-switch-row">
-                <div class="stack" style="gap: 0.15rem; min-width: 0;">
+                <div class="row" style="gap: 0.35rem;">
                     <strong class="ai-switch-title">"읽기 전용 모드"</strong>
-                    <span class="hint">"켜면 PC·외부·앱 내 모든 AI가 조회만 가능합니다. 삭제는 항상 비활성화됩니다."</span>
+                    <InfoTip
+                        id="tip-ai-read-only"
+                        label="읽기 전용 모드 설명"
+                        text="켜면 PC·외부·앱 내 모든 AI가 조회만 할 수 있습니다. 삭제는 항상 비활성화됩니다."
+                    />
                 </div>
                 <label class="ai-toggle-switch" aria-label="AI 읽기 전용 모드">
                     <input
@@ -609,12 +614,12 @@ pub fn AiSettingsSection(
                         let mcp_url_copy = mcp_url.clone();
                         let (bridge_title, bridge_hint) = if is_desktop {
                             (
-                                "로컬 MCP HTTP 브리지 (127.0.0.1 전용)",
-                                "PC 외부로 노출되지 않습니다. HTTP MCP를 지원하는 로컬 클라이언트 연결에 사용하세요.",
+                                "로컬 MCP HTTP 브리지",
+                                "127.0.0.1 전용이라 PC 외부로 노출되지 않습니다. HTTP MCP를 지원하는 로컬 클라이언트 연결에 사용하세요.",
                             )
                         } else {
                             (
-                                "로컬 · 내부망 MCP HTTP 엔드포인트",
+                                "내부망 MCP HTTP 엔드포인트",
                                 "localhost 및 내부망(192.168.x.x · 10.x.x.x · 172.16~31.x.x · .local 등)에서 HTTP로 바로 연결할 수 있습니다.",
                             )
                         };
@@ -622,9 +627,13 @@ pub fn AiSettingsSection(
                         view! {
                             <div class="ai-bridge-bar stack" style="gap: 0.5rem;">
                                 <div class="row-between" style="flex-wrap: wrap; gap: 0.5rem;">
-                                    <div class="stack" style="gap: 0.1rem;">
-                                        <strong style="font-size: 0.9rem;">{bridge_title}</strong>
-                                        <span class="hint">{bridge_hint}</span>
+                                    <div class="row" style="gap: 0.35rem;">
+                                        <strong class="ai-switch-title">{bridge_title}</strong>
+                                        <InfoTip
+                                            id="tip-ai-bridge"
+                                            label="MCP HTTP 연결 설명"
+                                            text=bridge_hint
+                                        />
                                     </div>
                                     {if is_desktop {
                                         view! {
@@ -642,7 +651,7 @@ pub fn AiSettingsSection(
                                         }.into_any()
                                     } else {
                                         view! {
-                                            <span class="metric-chip positive">"서버에서 자동 실행 중"</span>
+                                            <span class="metric-chip positive">"자동 실행 중"</span>
                                         }.into_any()
                                     }}
                                 </div>
@@ -782,7 +791,14 @@ pub fn AiSettingsSection(
                         view! {
                             <div class="copy-snippet-box">
                                 <div class="row-between" style="gap: 0.5rem; flex-wrap: wrap;">
-                                    <span class="copy-snippet-label">{title}</span>
+                                    <div class="row" style="gap: 0.35rem;">
+                                        <span class="copy-snippet-label">{title}</span>
+                                        <InfoTip
+                                            id="tip-ai-snippet"
+                                            label="클라이언트 설정 방법"
+                                            text=hint
+                                        />
+                                    </div>
                                     <button
                                         type="button"
                                         class="btn btn-sm btn-primary"
@@ -791,12 +807,11 @@ pub fn AiSettingsSection(
                                         "복사"
                                     </button>
                                 </div>
-                                <span class="hint">{hint}</span>
                                 {include_auth.then(|| view! {
-                                    <span class="hint">"Bearer 토큰이 설정되어 있습니다. <YOUR_COFESTORY_API_TOKEN> 자리에 '외부 클라이언트' 탭에서 발급한 토큰 또는 COFESTORY_API_TOKEN 값을 입력하세요."</span>
+                                    <span class="hint">"<YOUR_COFESTORY_API_TOKEN>을 발급한 Bearer 토큰으로 바꾸세요."</span>
                                 })}
                                 {needs_bridge_hint.then(|| view! {
-                                    <span class="hint-warn">"연결하기 전에 위 '로컬 MCP HTTP 브리지' 스위치를 먼저 켜 주세요."</span>
+                                    <span class="hint-warn">"먼저 위의 로컬 MCP HTTP 브리지를 켜 주세요."</span>
                                 })}
                                 <pre class="copy-snippet-pre"><code>{snippet}</code></pre>
                             </div>
@@ -845,9 +860,16 @@ pub fn AiSettingsSection(
                             });
                         }
                     >
-                        <label class="copy-snippet-label" for="mcp-public-https-url">
-                            "공개 HTTPS 주소 (필수)"
-                        </label>
+                        <div class="row" style="gap: 0.35rem;">
+                            <label class="copy-snippet-label" for="mcp-public-https-url">
+                                "공개 HTTPS 주소 (필수)"
+                            </label>
+                            <InfoTip
+                                id="tip-ai-public-url"
+                                label="공개 HTTPS 주소 설명"
+                                text="외부 AI는 HTTPS로만 접속할 수 있습니다. 저장한 주소로 아래 연결 URL이 만들어집니다."
+                            />
+                        </div>
                         <div class="row" style="flex-wrap: wrap; gap: 0.45rem; align-items: stretch;">
                             <input
                                 id="mcp-public-https-url"
@@ -895,7 +917,12 @@ pub fn AiSettingsSection(
                     <div class="copy-snippet-box">
                         <div class="row-between" style="flex-wrap: wrap; gap: 0.5rem;">
                             <div class="row" style="gap: 0.45rem; align-items: center; flex-wrap: wrap;">
-                                <span class="copy-snippet-label">"원격 API Bearer 토큰"</span>
+                                <span class="copy-snippet-label">"Bearer 토큰"</span>
+                                <InfoTip
+                                    id="tip-ai-bearer"
+                                    label="Bearer 토큰 설명"
+                                    text="외부 AI 클라이언트의 인증에 사용합니다. 보안상 발급 직후 한 번만 표시되며, 재발급하면 이전 토큰은 사용할 수 없습니다."
+                                />
                                 {move || match ai_config.get().map(|c| c.runtime) {
                                     Some(rt) if rt.remote_token_from_env => view! {
                                         <span class="metric-chip positive">"환경변수 설정됨"</span>
@@ -934,7 +961,7 @@ pub fn AiSettingsSection(
                             let tok_copy = tok.clone();
                             view! {
                                 <div class="ai-token-once-box stack" style="gap: 0.4rem;">
-                                    <span class="hint" style="margin: 0;">"이 토큰은 보안상 한 번만 표시됩니다. 외부 AI 클라이언트의 Bearer 인증에 복사해 넣으세요."</span>
+                                    <span class="hint" style="margin: 0;">"한 번만 표시됩니다. 지금 복사해 보관하세요."</span>
                                     <div class="row" style="gap: 0.45rem; flex-wrap: wrap; align-items: center;">
                                         <code class="copy-snippet-inline" style="flex: 1 1 200px;">{tok}</code>
                                         <button
@@ -994,23 +1021,31 @@ pub fn AiSettingsSection(
                                         <div class="row-between" style="gap: 0.5rem; flex-wrap: wrap;">
                                             <div class="row" style="gap: 0.4rem; align-items: center;">
                                                 <span class="copy-snippet-label">"Claude 원격 MCP 커넥터 URL"</span>
+                                                <InfoTip
+                                                    id="tip-ai-ext-claude"
+                                                    label="Claude 연결 방법"
+                                                    text="claude.ai → 설정 → 커넥터 → '커스텀 커넥터 추가'에 붙여넣고 Bearer 토큰을 입력하세요."
+                                                />
                                                 <span class="metric-chip positive">"HTTPS 필수"</span>
                                             </div>
                                             <button type="button" class="btn btn-sm btn-primary" on:click=move |_| copy_snippet(mcp_copy.clone(), "원격 MCP URL을 복사했습니다.")>"복사"</button>
                                         </div>
                                         <code id="remote-mcp-url-value" class="copy-snippet-inline">{mcp_url}</code>
-                                        <span class="hint">"claude.ai → 설정 → 커넥터 → '커스텀 커넥터 추가'에 붙여넣고 Bearer 토큰을 입력하세요."</span>
                                     }.into_any(),
                                     ExternalClient::ChatGpt => view! {
                                         <div class="row-between" style="gap: 0.5rem; flex-wrap: wrap;">
                                             <div class="row" style="gap: 0.4rem; align-items: center;">
                                                 <span class="copy-snippet-label">"ChatGPT Actions — OpenAPI 3.1 URL"</span>
+                                                <InfoTip
+                                                    id="tip-ai-ext-chatgpt"
+                                                    label="ChatGPT 연결 방법"
+                                                    text="Custom GPT 편집 → Actions → 'Import from URL'에 붙여넣고 Authentication을 Bearer로 설정하세요."
+                                                />
                                                 <span class="metric-chip positive">"HTTPS 필수"</span>
                                             </div>
                                             <button type="button" class="btn btn-sm btn-primary" on:click=move |_| copy_snippet(oa_copy.clone(), "OpenAPI URL을 복사했습니다.")>"복사"</button>
                                         </div>
                                         <code id="openapi-url-value" class="copy-snippet-inline">{openapi_url}</code>
-                                        <span class="hint">"Custom GPT 편집 → Actions → 'Import from URL'에 붙여넣고 Authentication을 Bearer로 설정하세요."</span>
                                         <div class="row-between" style="gap: 0.5rem; flex-wrap: wrap; margin-top: 0.35rem;">
                                             <span class="copy-snippet-label" style="font-size: 0.78rem;">"MCP URL (Streamable HTTP 지원 시)"</span>
                                             <button type="button" class="btn btn-sm" on:click=move |_| copy_snippet(mcp_copy.clone(), "원격 MCP URL을 복사했습니다.")>"복사"</button>
@@ -1021,12 +1056,16 @@ pub fn AiSettingsSection(
                                         <div class="row-between" style="gap: 0.5rem; flex-wrap: wrap;">
                                             <div class="row" style="gap: 0.4rem; align-items: center;">
                                                 <span class="copy-snippet-label">"Gemini / MCP 확장 원격 URL"</span>
+                                                <InfoTip
+                                                    id="tip-ai-ext-gemini"
+                                                    label="Gemini 연결 방법"
+                                                    text="Gemini 앱은 직접 MCP URL 대신 '앱 내 어시스턴트 → Gemini' API 연동을 권장합니다. OpenAPI가 필요하면 아래 주소를 사용하세요."
+                                                />
                                                 <span class="metric-chip positive">"HTTPS 필수"</span>
                                             </div>
                                             <button type="button" class="btn btn-sm btn-primary" on:click=move |_| copy_snippet(mcp_copy.clone(), "원격 MCP URL을 복사했습니다.")>"복사"</button>
                                         </div>
                                         <code class="copy-snippet-inline">{mcp_url}</code>
-                                        <span class="hint">"Gemini 앱은 직접 MCP URL 대신 '앱 내 어시스턴트 → Gemini' API 연동을 권장합니다. OpenAPI가 필요하면 아래 주소를 사용하세요."</span>
                                         <div class="row-between" style="gap: 0.5rem; flex-wrap: wrap; margin-top: 0.25rem;">
                                             <span class="copy-snippet-label" style="font-size: 0.78rem;">"OpenAPI 3.1 URL"</span>
                                             <button type="button" class="btn btn-sm" on:click=move |_| copy_snippet(oa_copy.clone(), "OpenAPI URL을 복사했습니다.")>"복사"</button>
@@ -1035,20 +1074,19 @@ pub fn AiSettingsSection(
                                     }.into_any(),
                                 }}
                                 {needs_https_hint.then(|| view! {
-                                    <span class="hint-warn">"실제 외부 접속용 HTTPS 도메인을 위 입력란에 저장해 사용하세요."</span>
+                                    <span class="hint-warn">"위에 공개 HTTPS 주소를 먼저 저장하세요."</span>
                                 })}
                             </div>
                         }
                     }}
 
                     <details class="detail-disclosure">
-                        <summary>"고급: NAS / Docker TLS 및 리버스 프록시 설정 안내"</summary>
+                        <summary>"NAS / Docker HTTPS 설정 안내"</summary>
                         <div class="detail-disclosure-body stack" style="gap: 0.4rem; font-size: 0.85rem;">
-                            <p style="margin: 0;">"외부 AI(Claude, ChatGPT, Gemini)는 NAS/Docker의 cofestory-server에 HTTPS로만 접속할 수 있습니다."</p>
                             <ul style="margin: 0; padding-inline-start: 1.2rem; display: flex; flex-direction: column; gap: 0.25rem;">
                                 <li>"자체 TLS: COFESTORY_TLS_CERT_PATH, COFESTORY_TLS_KEY_PATH 지정"</li>
                                 <li>"리버스 프록시(Caddy/Nginx/Cloudflare Tunnel): X-Forwarded-Proto: https 전달"</li>
-                                <li>"보안: COFESTORY_API_TOKEN 환경변수 또는 위 '토큰 생성' 버튼으로 Bearer 인증 활성화"</li>
+                                <li>"인증: COFESTORY_API_TOKEN 환경변수 또는 위 '토큰 생성' 사용"</li>
                             </ul>
                         </div>
                     </details>
@@ -1148,13 +1186,16 @@ pub fn AiSettingsSection(
                     </Show>
 
                     <div class="field">
-                        <label for="ai-api-key-input">
-                            {move || if selected_provider.get().is_local() {
-                                "API 키 (선택 · Open WebUI 등)"
-                            } else {
-                                "API 키 (쓰기 전용 · 보안 저장소)"
-                            }}
-                        </label>
+                        <div class="row" style="gap: 0.35rem;">
+                            <label for="ai-api-key-input">
+                                {move || if selected_provider.get().is_local() { "API 키 (선택)" } else { "API 키" }}
+                            </label>
+                            <InfoTip
+                                id="tip-ai-api-key"
+                                label="API 키 설명"
+                                text="쓰기 전용이며 보안 저장소에만 보관됩니다. 로컬 LLM은 Open WebUI처럼 인증이 필요한 서버에서만 입력하세요."
+                            />
+                        </div>
                         <div class="row" style="gap: 0.45rem; flex-wrap: wrap; align-items: stretch;">
                             <input
                                 id="ai-api-key-input"
@@ -1199,7 +1240,7 @@ pub fn AiSettingsSection(
 
                     <div class="form-grid-2">
                         <div class="field">
-                            <label for="ai-model-input">"모델명 (검색 · 선택 또는 직접 입력)"</label>
+                            <label for="ai-model-input">"모델명"</label>
                             <ComboBox
                                 id="ai-model-input"
                                 value=model_input
@@ -1208,7 +1249,14 @@ pub fn AiSettingsSection(
                             />
                         </div>
                         <div class="field">
-                            <label for="ai-thinking-level">"Thinking Level (추론 깊이)"</label>
+                            <div class="row" style="gap: 0.35rem;">
+                                <label for="ai-thinking-level">"추론 깊이 (Thinking)"</label>
+                                <InfoTip
+                                    id="tip-ai-thinking"
+                                    label="추론 깊이 설명"
+                                    text="높을수록 더 깊이 추론합니다. 지원하지 않는 모델은 자동으로 기본 모드로 동작합니다."
+                                />
+                            </div>
                             <select
                                 id="ai-thinking-level"
                                 prop:value=move || thinking_level.get().as_str()
@@ -1224,7 +1272,6 @@ pub fn AiSettingsSection(
                                     </option>
                                 }).collect_view()}
                             </select>
-                            <span class="hint">"미지원 모델에서는 자동으로 기본 모드로 동작합니다."</span>
                         </div>
                     </div>
 

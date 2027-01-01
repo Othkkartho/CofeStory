@@ -63,7 +63,7 @@ pub fn BrewTimerView(
             <div class="page-header">
                 <div>
                     <h1>"브루잉 타이머"</h1>
-                    <p>"푸어(파랑)·대기(주황), 푸어 방식, 스위치 개폐 타임라인 및 10초 전 알림을 단일 시계 기준으로 안내합니다."</p>
+                    <p>"스위치 전환 10초 전 알림"</p>
                 </div>
             </div>
 
@@ -72,7 +72,7 @@ pub fn BrewTimerView(
                 if list.is_empty() {
                     return view! {
                         <div class="empty-state">
-                            <p>"먼저 '레시피' 탭에서 고정 레시피를 등록해 주세요."</p>
+                            <p>"'레시피' 탭에서 레시피를 먼저 등록해 주세요."</p>
                         </div>
                     }
                     .into_any();

@@ -21,7 +21,8 @@ RUN RUSTFLAGS="-C target-feature=+crt-static" cargo build --release -p cofestory
 FROM alpine:3 AS runtime
 
 RUN apk add --no-cache ca-certificates curl && \
-    adduser -S -D -H -h /data cofestory && \
+    addgroup -S cofestory && \
+    adduser -S -D -H -h /data -G cofestory cofestory && \
     mkdir -p /data && \
     chown -R cofestory:cofestory /data
 

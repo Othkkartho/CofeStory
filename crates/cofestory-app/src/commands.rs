@@ -60,6 +60,16 @@ pub async fn health_check() -> Result<HealthStatus, String> {
     Ok(build_health_status())
 }
 
+/// Current DB revision, polled by the UI to refresh after external (MCP/sync) writes.
+#[tauri::command]
+pub async fn get_db_revision(state: State<'_, AppState>) -> Result<u64, String> {
+    state
+        .repo
+        .get_db_revision()
+        .await
+        .map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 pub async fn list_recipes(state: State<'_, AppState>) -> Result<Vec<Recipe>, String> {
     state.repo.list_recipes().await.map_err(|e| e.to_string())

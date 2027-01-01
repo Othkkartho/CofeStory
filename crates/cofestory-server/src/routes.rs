@@ -1,8 +1,11 @@
+use std::convert::Infallible;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
+use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{Html, IntoResponse, Response};
 use cofestory_core::{
     AiChatRequest, AiChatResponse, AiConfigDto, AiModelsRequest, AiModelsResponse, AiProvider,
@@ -13,14 +16,17 @@ use cofestory_core::{
     QuotaOverrideRequest, Recipe, RoastLevel, Roastery, SaveGoogleCredentialsRequest,
     SyncOverviewDto, SyncResultDto, SyncSnapshot, UpdateAiConfigRequest, UpdateBeanRequest,
     UpdateCuppingNoteRequest, UpdateEquipmentRequest, UpdateRecipeRequest, UpdateRoasteryRequest,
-    UpdateSyncSettingsRequest, UserPreferences,
+    UpdateSyncSettingsRequest, UserPreferences, parse_archive_number_query,
 };
 use cofestory_storage::{
     AiService, SqliteRepository, StorageRepository, SyncManager, build_openapi_spec,
     handle_mcp_request,
 };
+use futures_util::stream::{self, Stream};
 use rust_embed::RustEmbed;
 use serde::Deserialize;
+use tokio::sync::broadcast;
+use tokio::time::{Interval, MissedTickBehavior};
 use uuid::Uuid;
 
 use crate::ServerMode;
@@ -38,6 +44,89 @@ pub struct AppState {
     pub allow_insecure_remote_mcp: bool,
     pub db_path_display: String,
     pub listen_port: u16,
+    /// Broadcasts the latest DB revision to `/api/events` subscribers.
+    pub revision_tx: broadcast::Sender<u64>,
+}
+
+/// How often each `/api/events` stream checks for writes made outside this process.
+const REVISION_POLL_INTERVAL: Duration = Duration::from_millis(1500);
+
+/// Publishes the current DB revision to live `/api/events` subscribers after a mutation.
+async fn notify_revision(state: &AppState) {
+    match state.repo.get_db_revision().await {
+        // `send` only fails when nobody is subscribed.
+        Ok(rev) => {
+            let _ = state.revision_tx.send(rev);
+        }
+        Err(err) => tracing::warn!("failed to read DB revision: {err}"),
+    }
+}
+
+pub async fn get_db_revision(
+    State(state): State<AppState>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let rev = state.repo.get_db_revision().await?;
+    Ok(Json(serde_json::json!({ "revision": rev })))
+}
+
+struct RevisionFeed {
+    repo: Arc<SqliteRepository>,
+    rx: broadcast::Receiver<u64>,
+    poll: Interval,
+    last_sent: Option<u64>,
+}
+
+impl RevisionFeed {
+    /// Waits for a revision newer than the last one sent. Returns `None` once the server is gone.
+    async fn next(&mut self) -> Option<u64> {
+        loop {
+            // The first poll tick completes immediately and yields the initial revision.
+            let rev = tokio::select! {
+                received = self.rx.recv() => match received {
+                    Ok(rev) => rev,
+                    // The next poll picks up whatever was skipped.
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Closed) => return None,
+                },
+                _ = self.poll.tick() => match self.repo.get_db_revision().await {
+                    Ok(rev) => rev,
+                    Err(err) => {
+                        tracing::warn!("failed to poll DB revision: {err}");
+                        continue;
+                    }
+                },
+            };
+            if self.last_sent.is_none_or(|last| rev > last) {
+                self.last_sent = Some(rev);
+                return Some(rev);
+            }
+        }
+    }
+}
+
+/// Server-Sent Events stream emitting a `revision` event now and whenever the database changes,
+/// including writes from other processes such as the `--mcp` stdio server.
+pub async fn db_events_sse(
+    State(state): State<AppState>,
+) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+    let mut poll = tokio::time::interval(REVISION_POLL_INTERVAL);
+    poll.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let feed = RevisionFeed {
+        rx: state.revision_tx.subscribe(),
+        repo: state.repo,
+        poll,
+        last_sent: None,
+    };
+    let events = stream::unfold(feed, |mut feed| async move {
+        let rev = feed.next().await?;
+        let event = Event::default().event("revision").data(rev.to_string());
+        Some((Ok(event), feed))
+    });
+    Sse::new(events).keep_alive(
+        KeepAlive::new()
+            .interval(Duration::from_secs(15))
+            .text("ping"),
+    )
 }
 
 #[derive(RustEmbed)]
@@ -90,6 +179,7 @@ pub async fn create_recipe(
 ) -> Result<(StatusCode, Json<Recipe>), ApiError> {
     let created = state.repo.create_recipe(req).await?;
     state.sync.trigger_on_save_if_enabled();
+    notify_revision(&state).await;
     Ok((StatusCode::CREATED, Json(created)))
 }
 
@@ -100,6 +190,7 @@ pub async fn update_recipe(
 ) -> Result<Json<Recipe>, ApiError> {
     let updated = state.repo.update_recipe(id, req).await?;
     state.sync.trigger_on_save_if_enabled();
+    notify_revision(&state).await;
     Ok(Json(updated))
 }
 
@@ -109,6 +200,7 @@ pub async fn delete_recipe(
 ) -> Result<StatusCode, ApiError> {
     state.repo.delete_recipe(id).await?;
     state.sync.trigger_on_save_if_enabled();
+    notify_revision(&state).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -171,6 +263,7 @@ pub async fn create_note(
 ) -> Result<(StatusCode, Json<CuppingNote>), ApiError> {
     let created = state.repo.create_note(req).await?;
     state.sync.trigger_on_save_if_enabled();
+    notify_revision(&state).await;
     Ok((StatusCode::CREATED, Json(created)))
 }
 
@@ -181,6 +274,7 @@ pub async fn update_note(
 ) -> Result<Json<CuppingNote>, ApiError> {
     let updated = state.repo.update_note(id, req).await?;
     state.sync.trigger_on_save_if_enabled();
+    notify_revision(&state).await;
     Ok(Json(updated))
 }
 
@@ -190,6 +284,7 @@ pub async fn delete_note(
 ) -> Result<StatusCode, ApiError> {
     state.repo.delete_note(id).await?;
     state.sync.trigger_on_save_if_enabled();
+    notify_revision(&state).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -213,6 +308,7 @@ pub async fn create_equipment(
 ) -> Result<(StatusCode, Json<EquipmentItem>), ApiError> {
     let created = state.repo.create_equipment(req).await?;
     state.sync.trigger_on_save_if_enabled();
+    notify_revision(&state).await;
     Ok((StatusCode::CREATED, Json(created)))
 }
 
@@ -223,6 +319,7 @@ pub async fn update_equipment(
 ) -> Result<Json<EquipmentItem>, ApiError> {
     let updated = state.repo.update_equipment(id, req).await?;
     state.sync.trigger_on_save_if_enabled();
+    notify_revision(&state).await;
     Ok(Json(updated))
 }
 
@@ -232,6 +329,7 @@ pub async fn delete_equipment(
 ) -> Result<StatusCode, ApiError> {
     state.repo.delete_equipment(id).await?;
     state.sync.trigger_on_save_if_enabled();
+    notify_revision(&state).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -245,6 +343,7 @@ pub async fn create_bean(
 ) -> Result<(StatusCode, Json<Bean>), ApiError> {
     let created = state.repo.create_bean(req).await?;
     state.sync.trigger_on_save_if_enabled();
+    notify_revision(&state).await;
     Ok((StatusCode::CREATED, Json(created)))
 }
 
@@ -255,6 +354,7 @@ pub async fn update_bean(
 ) -> Result<Json<Bean>, ApiError> {
     let updated = state.repo.update_bean(id, req).await?;
     state.sync.trigger_on_save_if_enabled();
+    notify_revision(&state).await;
     Ok(Json(updated))
 }
 
@@ -264,6 +364,7 @@ pub async fn delete_bean(
 ) -> Result<StatusCode, ApiError> {
     state.repo.delete_bean(id).await?;
     state.sync.trigger_on_save_if_enabled();
+    notify_revision(&state).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -279,6 +380,7 @@ pub async fn create_roastery(
 ) -> Result<(StatusCode, Json<Roastery>), ApiError> {
     let created = state.repo.create_roastery(req).await?;
     state.sync.trigger_on_save_if_enabled();
+    notify_revision(&state).await;
     Ok((StatusCode::CREATED, Json(created)))
 }
 
@@ -289,6 +391,7 @@ pub async fn update_roastery(
 ) -> Result<Json<Roastery>, ApiError> {
     let updated = state.repo.update_roastery(id, req).await?;
     state.sync.trigger_on_save_if_enabled();
+    notify_revision(&state).await;
     Ok(Json(updated))
 }
 
@@ -298,6 +401,7 @@ pub async fn delete_roastery(
 ) -> Result<StatusCode, ApiError> {
     state.repo.delete_roastery(id).await?;
     state.sync.trigger_on_save_if_enabled();
+    notify_revision(&state).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -317,6 +421,7 @@ pub async fn import_database(
 ) -> Result<Json<DbImportResultDto>, ApiError> {
     let result = state.repo.import_database(&req).await?;
     state.sync.trigger_on_save_if_enabled();
+    notify_revision(&state).await;
     Ok(Json(result))
 }
 
@@ -324,13 +429,17 @@ pub async fn run_sync(
     State(state): State<AppState>,
     Json(config): Json<CloudBackendConfig>,
 ) -> Result<Json<SyncResultDto>, ApiError> {
-    Ok(Json(state.sync.sync_with_config(&config).await?))
+    let result = state.sync.sync_with_config(&config).await?;
+    notify_revision(&state).await;
+    Ok(Json(result))
 }
 
 pub async fn run_configured_sync(
     State(state): State<AppState>,
 ) -> Result<Json<SyncResultDto>, ApiError> {
-    Ok(Json(state.sync.sync_configured().await?))
+    let result = state.sync.sync_configured().await?;
+    notify_revision(&state).await;
+    Ok(Json(result))
 }
 
 pub async fn get_sync_overview(
@@ -393,7 +502,9 @@ pub async fn save_user_preferences(
     State(state): State<AppState>,
     Json(prefs): Json<UserPreferences>,
 ) -> Result<Json<UserPreferences>, ApiError> {
-    Ok(Json(state.repo.save_user_preferences(&prefs).await?))
+    let saved = state.repo.save_user_preferences(&prefs).await?;
+    notify_revision(&state).await;
+    Ok(Json(saved))
 }
 
 #[derive(Debug, Deserialize)]
@@ -500,6 +611,7 @@ pub async fn ai_chat(
     let resp = state.ai.chat(req).await?;
     if resp.mutated {
         state.sync.trigger_on_save_if_enabled();
+        notify_revision(&state).await;
     }
     Ok(Json(resp))
 }
@@ -699,6 +811,7 @@ pub async fn mcp_handler(
     let result = handle_mcp_request(&state.repo, read_only, &payload).await;
     if result.mutated {
         state.sync.trigger_on_save_if_enabled();
+        notify_revision(&state).await;
     }
     let mut resp = match result.response {
         Some(body) => (StatusCode::OK, Json(body)).into_response(),
@@ -814,6 +927,7 @@ pub async fn ai_v1_create_recipe(
     match state.repo.create_recipe(req).await {
         Ok(created) => {
             state.sync.trigger_on_save_if_enabled();
+            notify_revision(&state).await;
             (StatusCode::CREATED, Json(created)).into_response()
         }
         Err(e) => ApiError::from(e).into_response(),
@@ -835,18 +949,33 @@ pub async fn ai_v1_update_recipe(
     match state.repo.update_recipe(id, req).await {
         Ok(updated) => {
             state.sync.trigger_on_save_if_enabled();
+            notify_revision(&state).await;
             (StatusCode::OK, Json(updated)).into_response()
         }
         Err(e) => ApiError::from(e).into_response(),
     }
 }
 
-pub async fn ai_v1_list_beans(State(state): State<AppState>, headers: HeaderMap) -> Response {
+#[derive(Debug, Deserialize)]
+pub struct BeansQueryParams {
+    pub archive_number: Option<u64>,
+}
+
+pub async fn ai_v1_list_beans(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(params): Query<BeansQueryParams>,
+) -> Response {
     if let Err(resp) = verify_ai_endpoint_security(&state, &headers) {
         return resp;
     }
     match state.repo.list_beans().await {
-        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+        Ok(mut v) => {
+            if params.archive_number.is_some() {
+                v.retain(|b| b.archive_number == params.archive_number);
+            }
+            (StatusCode::OK, Json(v)).into_response()
+        }
         Err(e) => ApiError::from(e).into_response(),
     }
 }
@@ -854,15 +983,34 @@ pub async fn ai_v1_list_beans(State(state): State<AppState>, headers: HeaderMap)
 pub async fn ai_v1_get_bean(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Path(id): Path<Uuid>,
+    Path(id): Path<String>,
 ) -> Response {
     if let Err(resp) = verify_ai_endpoint_security(&state, &headers) {
         return resp;
     }
-    match state.repo.get_bean(id).await {
+    match find_bean_by_id_or_number(&state, &id).await {
         Ok(v) => (StatusCode::OK, Json(v)).into_response(),
-        Err(e) => ApiError::from(e).into_response(),
+        Err(e) => e.into_response(),
     }
+}
+
+/// Resolves a bean from a UUID or an archive number (`1` or `#1`).
+async fn find_bean_by_id_or_number(state: &AppState, raw: &str) -> Result<Bean, ApiError> {
+    if let Ok(id) = Uuid::parse_str(raw.trim()) {
+        return Ok(state.repo.get_bean(id).await?);
+    }
+    let num = parse_archive_number_query(raw).ok_or_else(|| {
+        ApiError::bad_request(format!(
+            "Invalid bean id '{raw}': expected a UUID or an archive number (e.g. 1 or #1)."
+        ))
+    })?;
+    state
+        .repo
+        .list_beans()
+        .await?
+        .into_iter()
+        .find(|b| b.archive_number == Some(num))
+        .ok_or_else(|| ApiError::not_found(format!("Bean not found for archive number #{num}.")))
 }
 
 pub async fn ai_v1_create_bean(
@@ -879,6 +1027,7 @@ pub async fn ai_v1_create_bean(
     match state.repo.create_bean(req).await {
         Ok(created) => {
             state.sync.trigger_on_save_if_enabled();
+            notify_revision(&state).await;
             (StatusCode::CREATED, Json(created)).into_response()
         }
         Err(e) => ApiError::from(e).into_response(),
@@ -900,6 +1049,7 @@ pub async fn ai_v1_update_bean(
     match state.repo.update_bean(id, req).await {
         Ok(updated) => {
             state.sync.trigger_on_save_if_enabled();
+            notify_revision(&state).await;
             (StatusCode::OK, Json(updated)).into_response()
         }
         Err(e) => ApiError::from(e).into_response(),
@@ -945,6 +1095,7 @@ pub async fn ai_v1_create_equipment(
     match state.repo.create_equipment(req).await {
         Ok(created) => {
             state.sync.trigger_on_save_if_enabled();
+            notify_revision(&state).await;
             (StatusCode::CREATED, Json(created)).into_response()
         }
         Err(e) => ApiError::from(e).into_response(),
@@ -966,6 +1117,7 @@ pub async fn ai_v1_update_equipment(
     match state.repo.update_equipment(id, req).await {
         Ok(updated) => {
             state.sync.trigger_on_save_if_enabled();
+            notify_revision(&state).await;
             (StatusCode::OK, Json(updated)).into_response()
         }
         Err(e) => ApiError::from(e).into_response(),
@@ -1018,6 +1170,7 @@ pub async fn ai_v1_create_note(
     match state.repo.create_note(req).await {
         Ok(created) => {
             state.sync.trigger_on_save_if_enabled();
+            notify_revision(&state).await;
             (StatusCode::CREATED, Json(created)).into_response()
         }
         Err(e) => ApiError::from(e).into_response(),
@@ -1039,6 +1192,7 @@ pub async fn ai_v1_update_note(
     match state.repo.update_note(id, req).await {
         Ok(updated) => {
             state.sync.trigger_on_save_if_enabled();
+            notify_revision(&state).await;
             (StatusCode::OK, Json(updated)).into_response()
         }
         Err(e) => ApiError::from(e).into_response(),

@@ -211,6 +211,13 @@ pub fn build_openapi_spec(server_url: &str, read_only: bool, require_bearer_auth
         json!({
             "operationId": "listBeans",
             "summary": "List saved coffee beans",
+            "parameters": [{
+                "name": "archive_number",
+                "in": "query",
+                "required": false,
+                "description": "Filter by auto-assigned archive number (e.g. 1 for #1)",
+                "schema": { "type": "integer", "minimum": 1 }
+            }],
             "responses": { "200": { "description": "Array of beans" } }
         }),
     );
@@ -235,8 +242,14 @@ pub fn build_openapi_spec(server_url: &str, read_only: bool, require_bearer_auth
         "get".into(),
         json!({
             "operationId": "getBean",
-            "summary": "Get a single coffee bean by ID",
-            "parameters": [id_param("Bean UUID")],
+            "summary": "Get a single coffee bean by UUID or archive number",
+            "parameters": [{
+                "name": "id",
+                "in": "path",
+                "required": true,
+                "description": "Bean UUID or archive number (e.g. 1 or #1)",
+                "schema": { "type": "string" }
+            }],
             "responses": { "200": { "description": "Bean details" }, "404": { "description": "Not found" } }
         }),
     );

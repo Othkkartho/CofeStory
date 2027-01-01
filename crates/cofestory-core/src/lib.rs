@@ -20,7 +20,10 @@ pub use ai::{
     build_stdio_mcp_snippet, normalize_https_remote_origin, normalize_local_llm_base_url,
     validate_local_mcp_port,
 };
-pub use bean::{Bean, BeanType, BlendComponent, CreateBeanRequest, UpdateBeanRequest};
+pub use bean::{
+    Bean, BeanType, BlendComponent, CreateBeanRequest, UpdateBeanRequest,
+    parse_archive_number_query,
+};
 pub use cupping_note::{
     BrewMetrics, CoeScores, CreateCuppingNoteRequest, CuppingNote, CuppingScores, NoteFilter,
     NoteSortBy, RoastLevel, ScoreSystem, UpdateCuppingNoteRequest, calculate_extraction_yield,
@@ -29,6 +32,7 @@ pub use cupping_note::{
 pub use equipment::{
     CreateEquipmentRequest, DripperShape, EquipmentItem, EquipmentKind, FilterShape,
     GrinderCalibrationPoint, GrinderClickCalibration, GrinderClickMatch, UpdateEquipmentRequest,
+    format_click,
 };
 pub use error::CoreError;
 pub use preferences::{
@@ -1860,7 +1864,7 @@ mod tests {
 
         // Empty or max_clicks-only saves cleanly without micron output
         let max_only = GrinderClickCalibration {
-            max_clicks: Some(60),
+            max_clicks: Some(60.0),
             calibration_points: vec![],
         };
         assert!(max_only.validate().is_ok());
@@ -1893,18 +1897,18 @@ mod tests {
                 dripper_shape: None,
                 filter_shape: None,
                 grinder_calibration: Some(GrinderClickCalibration {
-                    max_clicks: Some(60),
+                    max_clicks: Some(60.0),
                     calibration_points: vec![
                         GrinderCalibrationPoint {
-                            click: 40,
+                            click: 40.0,
                             micron: 1200,
                         },
                         GrinderCalibrationPoint {
-                            click: 10,
+                            click: 10.0,
                             micron: 300,
                         },
                         GrinderCalibrationPoint {
-                            click: 25,
+                            click: 25.0,
                             micron: 750,
                         },
                     ],
@@ -1916,79 +1920,79 @@ mod tests {
         .unwrap();
         let cal = uniform.grinder_calibration.unwrap();
         assert!(cal.is_calculable());
-        assert_eq!(cal.calibration_points[0].click, 10);
-        assert_eq!(cal.micron_for_click_rounded(0), Some(0));
-        assert_eq!(cal.micron_for_click_rounded(5), Some(150));
-        assert_eq!(cal.micron_for_click_rounded(15), Some(450));
-        assert_eq!(cal.micron_for_click_rounded(30), Some(900));
-        assert_eq!(cal.micron_for_click_rounded(50), Some(1500));
-        assert_eq!(cal.micron_for_click_rounded(60), Some(1800));
+        assert_eq!(cal.calibration_points[0].click, 10.0);
+        assert_eq!(cal.micron_for_click_rounded(0.0), Some(0));
+        assert_eq!(cal.micron_for_click_rounded(5.0), Some(150));
+        assert_eq!(cal.micron_for_click_rounded(15.0), Some(450));
+        assert_eq!(cal.micron_for_click_rounded(30.0), Some(900));
+        assert_eq!(cal.micron_for_click_rounded(50.0), Some(1500));
+        assert_eq!(cal.micron_for_click_rounded(60.0), Some(1800));
         assert_eq!(cal.micron_range(), Some((0, 1800)));
 
         // Non-uniform slopes: s1 = 30 um/click, s2 = 40 um/click
         let non_uniform = GrinderClickCalibration {
-            max_clicks: Some(50),
+            max_clicks: Some(50.0),
             calibration_points: vec![
                 GrinderCalibrationPoint {
-                    click: 10,
+                    click: 10.0,
                     micron: 200,
                 },
                 GrinderCalibrationPoint {
-                    click: 20,
+                    click: 20.0,
                     micron: 500,
                 },
                 GrinderCalibrationPoint {
-                    click: 40,
+                    click: 40.0,
                     micron: 1300,
                 },
             ],
         };
         assert_eq!(non_uniform.slopes_micron_per_click(), Some((30.0, 40.0)));
-        assert_eq!(non_uniform.micron_for_click_rounded(15), Some(350));
-        assert_eq!(non_uniform.micron_for_click_rounded(30), Some(900));
-        assert_eq!(non_uniform.micron_for_click_rounded(50), Some(1700));
+        assert_eq!(non_uniform.micron_for_click_rounded(15.0), Some(350));
+        assert_eq!(non_uniform.micron_for_click_rounded(30.0), Some(900));
+        assert_eq!(non_uniform.micron_for_click_rounded(50.0), Some(1700));
         assert!(non_uniform.micron_for_click(51.0).is_none());
 
         let m = non_uniform.click_for_micron(900.0).unwrap();
         assert!((m.exact_click - 30.0).abs() < 1e-6);
-        assert_eq!(m.nearest_click, 30);
+        assert_eq!(m.nearest_click, 30.0);
         assert_eq!(m.nearest_click_micron, 900);
         assert!(!m.clamped);
 
         let clamped_hi = non_uniform.click_for_micron(2500.0).unwrap();
         assert!(clamped_hi.clamped);
-        assert_eq!(clamped_hi.nearest_click, 50);
+        assert_eq!(clamped_hi.nearest_click, 50.0);
 
         let in_range_zero = non_uniform.click_for_micron(0.0).unwrap();
         assert!(!in_range_zero.clamped);
         assert!((in_range_zero.exact_click - (10.0 - 200.0 / 30.0)).abs() < 1e-6);
-        assert_eq!(in_range_zero.nearest_click, 3);
+        assert_eq!(in_range_zero.nearest_click, 3.3);
 
         let steeper_lo = GrinderClickCalibration {
-            max_clicks: Some(50),
+            max_clicks: Some(50.0),
             calibration_points: vec![
                 GrinderCalibrationPoint {
-                    click: 5,
+                    click: 5.0,
                     micron: 250,
                 },
                 GrinderCalibrationPoint {
-                    click: 15,
+                    click: 15.0,
                     micron: 550,
                 },
                 GrinderCalibrationPoint {
-                    click: 35,
+                    click: 35.0,
                     micron: 1350,
                 },
             ],
         };
         let clamped_lo = steeper_lo.click_for_micron(0.0).unwrap();
         assert!(clamped_lo.clamped);
-        assert_eq!(clamped_lo.nearest_click, 0);
+        assert_eq!(clamped_lo.nearest_click, 0.0);
 
         // Invalid calibrations are rejected
         assert!(
             GrinderClickCalibration {
-                max_clicks: Some(0),
+                max_clicks: Some(0.0),
                 calibration_points: vec![],
             }
             .validate()
@@ -1996,14 +2000,14 @@ mod tests {
         );
         assert!(
             GrinderClickCalibration {
-                max_clicks: Some(60),
+                max_clicks: Some(60.0),
                 calibration_points: vec![
                     GrinderCalibrationPoint {
-                        click: 10,
+                        click: 10.0,
                         micron: 300
                     },
                     GrinderCalibrationPoint {
-                        click: 20,
+                        click: 20.0,
                         micron: 600
                     },
                 ],
@@ -2013,18 +2017,18 @@ mod tests {
         );
         assert!(
             GrinderClickCalibration {
-                max_clicks: Some(60),
+                max_clicks: Some(60.0),
                 calibration_points: vec![
                     GrinderCalibrationPoint {
-                        click: 10,
+                        click: 10.0,
                         micron: 300
                     },
                     GrinderCalibrationPoint {
-                        click: 10,
+                        click: 10.0,
                         micron: 600
                     },
                     GrinderCalibrationPoint {
-                        click: 30,
+                        click: 30.0,
                         micron: 900
                     },
                 ],
@@ -2034,18 +2038,18 @@ mod tests {
         );
         assert!(
             GrinderClickCalibration {
-                max_clicks: Some(30),
+                max_clicks: Some(30.0),
                 calibration_points: vec![
                     GrinderCalibrationPoint {
-                        click: 10,
+                        click: 10.0,
                         micron: 300
                     },
                     GrinderCalibrationPoint {
-                        click: 20,
+                        click: 20.0,
                         micron: 600
                     },
                     GrinderCalibrationPoint {
-                        click: 35,
+                        click: 35.0,
                         micron: 900
                     },
                 ],
@@ -2055,18 +2059,18 @@ mod tests {
         );
         assert!(
             GrinderClickCalibration {
-                max_clicks: Some(60),
+                max_clicks: Some(60.0),
                 calibration_points: vec![
                     GrinderCalibrationPoint {
-                        click: 10,
+                        click: 10.0,
                         micron: 500
                     },
                     GrinderCalibrationPoint {
-                        click: 20,
+                        click: 20.0,
                         micron: 500
                     },
                     GrinderCalibrationPoint {
-                        click: 30,
+                        click: 30.0,
                         micron: 900
                     },
                 ],

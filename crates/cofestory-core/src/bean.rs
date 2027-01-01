@@ -69,6 +69,9 @@ pub struct BlendComponent {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Bean {
     pub id: Uuid,
+    /// Permanent sequential number (`#1`, `#2`, ...) assigned by storage on insert and never reused.
+    #[serde(default)]
+    pub archive_number: Option<u64>,
     pub name: String,
     #[serde(default)]
     pub bean_type: BeanType,
@@ -321,6 +324,7 @@ impl Bean {
         let blend_components = normalize_blend_components(req.bean_type, req.blend_components);
         let bean = Self {
             id: Uuid::new_v4(),
+            archive_number: None,
             name: req.name.trim().to_string(),
             bean_type: req.bean_type,
             blend_components,
@@ -485,6 +489,14 @@ impl Bean {
         }
     }
 
+    /// Display label, prefixed with `#N - ` when numbering is shown and a number is assigned.
+    pub fn display_name(&self, show_archive_number: bool) -> String {
+        match self.archive_number {
+            Some(num) if show_archive_number => format!("#{num} - {}", self.name),
+            _ => self.name.clone(),
+        }
+    }
+
     /// Number of calendar days elapsed since `roast_date` relative to `today`.
     pub fn days_since_roast(&self, today: NaiveDate) -> Option<i64> {
         let raw = self.roast_date.as_deref()?;
@@ -537,6 +549,31 @@ impl Bean {
     }
 }
 
+/// Parses a bean archive number from `"1"`, `"#1"`, or a display label such as `"#1 - Ethiopia"`.
+///
+/// Without a leading `#` the whole input must be numeric, so names like `"1st Crack"` never match.
+pub fn parse_archive_number_query(raw: &str) -> Option<u64> {
+    let trimmed = raw.trim();
+    let Some(rest) = trimmed.strip_prefix('#') else {
+        return parse_digits(trimmed);
+    };
+    let end = rest
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(rest.len());
+    let (digits, tail) = rest.split_at(end);
+    if tail.chars().next().is_some_and(char::is_alphanumeric) {
+        return None;
+    }
+    parse_digits(digits)
+}
+
+fn parse_digits(s: &str) -> Option<u64> {
+    if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    s.parse().ok()
+}
+
 pub(crate) fn validate_iso_date(field: &'static str, value: &str) -> Result<(), CoreError> {
     if NaiveDate::parse_from_str(value.trim(), "%Y-%m-%d").is_ok() {
         Ok(())
@@ -556,4 +593,68 @@ fn validate_rating(field: &'static str, value: Option<f64>) -> Result<(), CoreEr
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bean(name: &str) -> Bean {
+        Bean::from_create_request(
+            CreateBeanRequest {
+                name: name.to_string(),
+                ..CreateBeanRequest::default()
+            },
+            Utc::now(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn display_name_prefixes_only_when_enabled_and_numbered() {
+        let mut b = bean("Ethiopia");
+        assert_eq!(b.archive_number, None);
+        assert_eq!(b.display_name(true), "Ethiopia");
+        b.archive_number = Some(7);
+        assert_eq!(b.display_name(true), "#7 - Ethiopia");
+        assert_eq!(b.display_name(false), "Ethiopia");
+    }
+
+    #[test]
+    fn apply_update_preserves_archive_number() {
+        let mut b = bean("Ethiopia");
+        b.archive_number = Some(3);
+        let mut req = b.to_update_request(true);
+        req.name = "Kenya".to_string();
+        b.apply_update(req, Utc::now()).unwrap();
+        assert_eq!(b.name, "Kenya");
+        assert_eq!(b.archive_number, Some(3));
+    }
+
+    #[test]
+    fn legacy_bean_json_without_archive_number_deserializes() {
+        let mut val = serde_json::to_value(bean("Legacy")).unwrap();
+        val.as_object_mut().unwrap().remove("archive_number");
+        let parsed: Bean = serde_json::from_value(val).unwrap();
+        assert_eq!(parsed.archive_number, None);
+    }
+
+    #[test]
+    fn parse_archive_number_query_accepts_numbers_and_labels_only() {
+        for (raw, expected) in [
+            ("1", Some(1)),
+            (" #12 ", Some(12)),
+            ("#1 - Ethiopia", Some(1)),
+            ("#1-Ethiopia", Some(1)),
+            ("#", None),
+            ("", None),
+            ("+1", None),
+            ("1 - Ethiopia", None),
+            ("#1st Crack", None),
+            ("Ethiopia #1", None),
+            ("99999999999999999999999", None),
+        ] {
+            assert_eq!(parse_archive_number_query(raw), expected, "{raw}");
+        }
+    }
 }

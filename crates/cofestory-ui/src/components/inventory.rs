@@ -3,7 +3,8 @@ use cofestory_core::{
     Bean, BeanFieldConfig, BeanFilterState, BeanSortBy, BeanType, BlendComponent,
     CreateBeanRequest, CreateEquipmentRequest, DripperShape, EquipmentItem, EquipmentKind,
     FilterShape, GrinderCalibrationPoint, GrinderClickCalibration, RoastLevel, Roastery,
-    UpdateBeanRequest, UpdateEquipmentRequest, UserPreferences, reorder_custom_ids, sort_beans,
+    UpdateBeanRequest, UpdateEquipmentRequest, UserPreferences, format_click,
+    parse_archive_number_query, reorder_custom_ids, sort_beans,
 };
 use leptos::prelude::*;
 use uuid::Uuid;
@@ -11,6 +12,9 @@ use uuid::Uuid;
 use crate::api::ApiClient;
 use crate::components::confirm_dialog::ConfirmDialog;
 use crate::components::date_input::DateInput;
+use crate::components::decimal_input::{
+    DecimalInput, has_valid_decimal_places, sanitize_decimal_input, step_decimal_value,
+};
 use crate::components::info_tip::InfoTip;
 use crate::components::roastery_combobox::RoasteryComboBox;
 
@@ -169,6 +173,18 @@ fn safe_external_url(raw: &str) -> Option<String> {
     }
 }
 
+/// Parses a grinder click count of at least `min` with at most one decimal place.
+fn parse_click_input(raw: &str, min: f64) -> Option<f64> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || !has_valid_decimal_places(trimmed, 1) {
+        return None;
+    }
+    trimmed
+        .parse::<f64>()
+        .ok()
+        .filter(|v| v.is_finite() && *v >= min)
+}
+
 fn format_half_score(value: f64) -> String {
     if (value - value.round()).abs() < 1e-6 {
         format!("{:.0}", value.round())
@@ -213,7 +229,7 @@ pub fn EquipmentView(
     let grinder_detail_dialog_ref = NodeRef::<leptos::html::Dialog>::new();
     let calc_click_str = RwSignal::new(String::new());
     let calc_micron_str = RwSignal::new(String::new());
-    let calc_exact_info = RwSignal::new(Option::<(f64, u32, u32, bool)>::None);
+    let calc_exact_info = RwSignal::new(Option::<(f64, f64, u32, bool)>::None);
 
     let (confirm_open, set_confirm_open) = signal(false);
     let (confirm_title, set_confirm_title) = signal(String::new());
@@ -257,25 +273,25 @@ pub fn EquipmentView(
                 .unwrap_or_default(),
         );
         if let Some(cal) = item.grinder_calibration {
-            max_clicks_str.set(cal.max_clicks.map(|v| v.to_string()).unwrap_or_default());
+            max_clicks_str.set(cal.max_clicks.map(format_click).unwrap_or_default());
             let mut pts = cal.calibration_points;
-            pts.sort_by_key(|p| p.click);
+            pts.sort_by(|a, b| a.click.total_cmp(&b.click));
             if let Some(p0) = pts.first() {
-                cal_c1.set(p0.click.to_string());
+                cal_c1.set(format_click(p0.click));
                 cal_m1.set(p0.micron.to_string());
             } else {
                 cal_c1.set(String::new());
                 cal_m1.set(String::new());
             }
             if let Some(p1) = pts.get(1) {
-                cal_c2.set(p1.click.to_string());
+                cal_c2.set(format_click(p1.click));
                 cal_m2.set(p1.micron.to_string());
             } else {
                 cal_c2.set(String::new());
                 cal_m2.set(String::new());
             }
             if let Some(p2) = pts.get(2) {
-                cal_c3.set(p2.click.to_string());
+                cal_c3.set(format_click(p2.click));
                 cal_m3.set(p2.micron.to_string());
             } else {
                 cal_c3.set(String::new());
@@ -298,9 +314,9 @@ pub fn EquipmentView(
             && cal.is_calculable()
         {
             let mut pts = cal.calibration_points.clone();
-            pts.sort_by_key(|p| p.click);
-            let initial_click = pts.get(1).map(|p| p.click).unwrap_or(0);
-            calc_click_str.set(initial_click.to_string());
+            pts.sort_by(|a, b| a.click.total_cmp(&b.click));
+            let initial_click = pts.get(1).map(|p| p.click).unwrap_or(0.0);
+            calc_click_str.set(format_click(initial_click));
             calc_micron_str.set(
                 cal.micron_for_click_rounded(initial_click)
                     .map(|m| m.to_string())
@@ -316,7 +332,7 @@ pub fn EquipmentView(
             #[cfg(target_arch = "wasm32")]
             {
                 let dialog: &web_sys::HtmlDialogElement = &el;
-                let _ = dialog.set_attribute("closedby", "any");
+                let _ = dialog.set_attribute("closedby", "none");
                 if !dialog.open() {
                     let _ = dialog.show_modal();
                 }
@@ -388,11 +404,14 @@ pub fn EquipmentView(
             let max_opt = if max_raw.trim().is_empty() {
                 None
             } else {
-                match max_raw.trim().parse::<u32>() {
-                    Ok(v) if v >= 1 => Some(v),
-                    _ => {
-                        on_notify
-                            .run(("최대 클릭 수는 1 이상의 정수여야 합니다.".to_string(), true));
+                match parse_click_input(&max_raw, 1.0) {
+                    Some(v) => Some(v),
+                    None => {
+                        on_notify.run((
+                            "최대 클릭 수는 1 이상이며 소수점 첫째 자리까지 입력할 수 있습니다."
+                                .to_string(),
+                            true,
+                        ));
                         return;
                     }
                 }
@@ -422,9 +441,12 @@ pub fn EquipmentView(
                         ));
                         return;
                     }
-                    let Ok(click) = c_raw.trim().parse::<u32>() else {
+                    let Some(click) = parse_click_input(c_raw, 0.0) else {
                         on_notify.run((
-                            format!("기준점 {}의 클릭 수는 0 이상의 정수여야 합니다.", i + 1),
+                            format!(
+                                "기준점 {}의 클릭 수는 0 이상이며 소수점 첫째 자리까지 입력할 수 있습니다.",
+                                i + 1
+                            ),
                             true,
                         ));
                         return;
@@ -612,7 +634,6 @@ pub fn EquipmentView(
                     <div class="page-header">
                         <div>
                             <h1>"기물 관리"</h1>
-                            <p>"보유 중인 그라인더, 드리퍼(형태·스위치), 필터를 검색하고 관리합니다."</p>
                         </div>
                         <button type="button" class="btn btn-primary" on:click=open_create_eq>
                             "+ 기물 추가"
@@ -775,9 +796,9 @@ pub fn EquipmentView(
                                             let cal_chip = if is_grinder {
                                                 item.grinder_calibration.as_ref().and_then(|c| {
                                                     if c.is_calculable() {
-                                                        c.max_clicks.map(|max_c| (format!("최대 {max_c}클릭 · 캘리브레이션됨"), true))
+                                                        c.max_clicks.map(|max_c| (format!("최대 {}클릭 · 캘리브레이션됨", format_click(max_c)), true))
                                                     } else {
-                                                        c.max_clicks.map(|max_c| (format!("최대 {max_c}클릭"), false))
+                                                        c.max_clicks.map(|max_c| (format!("최대 {}클릭", format_click(max_c)), false))
                                                     }
                                                 })
                                             } else {
@@ -849,7 +870,6 @@ pub fn EquipmentView(
                 <div class="editor-header">
                     <div>
                         <h1>{move || if editing_id.get().is_some() { "기물 수정" } else { "새 기물 추가" }}</h1>
-                        <p>"기물 종류, 형태 호환 정보, 메모를 입력합니다."</p>
                     </div>
                     <button type="button" class="btn" on:click=close_editor_eq>
                         "← 목록으로"
@@ -952,21 +972,19 @@ pub fn EquipmentView(
 
                     <Show when=move || kind.get() == EquipmentKind::Grinder>
                         <div class="sub-panel stack" style="gap: 0.7rem;">
-                            <div class="stack" style="gap: 0.15rem;">
+                            <div class="label-with-tip">
                                 <strong>"클릭 · 마이크론 캘리브레이션 (선택)"</strong>
-                                <span class="hint">"최대 클릭 수와 3개의 (클릭 수, 마이크론) 기준점을 입력하면 자세히 보기에서 클릭↔마이크론을 양방향으로 역산할 수 있습니다. 입력하지 않아도 저장됩니다."</span>
+                                <InfoTip id="tip-grinder-cal" label="캘리브레이션 설명" text="최대 클릭 수와 기준점 3개를 입력하면 자세히 보기에서 클릭과 마이크론을 서로 변환할 수 있습니다." />
                             </div>
                             <div class="field" style="max-width: 220px;">
                                 <label for="eq-grinder-max-clicks">"최대 클릭 수"</label>
-                                <input
+                                <DecimalInput
                                     id="eq-grinder-max-clicks"
-                                    type="number"
-                                    autocomplete="off"
-                                    min="1"
-                                    step="1"
+                                    value=max_clicks_str
+                                    decimals=1
+                                    min=1.0
+                                    step_units=1
                                     placeholder="예: 60"
-                                    prop:value=move || max_clicks_str.get()
-                                    on:input=move |ev| max_clicks_str.set(event_target_value(&ev))
                                 />
                             </div>
                             <div class="grinder-cal-grid">
@@ -974,7 +992,7 @@ pub fn EquipmentView(
                                     <span class="grinder-cal-label">"기준점 1"</span>
                                     <div class="field">
                                         <label for="eq-cal-c1">"클릭 수"</label>
-                                        <input id="eq-cal-c1" type="number" autocomplete="off" min="0" step="1" placeholder="예: 10" prop:value=move || cal_c1.get() on:input=move |ev| cal_c1.set(event_target_value(&ev)) />
+                                        <DecimalInput id="eq-cal-c1" value=cal_c1 decimals=1 min=0.0 step_units=1 placeholder="예: 10" />
                                     </div>
                                     <div class="field">
                                         <label for="eq-cal-m1">"마이크론 (µm)"</label>
@@ -985,7 +1003,7 @@ pub fn EquipmentView(
                                     <span class="grinder-cal-label">"기준점 2"</span>
                                     <div class="field">
                                         <label for="eq-cal-c2">"클릭 수"</label>
-                                        <input id="eq-cal-c2" type="number" autocomplete="off" min="0" step="1" placeholder="예: 25" prop:value=move || cal_c2.get() on:input=move |ev| cal_c2.set(event_target_value(&ev)) />
+                                        <DecimalInput id="eq-cal-c2" value=cal_c2 decimals=1 min=0.0 step_units=1 placeholder="예: 25" />
                                     </div>
                                     <div class="field">
                                         <label for="eq-cal-m2">"마이크론 (µm)"</label>
@@ -996,7 +1014,7 @@ pub fn EquipmentView(
                                     <span class="grinder-cal-label">"기준점 3"</span>
                                     <div class="field">
                                         <label for="eq-cal-c3">"클릭 수"</label>
-                                        <input id="eq-cal-c3" type="number" autocomplete="off" min="0" step="1" placeholder="예: 40" prop:value=move || cal_c3.get() on:input=move |ev| cal_c3.set(event_target_value(&ev)) />
+                                        <DecimalInput id="eq-cal-c3" value=cal_c3 decimals=1 min=0.0 step_units=1 placeholder="예: 40" />
                                     </div>
                                     <div class="field">
                                         <label for="eq-cal-m3">"마이크론 (µm)"</label>
@@ -1035,22 +1053,7 @@ pub fn EquipmentView(
                 node_ref=grinder_detail_dialog_ref
                 class="confirm-dialog grinder-detail-dialog"
                 aria-labelledby="grinder-detail-title"
-                on:click=move |ev| {
-                    #[cfg(target_arch = "wasm32")]
-                    {
-                        use wasm_bindgen::JsCast;
-                        if let Some(target) = ev.target()
-                            && let Some(dlg) = grinder_detail_dialog_ref.get()
-                        {
-                            let dlg_el: &web_sys::Element = dlg.as_ref();
-                            if target.dyn_ref::<web_sys::Element>() == Some(dlg_el) {
-                                close_grinder_detail();
-                            }
-                        }
-                    }
-                    #[cfg(not(target_arch = "wasm32"))]
-                    let _ = ev;
-                }
+                on:cancel=move |ev: web_sys::Event| ev.prevent_default()
                 on:close=move |_| detail_grinder.set(None)
             >
                 {move || detail_grinder.get().map(|item| {
@@ -1058,44 +1061,44 @@ pub fn EquipmentView(
                     let cal_opt = item.grinder_calibration.clone();
                     let max_clicks = cal_opt.as_ref().and_then(|c| c.max_clicks);
                     let is_calculable = cal_opt.as_ref().is_some_and(GrinderClickCalibration::is_calculable);
-                    let cal_for_click = cal_opt.clone();
-                    let cal_for_slider = cal_opt.clone();
-                    let cal_for_micron = cal_opt.clone();
+                    let cal_store = StoredValue::new(cal_opt.clone().filter(GrinderClickCalibration::is_calculable));
                     let range_chip = cal_opt.as_ref().and_then(|c| c.micron_range());
                     let sorted_pts = cal_opt
                         .as_ref()
                         .filter(|c| c.is_calculable())
                         .map(|c| {
                             let mut pts = c.calibration_points.clone();
-                            pts.sort_by_key(|p| p.click);
+                            pts.sort_by(|a, b| a.click.total_cmp(&b.click));
                             pts
                         });
 
-                    let update_from_click = move |raw: String, cal_ref: &Option<GrinderClickCalibration>| {
-                        calc_click_str.set(raw.clone());
+                    let update_from_click = move |raw: String| {
+                        let micron = raw.trim().parse::<f64>().ok().and_then(|c_val| {
+                            cal_store.with_value(|cal| {
+                                cal.as_ref().and_then(|c| c.micron_for_click_rounded(c_val))
+                            })
+                        });
+                        calc_click_str.set(raw);
                         calc_exact_info.set(None);
-                        if let Some(cal) = cal_ref.as_ref().filter(|c| c.is_calculable())
-                            && let Ok(c_val) = raw.trim().parse::<u32>()
-                            && let Some(m) = cal.micron_for_click_rounded(c_val)
-                        {
-                            calc_micron_str.set(m.to_string());
-                        } else {
-                            calc_micron_str.set(String::new());
-                        }
+                        calc_micron_str.set(micron.map(|m| m.to_string()).unwrap_or_default());
+                    };
+                    let step_click = move |delta_units: i64| {
+                        update_from_click(step_decimal_value(
+                            &calc_click_str.get_untracked(),
+                            delta_units,
+                            1,
+                            0.0,
+                            max_clicks,
+                        ));
                     };
 
                     view! {
-                        <div class="row-between">
-                            <h1 id="grinder-detail-title">{item.name.clone()}</h1>
-                            <button type="button" class="btn btn-sm" on:click=move |_| close_grinder_detail()>
-                                "닫기"
-                            </button>
-                        </div>
+                        <h1 id="grinder-detail-title">{item.name.clone()}</h1>
 
                         <div class="metric-strip">
                             <span class="metric-chip">{item.kind.label_ko()}</span>
                             {max_clicks.map(|mc| view! {
-                                <span class="metric-chip">{format!("최대 {mc}클릭")}</span>
+                                <span class="metric-chip">{format!("최대 {}클릭", format_click(mc))}</span>
                             })}
                             {range_chip.map(|(lo, hi)| view! {
                                 <span class="metric-chip positive">{format!("{lo} ~ {hi} µm")}</span>
@@ -1112,44 +1115,83 @@ pub fn EquipmentView(
                                 <div class="field">
                                     <label for="grinder-calc-click">
                                         {match max_clicks {
-                                            Some(mc) => format!("클릭 수 (0 ~ {mc})"),
+                                            Some(mc) => format!("클릭 수 (0 ~ {})", format_click(mc)),
                                             None => "클릭 수".to_string(),
                                         }}
                                     </label>
-                                    <input
-                                        id="grinder-calc-click"
-                                        type="number"
-                                        autocomplete="off"
-                                        min="0"
-                                        max=max_clicks.map(|v| v.to_string())
-                                        step="1"
-                                        placeholder="예: 24"
-                                        prop:value=move || calc_click_str.get()
-                                        on:input=move |ev| {
-                                            let raw = event_target_value(&ev);
-                                            update_from_click(raw, &cal_for_click);
-                                        }
-                                    />
+                                    <div class="decimal-input-box">
+                                        <input
+                                            id="grinder-calc-click"
+                                            class="decimal-input-field"
+                                            type="text"
+                                            inputmode="decimal"
+                                            autocomplete="off"
+                                            spellcheck="false"
+                                            placeholder="예: 24.5"
+                                            prop:value=move || calc_click_str.get()
+                                            on:input=move |ev| {
+                                                let raw = event_target_value(&ev);
+                                                let cleaned = sanitize_decimal_input(&raw, 1);
+                                                if cleaned != raw {
+                                                    event_target::<web_sys::HtmlInputElement>(&ev).set_value(&cleaned);
+                                                }
+                                                update_from_click(cleaned);
+                                            }
+                                            on:keydown=move |ev| {
+                                                match ev.key().as_str() {
+                                                    "ArrowUp" => {
+                                                        ev.prevent_default();
+                                                        step_click(1);
+                                                    }
+                                                    "ArrowDown" => {
+                                                        ev.prevent_default();
+                                                        step_click(-1);
+                                                    }
+                                                    _ => {}
+                                                }
+                                            }
+                                        />
+                                        <div class="decimal-step-group" role="group" aria-label="클릭 수 조절 (±0.1)">
+                                            <button
+                                                type="button"
+                                                class="decimal-step-btn"
+                                                tabindex="-1"
+                                                aria-label="0.1 감소"
+                                                on:click=move |_| step_click(-1)
+                                            >
+                                                "−"
+                                            </button>
+                                            <button
+                                                type="button"
+                                                class="decimal-step-btn"
+                                                tabindex="-1"
+                                                aria-label="0.1 증가"
+                                                on:click=move |_| step_click(1)
+                                            >
+                                                "+"
+                                            </button>
+                                        </div>
+                                    </div>
                                     {max_clicks.map(|mc| view! {
                                         <input
                                             id="grinder-calc-slider"
                                             class="grinder-calc-slider"
                                             type="range"
                                             min="0"
-                                            max=mc.to_string()
-                                            step="1"
+                                            max=format_click(mc)
+                                            step="0.1"
                                             aria-label="클릭 수 슬라이더"
                                             prop:value=move || {
                                                 calc_click_str
                                                     .get()
                                                     .trim()
-                                                    .parse::<u32>()
-                                                    .map(|v| v.min(mc).to_string())
+                                                    .parse::<f64>()
+                                                    .map(|v| format_click(v.min(mc).max(0.0)))
                                                     .unwrap_or_else(|_| "0".to_string())
                                             }
                                             on:input=move |ev| {
-                                                let raw = event_target_value(&ev);
-                                                update_from_click(raw, &cal_for_slider);
+                                                let val = event_target_value(&ev).parse::<f64>().unwrap_or(0.0);
+                                                update_from_click(format_click(val.min(mc).max(0.0)));
                                             }
                                         />
                                     })}
@@ -1168,71 +1210,43 @@ pub fn EquipmentView(
                                         prop:value=move || calc_micron_str.get()
                                         on:input=move |ev| {
                                             let raw = event_target_value(&ev);
-                                            calc_micron_str.set(raw.clone());
-                                            if let Some(cal) = cal_for_micron.as_ref().filter(|c| c.is_calculable())
-                                                && let Ok(m_val) = raw.trim().parse::<f64>()
-                                                && m_val.is_finite()
-                                                && m_val >= 0.0
-                                                && let Some(matched) = cal.click_for_micron(m_val)
-                                            {
-                                                calc_click_str.set(matched.nearest_click.to_string());
-                                                calc_exact_info.set(Some((
-                                                    matched.exact_click,
-                                                    matched.nearest_click,
-                                                    matched.nearest_click_micron,
-                                                    matched.clamped,
-                                                )));
-                                            } else {
-                                                calc_exact_info.set(None);
+                                            let matched = raw.trim().parse::<f64>().ok().and_then(|m_val| {
+                                                cal_store.with_value(|cal| {
+                                                    cal.as_ref().and_then(|c| c.click_for_micron(m_val))
+                                                })
+                                            });
+                                            calc_micron_str.set(raw);
+                                            if let Some(m) = matched {
+                                                calc_click_str.set(format_click(m.nearest_click));
                                             }
+                                            calc_exact_info.set(matched.map(|m| {
+                                                (m.exact_click, m.nearest_click, m.nearest_click_micron, m.clamped)
+                                            }));
                                         }
                                     />
                                 </div>
                             </div>
 
-                            <div class="grinder-calc-result">
-                                {move || {
-                                    if !is_calculable {
-                                        return view! {
-                                            <div class="stack" style="gap: 0.2rem;">
-                                                <strong class="grinder-calc-result-main">"마이크론: —"</strong>
-                                                <span class="hint">"캘리브레이션이 설정되지 않아 마이크론이 계산되지 않습니다. '수정'에서 최대 클릭 수와 기준점 3개를 입력해 보세요."</span>
-                                            </div>
-                                        }.into_any();
-                                    }
-                                    if let Some((exact, nearest, near_m, clamped)) = calc_exact_info.get() {
-                                        view! {
-                                            <div class="stack" style="gap: 0.2rem;">
-                                                <strong class="grinder-calc-result-main">
-                                                    {format!("정확히 약 {exact:.1} 클릭 → 가장 가까운 {nearest} 클릭 ({near_m} µm)")}
-                                                </strong>
-                                                {clamped.then(|| view! {
-                                                    <span class="hint-warn">"입력한 마이크론이 이 그라인더의 설정 가능 범위를 벗어나 최소/최대 클릭으로 조정되었습니다."</span>
-                                                })}
-                                            </div>
-                                        }.into_any()
-                                    } else {
-                                        let c_txt = calc_click_str.get();
-                                        let m_txt = calc_micron_str.get();
-                                        if m_txt.trim().is_empty() {
-                                            view! {
-                                                <span class="hint">"유효한 클릭 수(0 ~ 최대 클릭 수)를 입력하거나 선택하세요."</span>
-                                            }.into_any()
-                                        } else {
-                                            view! {
-                                                <strong class="grinder-calc-result-main">
-                                                    {format!("{} 클릭 → 약 {} µm", c_txt.trim(), m_txt.trim())}
-                                                </strong>
-                                            }.into_any()
-                                        }
-                                    }
-                                }}
-                            </div>
+                            {move || {
+                                if !is_calculable {
+                                    return Some(view! {
+                                        <div class="grinder-calc-result">
+                                            <span class="hint">"캘리브레이션이 설정되지 않았습니다. '수정'에서 기준점을 입력하세요."</span>
+                                        </div>
+                                    });
+                                }
+                                let clamped = calc_exact_info.get().is_some_and(|(_, _, _, clamped)| clamped);
+                                clamped.then(|| view! {
+                                    <div class="grinder-calc-result">
+                                        <span class="hint-warn">"설정 가능 범위를 벗어나 최소/최대 클릭으로 조정되었습니다."</span>
+                                    </div>
+                                })
+                            }}
 
                             {sorted_pts.map(|pts| view! {
                                 <div class="metric-strip">
                                     {pts.into_iter().map(|p| view! {
-                                        <span class="metric-chip">{format!("{}클릭 = {}µm", p.click, p.micron)}</span>
+                                        <span class="metric-chip">{format!("{}클릭 = {}µm", format_click(p.click), p.micron)}</span>
                                     }).collect_view()}
                                 </div>
                             })}
@@ -1381,6 +1395,21 @@ pub fn BeansView(
         leptos::task::spawn_local(async move {
             if let Err(err) = client.save_user_preferences(&prefs).await {
                 on_notify.run((format!("필드 설정 저장 실패: {err}"), true));
+            }
+        });
+    };
+
+    let show_archive = Memo::new(move |_| user_prefs.get().bean_archive_numbering);
+
+    let set_archive_numbering = move |enabled: bool| {
+        let mut prefs = user_prefs.get_untracked();
+        prefs.bean_archive_numbering = enabled;
+        let _ = user_prefs.try_set(prefs.clone());
+        let client = api.get_untracked();
+        leptos::task::spawn_local(async move {
+            if let Err(err) = client.save_user_preferences(&prefs).await {
+                let _ = user_prefs.try_update(|p| p.bean_archive_numbering = !enabled);
+                on_notify.run((format!("번호 아카이빙 설정 저장 실패: {err}"), true));
             }
         });
     };
@@ -1874,6 +1903,7 @@ pub fn BeansView(
         let f = list_filter.get();
         let field = search_field.get();
         let q = search_q.get().trim().to_lowercase();
+        let q_number = parse_archive_number_query(&q);
         let roast_opt = filter_roast.get().trim().parse::<RoastLevel>().ok();
         let type_opt = filter_type.get().trim().parse::<BeanType>().ok();
         let r_from = filter_roast_from.get();
@@ -1913,8 +1943,11 @@ pub fn BeansView(
                     }
                 }
                 if !q.is_empty() {
+                    let number_matched = q_number.is_some() && b.archive_number == q_number;
                     let matched = match field {
-                        BeanSearchField::Name => b.name.to_lowercase().contains(&q),
+                        BeanSearchField::Name => {
+                            number_matched || b.name.to_lowercase().contains(&q)
+                        }
                         BeanSearchField::Roastery => b
                             .roastery
                             .as_deref()
@@ -1943,7 +1976,7 @@ pub fn BeansView(
                             ]
                             .join(" ")
                             .to_lowercase();
-                            hay.contains(&q)
+                            number_matched || hay.contains(&q)
                         }
                     };
                     if !matched {
@@ -2038,7 +2071,6 @@ pub fn BeansView(
                     <div class="page-header">
                         <div>
                             <h1>"원두 관리"</h1>
-                            <p>"싱글·블렌드 원두, 디게싱·소진 상태, 상세 산지 정보와 로스터 지표를 관리합니다."</p>
                         </div>
                         <button type="button" class="btn btn-primary" on:click=open_create_bean>
                             "+ 원두 추가"
@@ -2073,7 +2105,7 @@ pub fn BeansView(
                                         id="bean-search-q"
                                         type="search"
                                         autocomplete="off"
-                                        placeholder="제품 이름, 로스팅 업체, 향미로 검색..."
+                                        placeholder="제품 이름, #번호, 로스팅 업체, 향미로 검색..."
                                         prop:value=move || search_q.get()
                                         on:input=move |ev| search_q.set(event_target_value(&ev))
                                     />
@@ -2163,28 +2195,43 @@ pub fn BeansView(
                         </div>
                     </search>
 
-                    <div class="row">
-                        <button
-                            type="button"
-                            class=move || if list_filter.get() == BeanListFilter::Active { "chip-btn active" } else { "chip-btn" }
-                            on:click=move |_| list_filter.set(BeanListFilter::Active)
-                        >
-                            {move || format!("보유 중 ({})", counts.get().0)}
-                        </button>
-                        <button
-                            type="button"
-                            class=move || if list_filter.get() == BeanListFilter::Archived { "chip-btn active" } else { "chip-btn" }
-                            on:click=move |_| list_filter.set(BeanListFilter::Archived)
-                        >
-                            {move || format!("원두 소진 ({})", counts.get().1)}
-                        </button>
-                        <button
-                            type="button"
-                            class=move || if list_filter.get() == BeanListFilter::All { "chip-btn active" } else { "chip-btn" }
-                            on:click=move |_| list_filter.set(BeanListFilter::All)
-                        >
-                            {move || format!("전체 ({})", counts.get().2)}
-                        </button>
+                    <div class="row-between">
+                        <div class="row">
+                            <button
+                                type="button"
+                                class=move || if list_filter.get() == BeanListFilter::Active { "chip-btn active" } else { "chip-btn" }
+                                on:click=move |_| list_filter.set(BeanListFilter::Active)
+                            >
+                                {move || format!("보유 중 ({})", counts.get().0)}
+                            </button>
+                            <button
+                                type="button"
+                                class=move || if list_filter.get() == BeanListFilter::Archived { "chip-btn active" } else { "chip-btn" }
+                                on:click=move |_| list_filter.set(BeanListFilter::Archived)
+                            >
+                                {move || format!("원두 소진 ({})", counts.get().1)}
+                            </button>
+                            <button
+                                type="button"
+                                class=move || if list_filter.get() == BeanListFilter::All { "chip-btn active" } else { "chip-btn" }
+                                on:click=move |_| list_filter.set(BeanListFilter::All)
+                            >
+                                {move || format!("전체 ({})", counts.get().2)}
+                            </button>
+                        </div>
+                        <div class="label-with-tip">
+                            <label class="checkbox-inline" for="bean-archive-numbering">
+                                <input
+                                    id="bean-archive-numbering"
+                                    type="checkbox"
+                                    class="checkbox-custom"
+                                    prop:checked=move || show_archive.get()
+                                    on:change=move |ev| set_archive_numbering(event_target_checked(&ev))
+                                />
+                                <span>"번호 아카이빙"</span>
+                            </label>
+                            <InfoTip id="tip-bean-archive-numbering" label="번호 아카이빙 설명" text="원두 등록 시 #1, #2... 자동 부여 (삭제 시 번호 미재사용)" />
+                        </div>
                     </div>
 
                     <Show when=move || sort_by.get() == BeanSortBy::Custom>
@@ -2199,6 +2246,7 @@ pub fn BeansView(
                         let visible_ids: Vec<Uuid> = items.iter().map(|b| b.id).collect();
                         let total_visible = items.len();
                         let today = today_local_date();
+                        let show_number = show_archive.get();
                         if items.is_empty() {
                             view! {
                                 <div class="empty-state">
@@ -2231,13 +2279,14 @@ pub fn BeansView(
                                             let is_first = idx == 0;
                                             let is_last = idx + 1 >= total_visible;
                                             let del_name = bean.name.clone();
+                                            let title = bean.display_name(show_number);
                                             let archive_chk_id = format!("bean-done-{}", bean.id);
                                             let elapsed_label = bean.days_since_roast(today).map(format_roast_elapsed);
                                             let degas_label = bean.days_until_degassing(today).map(format_degassing_status);
                                             view! {
                                                 <article class=if bean.is_archived { "card stack bean-card-archived" } else { "card stack" } style="gap: 0.65rem;">
                                                     <div class="row-between">
-                                                        <h3 class="card-title">{bean.name}</h3>
+                                                        <h3 class="card-title">{title}</h3>
                                                         <div class="row" style="gap: 0.35rem;">
                                                             {is_custom.then(|| view! {
                                                                 <span class="reorder-btn-group">
@@ -2379,7 +2428,6 @@ pub fn BeansView(
                 <div class="editor-header">
                     <div>
                         <h1>{move || if editing_id.get().is_some() { "원두 수정" } else { "새 원두 추가" }}</h1>
-                        <p>"제품 정보, 블렌드 비율, 로스팅 날짜, 상세 산지 및 로스터 지표를 입력합니다."</p>
                     </div>
                     <button type="button" class="btn" on:click=close_editor_bean>
                         "← 목록으로"
@@ -2507,7 +2555,7 @@ pub fn BeansView(
                                 when=move || image_data_url.get().is_some()
                                 fallback=move || view! {
                                     <div class="paste-zone-empty">
-                                        <p>"이 영역을 클릭하고 Ctrl+V로 클립보드 이미지를 붙여넣거나 파일을 선택하세요."</p>
+                                        <p>"클릭 후 Ctrl+V로 붙여넣거나 파일을 선택하세요."</p>
                                         <label class="btn btn-sm">
                                             "이미지 파일 선택"
                                             <input
@@ -2733,7 +2781,7 @@ pub fn BeansView(
                             </Show>
                         </div>
                         <Show when=move || !has_any_bean_crop_visible(&user_prefs.get().bean_fields)>
-                            <p class="hint" style="margin: 0;">"표시 중인 필드가 없습니다. 아래 '필드 편집'에서 항목을 켤 수 있습니다."</p>
+                            <p class="hint" style="margin: 0;">"표시 중인 필드가 없습니다."</p>
                         </Show>
                         <div class="category-field-editor-bar">
                             <button id="btn-bean-fields-crop" type="button" class="btn btn-sm field-editor-inline-btn" on:click=move |_| open_field_editor(BeanFieldCategory::Crop)>
@@ -2812,7 +2860,7 @@ pub fn BeansView(
                             </Show>
                         </div>
                         <Show when=move || !has_any_bean_roast_visible(&user_prefs.get().bean_fields)>
-                            <p class="hint" style="margin: 0;">"표시 중인 필드가 없습니다. 아래 '필드 편집'에서 항목을 켤 수 있습니다."</p>
+                            <p class="hint" style="margin: 0;">"표시 중인 필드가 없습니다."</p>
                         </Show>
                         <div class="category-field-editor-bar">
                             <button id="btn-bean-fields-roast" type="button" class="btn btn-sm field-editor-inline-btn" on:click=move |_| open_field_editor(BeanFieldCategory::Roast)>
@@ -2898,7 +2946,7 @@ pub fn BeansView(
                             </Show>
                         </div>
                         <Show when=move || !has_any_bean_quality_visible(&user_prefs.get().bean_fields)>
-                            <p class="hint" style="margin: 0;">"표시 중인 필드가 없습니다. 아래 '필드 편집'에서 항목을 켤 수 있습니다."</p>
+                            <p class="hint" style="margin: 0;">"표시 중인 필드가 없습니다."</p>
                         </Show>
                         <div class="category-field-editor-bar">
                             <button id="btn-bean-fields-quality" type="button" class="btn btn-sm field-editor-inline-btn" on:click=move |_| open_field_editor(BeanFieldCategory::Quality)>
@@ -2994,6 +3042,7 @@ pub fn BeansView(
                         || (bf.quality_avg_bean_diameter && bean.avg_bean_diameter.is_some())
                         || (bf.quality_screen_size && bean.screen_size.is_some())
                         || (bf.quality_size_grade && bean.size_grade.is_some());
+                    let title = bean.display_name(show_archive.get());
                     let visible_memo = bean.memo;
                     let safe_url = bean.purchase_url.as_deref().and_then(safe_external_url);
                     let has_any_detail = has_blend
@@ -3005,7 +3054,7 @@ pub fn BeansView(
                         || safe_url.is_some();
                     view! {
                         <div class="row-between">
-                            <h1 id="bean-detail-title">{bean.name.clone()}</h1>
+                            <h1 id="bean-detail-title">{title}</h1>
                             <button type="button" class="btn btn-sm" on:click=move |_| close_detail()>
                                 "닫기"
                             </button>
@@ -3026,8 +3075,7 @@ pub fn BeansView(
                                     >
                                         <img class="bean-detail-image" src=src alt=bean.name.clone() />
                                     </button>
-                                    <div class="row-between">
-                                        <span class="hint">"이미지를 클릭하면 원본 크기로 크게 볼 수 있습니다."</span>
+                                    <div class="row" style="justify-content: flex-end;">
                                         <button
                                             type="button"
                                             class="btn btn-sm"
@@ -3168,7 +3216,7 @@ pub fn BeansView(
                         })}
 
                         {(!has_any_detail).then(|| view! {
-                            <p class="hint" style="margin: 0;">"추가 상세 정보가 없습니다. '수정' 버튼을 눌러 메모, 이미지, 산지, 로스터 지표를 등록할 수 있습니다."</p>
+                            <p class="hint" style="margin: 0;">"추가 상세 정보가 없습니다."</p>
                         })}
                     }
                 })}
@@ -3240,17 +3288,19 @@ pub fn BeansView(
                 }
             >
                 <div class="row-between">
-                    <h1 id="bean-field-editor-title">
-                        {move || match active_field_category.get() {
-                            Some(cat) => format!("{} — 필드 편집", cat.title_ko()),
-                            None => "필드 편집".to_string(),
-                        }}
-                    </h1>
+                    <div class="label-with-tip">
+                        <h1 id="bean-field-editor-title">
+                            {move || match active_field_category.get() {
+                                Some(cat) => format!("{} — 필드 편집", cat.title_ko()),
+                                None => "필드 편집".to_string(),
+                            }}
+                        </h1>
+                        <InfoTip id="tip-bean-field-editor" label="필드 편집 설명" text="숨긴 항목의 기존 값은 그대로 보존되며, 다시 켜면 바로 표시됩니다." />
+                    </div>
                     <button type="button" class="btn btn-sm" on:click=move |_| close_field_editor()>
                         "닫기"
                     </button>
                 </div>
-                <p class="hint" style="margin: 0;">"표시할 항목을 선택하세요. 숨긴 항목의 기존 값은 DB에 그대로 보존되며, 다시 켜면 바로 표시됩니다."</p>
 
                 <div class="stack" style="gap: 0.9rem;">
                     {move || match active_field_category.get() {
@@ -3476,5 +3526,21 @@ fn non_empty(raw: String) -> Option<String> {
         None
     } else {
         Some(trimmed.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_click_input_allows_one_decimal_and_enforces_min() {
+        assert_eq!(parse_click_input("24.5", 0.0), Some(24.5));
+        assert_eq!(parse_click_input(" 24. ", 0.0), Some(24.0));
+        assert_eq!(parse_click_input("0", 0.0), Some(0.0));
+        assert_eq!(parse_click_input("0.9", 1.0), None);
+        assert_eq!(parse_click_input("24.55", 0.0), None);
+        assert_eq!(parse_click_input("", 0.0), None);
+        assert_eq!(parse_click_input("-1", 0.0), None);
     }
 }

@@ -2,7 +2,7 @@ use chrono::{DateTime, Utc};
 use cofestory_core::{
     Bean, CoeScores, CreateCuppingNoteRequest, CuppingNote, CuppingScores, EquipmentItem,
     EquipmentKind, NoteSortBy, Recipe, RoastLevel, ScoreSystem, UpdateCuppingNoteRequest,
-    calculate_extraction_yield, format_duration_mmss, format_extraction_yield,
+    UserPreferences, calculate_extraction_yield, format_duration_mmss, format_extraction_yield,
     format_signed_diff_g,
 };
 use leptos::prelude::*;
@@ -13,6 +13,7 @@ use crate::components::combobox::{ComboBox, ComboOption, SearchableSelect, Selec
 use crate::components::confirm_dialog::ConfirmDialog;
 use crate::components::date_input::DateInput;
 use crate::components::decimal_input::{DecimalInput, has_valid_decimal_places};
+use crate::components::info_tip::InfoTip;
 use crate::components::inventory::{format_roast_elapsed, today_local_date};
 use crate::components::radar_chart::RadarChart;
 
@@ -59,6 +60,7 @@ pub fn CuppingNotesView(
     equipment: RwSignal<Vec<EquipmentItem>>,
     beans: RwSignal<Vec<Bean>>,
     prefill: RwSignal<Option<BrewDraftPrefill>>,
+    user_prefs: RwSignal<UserPreferences>,
     default_score_system: RwSignal<ScoreSystem>,
     on_reload: Callback<()>,
     on_notify: Callback<(String, bool)>,
@@ -292,18 +294,32 @@ pub fn CuppingNotesView(
     });
 
     let editor_bean_options = Signal::derive(move || {
+        let show_archive_number = user_prefs.get().bean_archive_numbering;
         let mut opts = Vec::new();
         if let Some(lb) = legacy_bean.get() {
+            // Keep the bean name recorded on the note, but number it like its stored bean.
+            let recorded_name = beans
+                .get()
+                .into_iter()
+                .find(|b| Some(b.id) == lb.id)
+                .map(|b| {
+                    Bean {
+                        name: lb.name.clone(),
+                        ..b
+                    }
+                    .display_name(show_archive_number)
+                })
+                .unwrap_or(lb.name);
             opts.push(SelectOption {
                 id: "__legacy__".to_string(),
-                label: format!("{} (기존 기록)", lb.name),
+                label: format!("{recorded_name} (기존 기록)"),
                 badge: lb.roastery,
             });
         }
         for b in active_beans.get() {
             opts.push(SelectOption {
                 id: b.id.to_string(),
-                label: b.name,
+                label: b.display_name(show_archive_number),
                 badge: b.roastery,
             });
         }
@@ -1123,7 +1139,6 @@ pub fn CuppingNotesView(
                     <div class="page-header">
                         <div>
                             <h1>"브루잉 노트"</h1>
-                            <p>"보유 중인 원두와 레시피를 선택해 추출 변수, 농도(TDS)·수율, 맛 평가를 기록합니다."</p>
                         </div>
                         <button type="button" class="btn btn-primary" on:click=open_create>
                             "+ 새 브루잉 노트"
@@ -1257,7 +1272,7 @@ pub fn CuppingNotesView(
                             view! {
                                 <div class="empty-state">
                                     <p>{if notes.get().is_empty() {
-                                        "기록된 브루잉 노트가 없습니다. 추출 후 첫 노트를 남겨 보세요."
+                                        "기록된 브루잉 노트가 없습니다."
                                     } else {
                                         "검색/필터 조건에 일치하는 브루잉 노트가 없습니다."
                                     }}</p>
@@ -1384,7 +1399,6 @@ pub fn CuppingNotesView(
                 <div class="editor-header">
                     <div>
                         <h1>{move || if editing_id.get().is_some() { "브루잉 노트 수정" } else { "새 브루잉 노트 작성" }}</h1>
-                        <p>"보유 중인 원두와 레시피를 선택해 실제 추출 변수, 농도(TDS)·수율 및 맛 평가를 기록합니다."</p>
                     </div>
                     <button type="button" class="btn" on:click=close_editor>
                         "← 목록으로"
@@ -1421,7 +1435,7 @@ pub fn CuppingNotesView(
                                 required=true
                             />
                             <Show when=move || active_beans.get().is_empty() && legacy_bean.get().is_none()>
-                                <span class="hint-warn">"보유 중인 원두가 없습니다. '원두 관리' 탭에서 원두를 먼저 등록해 주세요."</span>
+                                <span class="hint-warn">"'원두 관리' 탭에서 원두를 먼저 등록해 주세요."</span>
                             </Show>
                         </div>
                     </div>
@@ -1454,7 +1468,7 @@ pub fn CuppingNotesView(
                                 prop:checked=move || custom_consumed_date.get()
                                 on:change=move |ev| custom_consumed_date.set(event_target_checked(&ev))
                             />
-                            <span>"커피 섭취 일자 직접 지정 (기본: 등록 일자와 동일)"</span>
+                            <span>"커피 섭취 일자 직접 지정"</span>
                         </label>
                         <Show when=move || custom_consumed_date.get()>
                             <div style="min-width: 240px;">
@@ -1615,7 +1629,10 @@ pub fn CuppingNotesView(
                                     />
                                 </div>
                                 <div class="field">
-                                    <label for="note-tds">"농도 · TDS (%) (선택)"</label>
+                                    <div class="label-with-tip">
+                                        <label for="note-tds">"농도 · TDS (%) (선택)"</label>
+                                        <InfoTip id="tip-note-tds" label="농도·수율 계산 설명" text="수율(%) = 최종 추출량(g) × TDS(%) ÷ 커피 양(g). 최종 추출량과 TDS를 입력하면 자동 계산됩니다." />
+                                    </div>
                                     <DecimalInput
                                         id="note-tds"
                                         value=tds_percent_str
@@ -1655,7 +1672,7 @@ pub fn CuppingNotesView(
                                             <span class="metric-chip positive">{format!("수율 {} (자동 저장)", format_extraction_yield(ey))}</span>
                                         })}
                                         {(tds_opt.is_some() && !has_yield).then(|| view! {
-                                            <span class="metric-chip warn">"수율 계산을 위해 최종 추출량(g)을 입력해 주세요."</span>
+                                            <span class="metric-chip warn">"수율 계산에 최종 추출량(g) 필요"</span>
                                         })}
                                     </div>
                                 })

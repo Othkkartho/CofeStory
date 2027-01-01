@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
-use crate::ai_tools::{cofestory_tool_specs, execute_cofestory_tool};
+use crate::ai_tools::{ToolSpec, cofestory_tool_specs, execute_cofestory_tool};
 use crate::error::StorageError;
 use crate::repository::StorageRepository;
 use crate::secrets::{
@@ -1073,14 +1073,8 @@ impl AiService {
         read_only: bool,
     ) -> Result<(String, Vec<AiToolAction>), StorageError> {
         let declarations: Vec<Value> = cofestory_tool_specs(read_only)
-            .into_iter()
-            .map(|s| {
-                json!({
-                    "name": s.name,
-                    "description": s.description,
-                    "parameters": s.input_schema
-                })
-            })
+            .iter()
+            .map(gemini_function_declaration)
             .collect();
         let mut contents = Vec::with_capacity(input_messages.len());
         for m in input_messages {
@@ -1466,6 +1460,105 @@ impl AiService {
     }
 }
 
+/// Builds a Gemini `functionDeclarations` entry, omitting `parameters` for zero-argument tools.
+fn gemini_function_declaration(spec: &ToolSpec) -> Value {
+    let mut declaration = json!({
+        "name": spec.name,
+        "description": spec.description
+    });
+    if let Some(params) = sanitize_schema_for_gemini(&spec.input_schema)
+        && let Some(obj) = declaration.as_object_mut()
+    {
+        obj.insert("parameters".to_string(), params);
+    }
+    declaration
+}
+
+fn gemini_scalar_type(json_type: &str) -> Option<&'static str> {
+    match json_type {
+        "string" => Some("STRING"),
+        "number" => Some("NUMBER"),
+        "integer" => Some("INTEGER"),
+        "boolean" => Some("BOOLEAN"),
+        "array" => Some("ARRAY"),
+        "object" => Some("OBJECT"),
+        _ => None,
+    }
+}
+
+/// Converts a JSON Schema into the OpenAPI-style subset accepted by Gemini `generateContent`.
+///
+/// Gemini's `type` is a single enum value, so `["string", "null"]` becomes `STRING` with
+/// `nullable: true`. Unsupported keywords are dropped. Returns `None` for non-object input and
+/// for `OBJECT` schemas without any properties, which Gemini rejects.
+fn sanitize_schema_for_gemini(schema: &Value) -> Option<Value> {
+    let source = schema.as_object()?;
+    let mut out = serde_json::Map::new();
+    let mut nullable = source.get("nullable").and_then(Value::as_bool) == Some(true);
+
+    let json_type = match source.get("type") {
+        Some(Value::String(t)) => Some(t.as_str()),
+        Some(Value::Array(types)) => {
+            let mut names = types.iter().filter_map(Value::as_str);
+            nullable |= names.clone().any(|t| t == "null");
+            names.find(|t| *t != "null")
+        }
+        _ => None,
+    };
+    let gemini_type = json_type.and_then(gemini_scalar_type);
+    if let Some(t) = gemini_type {
+        out.insert("type".to_string(), json!(t));
+    }
+
+    for key in ["description", "format"] {
+        if let Some(value) = source.get(key) {
+            out.insert(key.to_string(), value.clone());
+        }
+    }
+
+    if let Some(values) = source.get("enum").and_then(Value::as_array) {
+        nullable |= values.iter().any(Value::is_null);
+        let strings: Vec<Value> = values.iter().filter(|v| v.is_string()).cloned().collect();
+        if !strings.is_empty() {
+            out.insert("enum".to_string(), Value::Array(strings));
+        }
+    }
+
+    let properties: serde_json::Map<String, Value> = source
+        .get("properties")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+        .filter_map(|(name, child)| Some((name.clone(), sanitize_schema_for_gemini(child)?)))
+        .collect();
+    if properties.is_empty() {
+        if gemini_type == Some("OBJECT") {
+            return None;
+        }
+    } else {
+        let required: Vec<Value> = source
+            .get("required")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter(|name| name.as_str().is_some_and(|n| properties.contains_key(n)))
+            .cloned()
+            .collect();
+        if !required.is_empty() {
+            out.insert("required".to_string(), Value::Array(required));
+        }
+        out.insert("properties".to_string(), Value::Object(properties));
+    }
+
+    if let Some(items) = source.get("items").and_then(sanitize_schema_for_gemini) {
+        out.insert("items".to_string(), items);
+    }
+    if nullable {
+        out.insert("nullable".to_string(), json!(true));
+    }
+    Some(Value::Object(out))
+}
+
 fn validate_chat_attachments(messages: &[AiChatMessage]) -> Result<(), StorageError> {
     for msg in messages {
         if msg.attachments.len() > MAX_AI_ATTACHMENTS_PER_MESSAGE {
@@ -1549,4 +1642,155 @@ fn is_thinking_unsupported_error(status: u16, msg: &str) -> bool {
     ]
     .iter()
     .any(|kw| lower.contains(kw))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const GEMINI_TYPES: [&str; 6] = ["STRING", "NUMBER", "INTEGER", "BOOLEAN", "ARRAY", "OBJECT"];
+
+    /// Walks `source` and its sanitized form together so that silently dropped nodes also fail.
+    fn assert_gemini_schema(path: &str, source: &Value, schema: &Value) {
+        let ty = schema["type"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{path}: type must be a scalar, got {}", schema["type"]));
+        assert!(GEMINI_TYPES.contains(&ty), "{path}: unexpected type {ty}");
+
+        if let Some(values) = schema.get("enum") {
+            let values = values.as_array().unwrap();
+            assert!(!values.is_empty(), "{path}: empty enum");
+            assert!(values.iter().all(Value::is_string), "{path}: {values:?}");
+        }
+
+        let source_nullable = source["type"]
+            .as_array()
+            .is_some_and(|types| types.contains(&json!("null")));
+        assert_eq!(
+            schema.get("nullable"),
+            source_nullable.then_some(&json!(true)),
+            "{path}: nullable"
+        );
+        assert_eq!(
+            schema.get("description"),
+            source.get("description"),
+            "{path}: description"
+        );
+        assert_eq!(
+            schema.get("required"),
+            source.get("required"),
+            "{path}: required"
+        );
+
+        if ty == "OBJECT" {
+            let props = schema["properties"].as_object().unwrap();
+            let source_props = source["properties"].as_object().unwrap();
+            assert!(!props.is_empty(), "{path}: empty properties");
+            assert_eq!(props.len(), source_props.len(), "{path}: dropped property");
+            for (name, child) in props {
+                assert_gemini_schema(&format!("{path}.{name}"), &source_props[name], child);
+            }
+        }
+        if ty == "ARRAY" {
+            assert_gemini_schema(&format!("{path}[]"), &source["items"], &schema["items"]);
+        }
+    }
+
+    fn declaration(name: &str) -> Value {
+        let specs = cofestory_tool_specs(false);
+        gemini_function_declaration(specs.iter().find(|s| s.name == name).unwrap())
+    }
+
+    #[test]
+    fn gemini_declarations_are_valid_for_every_tool() {
+        for read_only in [false, true] {
+            let specs = cofestory_tool_specs(read_only);
+            assert!(!specs.is_empty());
+            for spec in &specs {
+                let decl = gemini_function_declaration(spec);
+                assert_eq!(decl["name"], spec.name);
+                assert_eq!(decl["description"], spec.description);
+                match decl.get("parameters") {
+                    Some(params) => assert_gemini_schema(spec.name, &spec.input_schema, params),
+                    None => assert_eq!(spec.name, "list_roasteries"),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn gemini_nullable_update_fields_use_scalar_types() {
+        for (tool, field, expected) in [
+            ("update_bean", "roastery", "STRING"),
+            ("update_bean", "roast_level", "STRING"),
+            ("update_brewing_note", "actual_micron", "INTEGER"),
+            ("update_equipment", "dripper_shape", "STRING"),
+        ] {
+            let decl = declaration(tool);
+            let schema = &decl["parameters"]["properties"][field];
+            assert_eq!(schema["type"], expected, "{tool}.{field}");
+            assert_eq!(schema["nullable"], true, "{tool}.{field}");
+        }
+        assert_eq!(
+            declaration("update_equipment")["parameters"]["properties"]["dripper_shape"]["enum"],
+            json!(["cone", "flat_bottom", "hybrid"])
+        );
+    }
+
+    #[test]
+    fn gemini_zero_argument_tool_omits_parameters() {
+        let decl = declaration("list_roasteries");
+        assert_eq!(decl["name"], "list_roasteries");
+        assert!(decl.get("parameters").is_none());
+    }
+
+    #[test]
+    fn sanitize_schema_drops_unsupported_keys_and_filters_required() {
+        let schema = json!({
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "title": "Demo",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["when", "empty", "missing"],
+            "properties": {
+                "when": { "type": "string", "format": "date-time", "default": "x" },
+                "empty": { "type": "object", "properties": {} },
+                "invalid": true,
+                // A property named like a schema keyword must be treated as a property.
+                "type": { "type": ["null", "string"], "enum": [null] },
+                "tags": {
+                    "type": "array",
+                    "items": { "type": "string", "enum": ["a", 1, null], "title": "Tag" }
+                }
+            }
+        });
+        assert_eq!(
+            sanitize_schema_for_gemini(&schema),
+            Some(json!({
+                "type": "OBJECT",
+                "required": ["when"],
+                "properties": {
+                    "when": { "type": "STRING", "format": "date-time" },
+                    "type": { "type": "STRING", "nullable": true },
+                    "tags": {
+                        "type": "ARRAY",
+                        "items": { "type": "STRING", "enum": ["a"], "nullable": true }
+                    }
+                }
+            }))
+        );
+    }
+
+    #[test]
+    fn sanitize_schema_returns_none_without_usable_object() {
+        for schema in [
+            json!(null),
+            json!("string"),
+            json!(["object"]),
+            json!({ "type": "object" }),
+            json!({ "type": "object", "properties": {} }),
+        ] {
+            assert_eq!(sanitize_schema_for_gemini(&schema), None, "{schema}");
+        }
+    }
 }

@@ -5,6 +5,7 @@
 use leptos::prelude::*;
 
 use crate::api::open_external_url;
+use crate::components::info_tip::InfoTip;
 
 const WCR_HOME_URL: &str = "https://varieties.worldcoffeeresearch.org/";
 const WCR_ARABICA_URL: &str = "https://varieties.worldcoffeeresearch.org/arabica/varieties";
@@ -1187,7 +1188,6 @@ pub fn CoffeeVarietiesView(on_notify: Callback<(String, bool)>) -> impl IntoView
             <div class="page-header">
                 <div>
                     <h1>"커피 품종 (Coffee Varieties)"</h1>
-                    <p>"World Coffee Research(WCR) 카탈로그 계통도를 참고해 주요 아라비카·로부스타 품종을 탐색하고 공식 페이지로 바로 이동하세요."</p>
                 </div>
                 <button
                     type="button"
@@ -1200,7 +1200,10 @@ pub fn CoffeeVarietiesView(on_notify: Callback<(String, bool)>) -> impl IntoView
 
             <div class="card stack" style="gap: 0.75rem;">
                 <div class="row-between" style="flex-wrap: wrap; gap: 0.5rem;">
-                    <strong>"커피 유전 계통 개요 (종 또는 그룹을 클릭하면 아래 품종 검색으로 이동)"</strong>
+                    <div class="label-with-tip">
+                        <strong>"커피 유전 계통 개요"</strong>
+                        <InfoTip id="tip-variety-lineage" label="계통도 사용법" text="종 또는 그룹을 클릭하면 아래 품종 검색으로 이동합니다." />
+                    </div>
                     <Show when=move || selected_group.get().is_some() || species_filter.get() != SpeciesFilter::All>
                         <button
                             type="button"
@@ -1218,16 +1221,6 @@ pub fn CoffeeVarietiesView(on_notify: Callback<(String, bool)>) -> impl IntoView
                     selected_group=selected_group
                     species_filter=species_filter
                 />
-                <p class="hint" style="margin: 0;">
-                    "출처: "
-                    <button
-                        type="button"
-                        class="link-btn"
-                        on:click=move |_| open_url(WCR_HOME_URL.to_string())
-                    >
-                        "World Coffee Research — Coffee Varieties Catalog (varieties.worldcoffeeresearch.org)"
-                    </button>
-                </p>
             </div>
 
             <div id="variety-catalog-section" class="card stack" style="gap: 0.85rem;">
@@ -1324,7 +1317,7 @@ pub fn CoffeeVarietiesView(on_notify: Callback<(String, bool)>) -> impl IntoView
                 if items.is_empty() {
                     view! {
                         <div class="empty-state">
-                            <p>"조건에 일치하는 커피 품종이 없습니다."</p>
+                            <p>"일치하는 품종이 없습니다."</p>
                         </div>
                     }.into_any()
                 } else {
@@ -1369,7 +1362,7 @@ pub fn CoffeeVarietiesView(on_notify: Callback<(String, bool)>) -> impl IntoView
             }}
 
             <footer class="hint" style="text-align: center; padding-block: 0.5rem;">
-                "품종 분류·계통 및 상세 정보 출처: World Coffee Research (WCR) Coffee Varieties Catalog — "
+                "출처: World Coffee Research Coffee Varieties Catalog — "
                 <button
                     type="button"
                     class="link-btn"
