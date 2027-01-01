@@ -3,7 +3,7 @@ use cofestory_core::{
     Bean, CoeScores, CreateCuppingNoteRequest, CuppingNote, CuppingScores, EquipmentItem,
     EquipmentKind, NoteSortBy, Recipe, RoastLevel, ScoreSystem, UpdateCuppingNoteRequest,
     UserPreferences, calculate_extraction_yield, format_duration_mmss, format_extraction_yield,
-    format_signed_diff_g,
+    format_signed_diff_g, sort_beans_for_picker,
 };
 use leptos::prelude::*;
 use uuid::Uuid;
@@ -262,11 +262,9 @@ pub fn CuppingNotesView(
     });
 
     let active_beans = Memo::new(move |_| {
-        beans
-            .get()
-            .into_iter()
-            .filter(|b| !b.is_archived)
-            .collect::<Vec<_>>()
+        let mut list: Vec<Bean> = beans.get().into_iter().filter(|b| !b.is_archived).collect();
+        sort_beans_for_picker(&mut list);
+        list
     });
 
     let filter_recipe_options = Signal::derive(move || {

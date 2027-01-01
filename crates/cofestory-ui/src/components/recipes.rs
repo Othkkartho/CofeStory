@@ -2,7 +2,8 @@ use cofestory_core::{
     BrewStyle, CreateRecipeRequest, DripperShape, EquipmentItem, EquipmentKind, GrindSpec,
     PourMethod, PourSchedulePoint, PourStep, Recipe, RecipeFieldConfig, RecipeFilterState,
     RecipeSortBy, SwitchState, UpdateRecipeRequest, UserPreferences, WaterRecommendation,
-    WaterRecommendationKind, format_duration_mmss, reorder_custom_ids, sort_recipes,
+    WaterRecommendationKind, format_duration_mmss, matches_recipe_query,
+    recipe_matches_dripper_type, reorder_custom_ids, sort_recipes,
 };
 use leptos::prelude::*;
 use uuid::Uuid;
@@ -11,6 +12,21 @@ use crate::api::ApiClient;
 use crate::components::combobox::{ComboBox, ComboOption, SearchableSelect, SelectOption};
 use crate::components::confirm_dialog::ConfirmDialog;
 use crate::components::info_tip::InfoTip;
+
+/// Dripper type filter choices as `(stored value, label)`.
+const DRIPPER_TYPE_FILTERS: [(&str, &str); 5] = [
+    ("", "전체 종류"),
+    (DripperShape::Cone.as_str(), DripperShape::Cone.label_ko()),
+    (
+        DripperShape::FlatBottom.as_str(),
+        DripperShape::FlatBottom.label_ko(),
+    ),
+    (
+        DripperShape::Hybrid.as_str(),
+        DripperShape::Hybrid.label_ko(),
+    ),
+    ("switch", "스위치 (Switch)"),
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RecipeFieldCategory {
@@ -68,6 +84,8 @@ pub fn RecipesView(
         "iced" => Some(BrewStyle::Iced),
         _ => None,
     });
+    let filter_dripper = RwSignal::new(initial_rf.filter_dripper);
+    let filter_dripper_type = RwSignal::new(initial_rf.filter_dripper_type);
     let sort_by = RwSignal::new(initial_rf.sort_by);
     let custom_order = RwSignal::new(initial_rf.custom_order);
     let filter_hydrated = RwSignal::new(prefs_loaded.get_untracked());
@@ -81,6 +99,8 @@ pub fn RecipesView(
                 "iced" => Some(BrewStyle::Iced),
                 _ => None,
             });
+            let _ = filter_dripper.try_set(rf.filter_dripper);
+            let _ = filter_dripper_type.try_set(rf.filter_dripper_type);
             let _ = sort_by.try_set(rf.sort_by);
             let _ = custom_order.try_set(rf.custom_order);
             let _ = filter_hydrated.try_set(true);
@@ -94,6 +114,8 @@ pub fn RecipesView(
                 .get()
                 .map(|s| s.as_str().to_string())
                 .unwrap_or_default(),
+            filter_dripper: filter_dripper.get(),
+            filter_dripper_type: filter_dripper_type.get(),
             sort_by: sort_by.get(),
             custom_order: custom_order.get(),
         };
@@ -304,13 +326,6 @@ pub fn RecipesView(
                 badge: Some(format!("{} · {}", r.brew_style.label_ko(), r.dripper)),
             })
             .collect::<Vec<_>>()
-    });
-
-    let filter_hint = Signal::derive(move || match selected_dripper_shape.get() {
-        Some(DripperShape::Cone) => "콘 필터만 표시".to_string(),
-        Some(DripperShape::FlatBottom) => "플랫바텀 필터만 표시".to_string(),
-        Some(DripperShape::Hybrid) => "콘·플랫바텀 필터 표시".to_string(),
-        None => String::new(),
     });
 
     let on_dripper_select = Callback::new(move |val: String| {
@@ -1229,44 +1244,52 @@ pub fn RecipesView(
         });
     };
 
+    let dripper_filter_options: Signal<Vec<String>> = Memo::new(move |_| {
+        let mut names: Vec<String> = recipes.get().into_iter().map(|r| r.dripper).collect();
+        names.extend(
+            equipment
+                .get()
+                .into_iter()
+                .filter(|e| e.kind == EquipmentKind::Dripper && !e.is_deleted)
+                .map(|e| e.name),
+        );
+        // Keep a saved selection visible even if its dripper is gone or not loaded yet.
+        names.push(filter_dripper.get());
+
+        let mut names: Vec<String> = names
+            .into_iter()
+            .map(|n| n.trim().to_string())
+            .filter(|n| !n.is_empty())
+            .collect();
+        names.sort_by_cached_key(|n| n.to_lowercase());
+        names.dedup_by_key(|n| n.to_lowercase());
+        names
+    })
+    .into();
+
+    let has_active_filter = Memo::new(move |_| {
+        !search_q.get().trim().is_empty()
+            || filter_style.get().is_some()
+            || !filter_dripper.get().trim().is_empty()
+            || !filter_dripper_type.get().trim().is_empty()
+    });
+
     let filtered_recipes = Memo::new(move |_| {
-        let q = search_q.get().trim().to_lowercase();
+        let q = search_q.get();
         let style_f = filter_style.get();
+        let dripper_f = filter_dripper.get().trim().to_lowercase();
+        let dtype = filter_dripper_type.get();
+        let eq_list = equipment.get();
         let sort = sort_by.get();
         let order = custom_order.get();
         let mut list: Vec<Recipe> = recipes
             .get()
             .into_iter()
             .filter(|r| {
-                if let Some(st) = style_f
-                    && r.brew_style != st
-                {
-                    return false;
-                }
-                q.is_empty()
-                    || r.name.to_lowercase().contains(&q)
-                    || r.dripper.to_lowercase().contains(&q)
-                    || r.grinder
-                        .as_deref()
-                        .unwrap_or("")
-                        .to_lowercase()
-                        .contains(&q)
-                    || r.filter
-                        .as_deref()
-                        .unwrap_or("")
-                        .to_lowercase()
-                        .contains(&q)
-                    || r.description
-                        .as_deref()
-                        .unwrap_or("")
-                        .to_lowercase()
-                        .contains(&q)
-                    || r.water_recommendation
-                        .as_ref()
-                        .map(|w| w.formatted().to_lowercase())
-                        .unwrap_or_default()
-                        .contains(&q)
-                    || r.memo.as_deref().unwrap_or("").to_lowercase().contains(&q)
+                style_f.is_none_or(|st| r.brew_style == st)
+                    && (dripper_f.is_empty() || r.dripper.trim().to_lowercase() == dripper_f)
+                    && recipe_matches_dripper_type(r, &dtype, &eq_list)
+                    && matches_recipe_query(r, &q)
             })
             .collect();
         sort_recipes(&mut list, sort, &order);
@@ -1310,64 +1333,124 @@ pub fn RecipesView(
                     </div>
 
                     <search>
-                        <form class="filter-bar" autocomplete="off" on:submit=move |ev| ev.prevent_default()>
-                            <div class="field grow">
-                                <label for="recipe-search">"레시피 검색"</label>
-                                <input
-                                    id="recipe-search"
-                                    name="q"
-                                    type="search"
-                                    autocomplete="off"
-                                    placeholder="레시피명, 드리퍼, 그라인더, 필터로 검색..."
-                                    prop:value=move || search_q.get()
-                                    on:input=move |ev| search_q.set(event_target_value(&ev))
-                                />
-                            </div>
-                            <div class="field" style="flex: 0 0 auto;">
-                                <label>"추출 방식"</label>
-                                <div class="time-mode-toggle" role="group" aria-label="레시피 추출 방식 필터">
-                                    <button
-                                        type="button"
-                                        class=move || if filter_style.get().is_none() { "time-mode-btn active" } else { "time-mode-btn" }
-                                        aria-pressed=move || if filter_style.get().is_none() { "true" } else { "false" }
-                                        on:click=move |_| filter_style.set(None)
-                                    >
-                                        "전체"
-                                    </button>
-                                    <button
-                                        type="button"
-                                        class=move || if filter_style.get() == Some(BrewStyle::Hot) { "time-mode-btn active" } else { "time-mode-btn" }
-                                        aria-pressed=move || if filter_style.get() == Some(BrewStyle::Hot) { "true" } else { "false" }
-                                        on:click=move |_| filter_style.set(Some(BrewStyle::Hot))
-                                    >
-                                        "핫"
-                                    </button>
-                                    <button
-                                        type="button"
-                                        class=move || if filter_style.get() == Some(BrewStyle::Iced) { "time-mode-btn active" } else { "time-mode-btn" }
-                                        aria-pressed=move || if filter_style.get() == Some(BrewStyle::Iced) { "true" } else { "false" }
-                                        on:click=move |_| filter_style.set(Some(BrewStyle::Iced))
-                                    >
-                                        "아이스"
-                                    </button>
+                        <form class="filter-bar recipe-filter-bar" autocomplete="off" on:submit=move |ev| ev.prevent_default()>
+                            <div class="recipe-filter-row">
+                                <div class="field grow">
+                                    <label for="recipe-search">"레시피 검색"</label>
+                                    <input
+                                        id="recipe-search"
+                                        name="q"
+                                        type="search"
+                                        autocomplete="off"
+                                        placeholder="레시피명, 초성(ㅋㄹㄹㅁㅌ), 드리퍼 등으로 검색..."
+                                        prop:value=move || search_q.get()
+                                        on:input=move |ev| search_q.set(event_target_value(&ev))
+                                    />
+                                </div>
+                                <div class="field recipe-style-field">
+                                    <label>"추출 방식"</label>
+                                    <div class="time-mode-toggle" role="group" aria-label="레시피 추출 방식 필터">
+                                        <button
+                                            type="button"
+                                            class=move || if filter_style.get().is_none() { "time-mode-btn active" } else { "time-mode-btn" }
+                                            aria-pressed=move || if filter_style.get().is_none() { "true" } else { "false" }
+                                            on:click=move |_| filter_style.set(None)
+                                        >
+                                            "전체"
+                                        </button>
+                                        <button
+                                            type="button"
+                                            class=move || if filter_style.get() == Some(BrewStyle::Hot) { "time-mode-btn active" } else { "time-mode-btn" }
+                                            aria-pressed=move || if filter_style.get() == Some(BrewStyle::Hot) { "true" } else { "false" }
+                                            on:click=move |_| filter_style.set(Some(BrewStyle::Hot))
+                                        >
+                                            "핫"
+                                        </button>
+                                        <button
+                                            type="button"
+                                            class=move || if filter_style.get() == Some(BrewStyle::Iced) { "time-mode-btn active" } else { "time-mode-btn" }
+                                            aria-pressed=move || if filter_style.get() == Some(BrewStyle::Iced) { "true" } else { "false" }
+                                            on:click=move |_| filter_style.set(Some(BrewStyle::Iced))
+                                        >
+                                            "아이스"
+                                        </button>
+                                    </div>
                                 </div>
                             </div>
-                            <div class="field recipe-sort-field">
-                                <label for="recipe-sort-by">"정렬 기준"</label>
-                                <select
-                                    id="recipe-sort-by"
-                                    prop:value=move || sort_by.get().as_str()
-                                    on:change=move |ev| sort_by.set(RecipeSortBy::from_str_opt(&event_target_value(&ev)))
-                                >
-                                    {RecipeSortBy::all()
-                                        .into_iter()
-                                        .map(|sb| view! {
-                                            <option value=sb.as_str() prop:selected=move || sort_by.get() == sb>
-                                                {sb.label_ko()}
-                                            </option>
-                                        })
-                                        .collect_view()}
-                                </select>
+                            <div class="recipe-filter-row">
+                                <div class="field">
+                                    <label for="recipe-filter-dripper">"드리퍼"</label>
+                                    <select
+                                        id="recipe-filter-dripper"
+                                        on:change=move |ev| filter_dripper.set(event_target_value(&ev))
+                                    >
+                                        <option value="" prop:selected=move || filter_dripper.get().trim().is_empty()>
+                                            "전체 드리퍼"
+                                        </option>
+                                        {move || dripper_filter_options.get()
+                                            .into_iter()
+                                            .map(|name| {
+                                                let key = name.to_lowercase();
+                                                let value = name.clone();
+                                                view! {
+                                                    <option
+                                                        value=value
+                                                        prop:selected=move || filter_dripper.get().trim().to_lowercase() == key
+                                                    >
+                                                        {name}
+                                                    </option>
+                                                }
+                                            })
+                                            .collect_view()}
+                                    </select>
+                                </div>
+                                <div class="field">
+                                    <label for="recipe-filter-dripper-type">"드리퍼 종류"</label>
+                                    <select
+                                        id="recipe-filter-dripper-type"
+                                        on:change=move |ev| filter_dripper_type.set(event_target_value(&ev))
+                                    >
+                                        {DRIPPER_TYPE_FILTERS
+                                            .into_iter()
+                                            .map(|(value, label)| view! {
+                                                <option value=value prop:selected=move || filter_dripper_type.get() == value>
+                                                    {label}
+                                                </option>
+                                            })
+                                            .collect_view()}
+                                    </select>
+                                </div>
+                                <div class="field recipe-sort-field">
+                                    <label for="recipe-sort-by">"정렬 기준"</label>
+                                    <select
+                                        id="recipe-sort-by"
+                                        prop:value=move || sort_by.get().as_str()
+                                        on:change=move |ev| sort_by.set(RecipeSortBy::from_str_opt(&event_target_value(&ev)))
+                                    >
+                                        {RecipeSortBy::all()
+                                            .into_iter()
+                                            .map(|sb| view! {
+                                                <option value=sb.as_str() prop:selected=move || sort_by.get() == sb>
+                                                    {sb.label_ko()}
+                                                </option>
+                                            })
+                                            .collect_view()}
+                                    </select>
+                                </div>
+                                <Show when=move || has_active_filter.get()>
+                                    <button
+                                        type="button"
+                                        class="btn recipe-filter-reset"
+                                        on:click=move |_| {
+                                            search_q.set(String::new());
+                                            filter_style.set(None);
+                                            filter_dripper.set(String::new());
+                                            filter_dripper_type.set(String::new());
+                                        }
+                                    >
+                                        "초기화"
+                                    </button>
+                                </Show>
                             </div>
                         </form>
                     </search>
@@ -1386,7 +1469,13 @@ pub fn RecipesView(
                         if items.is_empty() {
                             view! {
                                 <div class="empty-state">
-                                    <p>"등록된 레시피가 없습니다."</p>
+                                    <p>
+                                        {move || if has_active_filter.get() {
+                                            "조건에 맞는 레시피가 없습니다."
+                                        } else {
+                                            "등록된 레시피가 없습니다."
+                                        }}
+                                    </p>
                                 </div>
                             }
                             .into_any()
@@ -1637,13 +1726,24 @@ pub fn RecipesView(
                                 </Show>
                                 <Show when=move || user_prefs.get().recipe_fields.equip_filter>
                                     <div class="field">
-                                        <label for="recipe-filter">"필터 (선택)"</label>
+                                        <div class="label-with-tip">
+                                            <label for="recipe-filter">"필터 (선택)"</label>
+                                            {move || selected_dripper_shape.get().map(|shape| {
+                                                let text = match shape {
+                                                    DripperShape::Cone => "선택한 콘 드리퍼에 맞는 콘 필터만 표시합니다.",
+                                                    DripperShape::FlatBottom => "선택한 플랫바텀 드리퍼에 맞는 플랫바텀 필터만 표시합니다.",
+                                                    DripperShape::Hybrid => "선택한 하이브리드 드리퍼에 맞는 콘·플랫바텀 필터를 표시합니다.",
+                                                };
+                                                view! {
+                                                    <InfoTip id="tip-recipe-filter-shape" label="필터 표시 기준 설명" text=text />
+                                                }
+                                            })}
+                                        </div>
                                         <ComboBox
                                             id="recipe-filter"
                                             value=filter
                                             options=filter_options
                                             placeholder="등록된 기물 검색·선택 또는 직접 입력 (선택)"
-                                            hint=filter_hint
                                         />
                                     </div>
                                 </Show>
@@ -1779,7 +1879,7 @@ pub fn RecipesView(
                                 </Show>
                                 <Show when=move || user_prefs.get().recipe_fields.param_total_time>
                                     <div class="field field-full">
-                                    <div class="row-between" style="flex-wrap: wrap; gap: 0.45rem;">
+                                    <div class="field-header-inline">
                                         <label for=move || {
                                             if time_mode.get() == TimeInputMode::Single {
                                                 "recipe-time-single-min"
@@ -2230,9 +2330,9 @@ pub fn RecipesView(
                                             let rf = user_prefs.get().recipe_fields;
                                             rf.pour_flow_rate || rf.pour_method || rf.pour_agitate
                                         }>
-                                            <div class="row" style="flex-wrap: wrap; gap: 0.75rem; align-items: flex-end;">
+                                            <div class="pour-extra-row">
                                                 <Show when=move || user_prefs.get().recipe_fields.pour_flow_rate>
-                                                    <div class="field" style="min-width: 140px; max-width: 180px;">
+                                                    <div class="field pour-extra-field-flow">
                                                         <label for=format!("pour-fr-{row_key}")>"권장 유속 (g/s)"</label>
                                                         <input
                                                             id=format!("pour-fr-{row_key}")
@@ -2256,7 +2356,7 @@ pub fn RecipesView(
                                                     </div>
                                                 </Show>
                                                 <Show when=move || user_prefs.get().recipe_fields.pour_method>
-                                                    <div class="field" style="min-width: 145px; max-width: 190px;">
+                                                    <div class="field pour-extra-field-method">
                                                         <label for=format!("pour-pm-{row_key}")>"푸어 방식"</label>
                                                         <select
                                                             id=format!("pour-pm-{row_key}")
@@ -2280,45 +2380,46 @@ pub fn RecipesView(
                                                     </div>
                                                 </Show>
                                                 <Show when=move || user_prefs.get().recipe_fields.pour_agitate>
-                                                    <label class="checkbox-inline" for=format!("pour-ag-{row_key}") style="padding-bottom: 0.45rem;">
-                                                        <input
-                                                            id=format!("pour-ag-{row_key}")
-                                                            type="checkbox"
-                                                            class="checkbox-custom"
-                                                            prop:checked=move || {
-                                                                pours.get().iter().find(|r| r.key == row_key).map(|r| r.agitate).unwrap_or(false)
-                                                            }
-                                                            on:change=move |ev| {
-                                                                let checked = event_target_checked(&ev);
-                                                                pours.update(|list| {
-                                                                    if let Some(item) = list.iter_mut().find(|r| r.key == row_key) {
-                                                                        item.agitate = checked;
-                                                                    }
-                                                                });
-                                                            }
-                                                        />
-                                                        <span>"교반 진행"</span>
-                                                    </label>
-
-                                                    <Show when=move || pours.get().iter().find(|r| r.key == row_key).map(|r| r.agitate).unwrap_or(false)>
-                                                        <input
-                                                            type="text"
-                                                            class="inline-input"
-                                                            autocomplete="off"
-                                                            placeholder="교반 방법 (예: 스월링 2회)"
-                                                            prop:value=move || {
-                                                                pours.get().iter().find(|r| r.key == row_key).map(|r| r.agitation_note.clone()).unwrap_or_default()
-                                                            }
-                                                            on:input=move |ev| {
-                                                                let val = event_target_value(&ev);
-                                                                pours.update(|list| {
-                                                                    if let Some(item) = list.iter_mut().find(|r| r.key == row_key) {
-                                                                        item.agitation_note = val;
-                                                                    }
-                                                                });
-                                                            }
-                                                        />
-                                                    </Show>
+                                                    <div class="field grow pour-agitate-field">
+                                                        <label class="checkbox-inline checkbox-label-compact" for=format!("pour-ag-{row_key}")>
+                                                            <input
+                                                                id=format!("pour-ag-{row_key}")
+                                                                type="checkbox"
+                                                                class="checkbox-custom checkbox-custom-sm"
+                                                                prop:checked=move || {
+                                                                    pours.get().iter().find(|r| r.key == row_key).map(|r| r.agitate).unwrap_or(false)
+                                                                }
+                                                                on:change=move |ev| {
+                                                                    let checked = event_target_checked(&ev);
+                                                                    pours.update(|list| {
+                                                                        if let Some(item) = list.iter_mut().find(|r| r.key == row_key) {
+                                                                            item.agitate = checked;
+                                                                        }
+                                                                    });
+                                                                }
+                                                            />
+                                                            <span>"교반 진행"</span>
+                                                        </label>
+                                                        <Show when=move || pours.get().iter().find(|r| r.key == row_key).map(|r| r.agitate).unwrap_or(false)>
+                                                            <input
+                                                                type="text"
+                                                                aria-label="교반 방법"
+                                                                autocomplete="off"
+                                                                placeholder="교반 방법 (예: 스월링 2회)"
+                                                                prop:value=move || {
+                                                                    pours.get().iter().find(|r| r.key == row_key).map(|r| r.agitation_note.clone()).unwrap_or_default()
+                                                                }
+                                                                on:input=move |ev| {
+                                                                    let val = event_target_value(&ev);
+                                                                    pours.update(|list| {
+                                                                        if let Some(item) = list.iter_mut().find(|r| r.key == row_key) {
+                                                                            item.agitation_note = val;
+                                                                        }
+                                                                    });
+                                                                }
+                                                            />
+                                                        </Show>
+                                                    </div>
                                                 </Show>
                                             </div>
                                         </Show>

@@ -4,7 +4,7 @@ use cofestory_core::{
     CreateBeanRequest, CreateEquipmentRequest, DripperShape, EquipmentItem, EquipmentKind,
     FilterShape, GrinderCalibrationPoint, GrinderClickCalibration, RoastLevel, Roastery,
     UpdateBeanRequest, UpdateEquipmentRequest, UserPreferences, format_click,
-    parse_archive_number_query, reorder_custom_ids, sort_beans,
+    parse_archive_number_query, reorder_custom_ids, sort_beans, sort_beans_for_picker,
 };
 use leptos::prelude::*;
 use uuid::Uuid;
@@ -1063,14 +1063,6 @@ pub fn EquipmentView(
                     let is_calculable = cal_opt.as_ref().is_some_and(GrinderClickCalibration::is_calculable);
                     let cal_store = StoredValue::new(cal_opt.clone().filter(GrinderClickCalibration::is_calculable));
                     let range_chip = cal_opt.as_ref().and_then(|c| c.micron_range());
-                    let sorted_pts = cal_opt
-                        .as_ref()
-                        .filter(|c| c.is_calculable())
-                        .map(|c| {
-                            let mut pts = c.calibration_points.clone();
-                            pts.sort_by(|a, b| a.click.total_cmp(&b.click));
-                            pts
-                        });
 
                     let update_from_click = move |raw: String| {
                         let micron = raw.trim().parse::<f64>().ok().and_then(|c_val| {
@@ -1242,14 +1234,6 @@ pub fn EquipmentView(
                                     </div>
                                 })
                             }}
-
-                            {sorted_pts.map(|pts| view! {
-                                <div class="metric-strip">
-                                    {pts.into_iter().map(|p| view! {
-                                        <span class="metric-chip">{format!("{}클릭 = {}µm", format_click(p.click), p.micron)}</span>
-                                    }).collect_view()}
-                                </div>
-                            })}
                         </div>
 
                         <div class="dialog-actions">
@@ -2445,16 +2429,22 @@ pub fn BeansView(
                                     on:change=move |ev| template_id.set(event_target_value(&ev))
                                 >
                                     <option value="">"불러올 원두 선택..."</option>
-                                    {move || beans.get().into_iter().map(|b| {
-                                        let id_s = b.id.to_string();
-                                        let label = match b.roastery.as_deref() {
-                                            Some(r) => format!("{} ({r})", b.name),
-                                            None => b.name.clone(),
-                                        };
-                                        view! {
-                                            <option value=id_s>{label}</option>
-                                        }
-                                    }).collect_view()}
+                                    {move || {
+                                        let show_number = show_archive.get();
+                                        let mut list = beans.get();
+                                        sort_beans_for_picker(&mut list);
+                                        list.into_iter().map(|b| {
+                                            let id_s = b.id.to_string();
+                                            let name = b.display_name(show_number);
+                                            let label = match b.roastery.as_deref() {
+                                                Some(r) => format!("{name} ({r})"),
+                                                None => name,
+                                            };
+                                            view! {
+                                                <option value=id_s>{label}</option>
+                                            }
+                                        }).collect_view()
+                                    }}
                                 </select>
                             </div>
                             <button
