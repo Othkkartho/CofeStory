@@ -377,6 +377,12 @@ pub struct RecipeFilterState {
     pub search_q: String,
     /// `""` | `"hot"` | `"iced"`
     pub filter_style: String,
+    /// Exact dripper name, or `""` for all drippers.
+    #[serde(default)]
+    pub filter_dripper: String,
+    /// `""` | `"cone"` | `"flat_bottom"` | `"hybrid"` | `"switch"`
+    #[serde(default)]
+    pub filter_dripper_type: String,
     pub sort_by: RecipeSortBy,
     pub custom_order: Vec<Uuid>,
 }
@@ -620,6 +626,17 @@ mod tests {
                 .unwrap();
         assert!(!explicit.bean_archive_numbering);
         assert!(explicit.tutorial_completed);
+    }
+
+    #[test]
+    fn recipe_filter_state_legacy_json_defaults_dripper_filters() {
+        let legacy: RecipeFilterState =
+            serde_json::from_str(r#"{"search_q":"v60","filter_style":"hot","custom_order":[]}"#)
+                .unwrap();
+        assert_eq!(legacy.search_q, "v60");
+        assert_eq!(legacy.filter_style, "hot");
+        assert_eq!(legacy.filter_dripper, "");
+        assert_eq!(legacy.filter_dripper_type, "");
     }
 
     #[test]

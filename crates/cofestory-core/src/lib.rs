@@ -8,6 +8,7 @@ pub mod error;
 pub mod preferences;
 pub mod recipe;
 pub mod roastery;
+pub mod search;
 pub mod sync;
 
 pub use ai::{
@@ -45,6 +46,10 @@ pub use recipe::{
     SwitchTransitionEvent, UpdateRecipeRequest, WaterRecommendation, WaterRecommendationKind,
 };
 pub use roastery::{CreateRoasteryRequest, Roastery, UpdateRoasteryRequest};
+pub use search::{
+    matches_like_or_choseong, matches_recipe_query, recipe_matches_dripper_type,
+    sort_beans_for_picker,
+};
 pub use sync::{
     CloudBackendConfig, DbImportMode, DbImportRequest, DbImportResultDto, DbSnapshotCounts,
     GoogleDriveAuthStatus, HealthStatus, QuotaOverrideRequest, SaveGoogleCredentialsRequest,
