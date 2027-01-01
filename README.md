@@ -5,10 +5,11 @@
 ## 주요 기능
 
 - **레시피 · 타이머 · 브루잉 노트**: 차수별 푸어와 스위치를 안내하는 2트랙 타이머, TDS/EY 수율 자동 계산
-- **원두 `#번호` 아카이빙**: 등록하면 `#1`, `#2`가 자동으로 붙고, 삭제해도 재사용하지 않음
+- **레시피 검색 · 필터**: 여러 단어와 초성(`ㅋㄹㄹㅁㅌ`) 검색, 드리퍼 · 드리퍼 종류 필터
+- **원두 `#번호` 아카이빙**: 등록하면 `#1`, `#2`가 자동으로 붙고, 삭제해도 재사용하지 않음. 원두 선택 목록은 최신 번호순
 - **그라인더 캘리브레이션**: 소수점 클릭 ↔ 마이크론 양방향 변환
 - **실시간 자동 갱신**: 다른 기기나 AI가 바꾼 내용을 새로고침 없이 반영
-- **모바일 최적화**: 홈 화면과 하단 5개 탭
+- **홈 화면**: PC와 모바일 모두 등록 현황과 바로가기가 있는 홈에서 시작, 모바일은 하단 5개 탭 제공
 - **클라우드 동기화**: Google Drive, WebDAV, OneDrive, Dropbox, 로컬 폴더
 - **AI / MCP 연동**: 앱 내 AI 어시스턴트, Claude Desktop 등 MCP 클라이언트 연결
 
@@ -60,7 +61,7 @@ docker compose -f docker/docker-compose.yml up --build -d
 | `crates/cofestory-storage` | SQLite(`sqlx`), 클라우드 동기화(`opendal`), AI/MCP |
 | `crates/cofestory-ui` | Leptos CSR(WASM) 프론트엔드 |
 | `crates/cofestory-server` | Axum 서버, UI 내장(`rust-embed`) |
-| `crates/cofestory-app` | Tauri v2 데스크톱 앱 |
+| `crates/cofestory-app` | Tauri v2 데스크톱 앱 (릴리즈 미포함, 소스 빌드용) |
 
 소스에서 실행하려면 UI를 먼저 빌드합니다.
 

@@ -26,70 +26,6 @@ jobs:
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "tag=v$VERSION" >> "$GITHUB_OUTPUT"
 
-  build-desktop:
-    name: Build Desktop (${{ matrix.label }})
-    needs: prepare-release
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - label: windows-x86_64
-            os: windows-latest
-            tauri_args: --target x86_64-pc-windows-msvc
-            ui_features: tauri
-          - label: macos-universal
-            os: macos-latest
-            tauri_args: --target universal-apple-darwin
-            ui_features: tauri
-
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: wasm32-unknown-unknown,aarch64-apple-darwin,x86_64-apple-darwin,x86_64-pc-windows-msvc
-
-      - uses: Swatinem/rust-cache@v2
-
-      - name: Install Trunk
-        uses: taiki-e/install-action@v2
-        with:
-          tool: trunk
-
-      - name: Install Tauri CLI
-        run: cargo install tauri-cli --version "^2" --locked
-
-      - name: Build UI bundle (Tauri mode)
-        working-directory: crates/cofestory-ui
-        run: trunk build --release --no-default-features --features ${{ matrix.ui_features }}
-
-      - name: Build Tauri bundles
-        working-directory: crates/cofestory-app
-        run: cargo tauri build ${{ matrix.tauri_args }}
-
-      - name: Package Windows assets (.msi, .zip)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force -Path dist-assets | Out-Null
-          Copy-Item "target/x86_64-pc-windows-msvc/release/bundle/msi/*.msi" dist-assets/
-          Compress-Archive -Path "target/x86_64-pc-windows-msvc/release/cofestory-app.exe" -DestinationPath "dist-assets/CofeStory-windows-x86_64.zip" -Force
-
-      - name: Package macOS assets (.dmg, .tar.gz)
-        if: runner.os == 'macOS'
-        run: |
-          mkdir -p dist-assets
-          cp target/universal-apple-darwin/release/bundle/dmg/*.dmg dist-assets/
-          tar -czf dist-assets/CofeStory-macos-universal.tar.gz -C target/universal-apple-darwin/release/bundle/macos .
-
-      - name: Upload desktop artifacts
-        uses: actions/upload-artifact@v7
-        with:
-          name: desktop-${{ matrix.label }}
-          path: dist-assets/*
-
   build-server:
     name: Build Server (${{ matrix.label }})
     needs: prepare-release
@@ -203,8 +139,8 @@ jobs:
 
   publish-release:
     name: Publish GitHub Release
-    needs: [prepare-release, build-desktop, build-server]
-    if: needs.build-desktop.result == 'success' && needs.build-server.result == 'success'
+    needs: [prepare-release, build-server]
+    if: needs.build-server.result == 'success'
     runs-on: ubuntu-latest
     steps:
       - name: Download all artifacts

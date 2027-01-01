@@ -11,7 +11,7 @@
 1. **100% Rust 기반 풀스택 아키텍처**: 코어 로직, 스토리지, 웹 서버, UI까지 Rust 생태계 중심으로 구성하여 성능과 타입 안정성을 확보합니다.
 2. **서버 실행 → 브라우저 접속을 기본 사용 방식으로 제공**:
    * **셀프호스팅 웹 서버 (기본)**: Windows / macOS / Linux 단일 실행 파일 또는 Docker로 `cofestory-server`를 띄우고 PC·모바일 브라우저로 접속. `--open` 플래그(또는 `COFESTORY_OPEN_BROWSER=true`)로 기본 브라우저를 자동 실행.
-   * **네이티브 앱**: Tauri v2 데스크톱 앱으로 로컬에서 독립 실행.
+   * **네이티브 앱**: Tauri v2 데스크톱 앱으로 로컬에서 독립 실행 (v0.4.5부터 릴리즈에 포함하지 않으며 소스에서 빌드).
 3. **유연한 데이터 저장소**: 로컬 SQLite(Local-First)뿐만 아니라 Google Drive `drive.appdata` 전용 루프백 OAuth 동기화 및 Apache OpenDAL(Local FS, WebDAV, OneDrive, Dropbox) 양방향 LWW 동기화를 지원.
    * **동기화 시점**: `수동(Manual)` / `데이터 저장 시(OnSave)` / `앱 종료 시(OnExit)` 선택 가능 (`sync_settings` 테이블, 클라우드 스냅샷 비포함).
    * **할당량 보호(Quota Guard)**: HTTP `403`(할당량 초과) 또는 `429`(Too Many Requests) 발생 시 당일 동기화를 자동 중지하며, 사용자가 비용 발생 경고에 명시적으로 동의할 때만 당일 동기화를 다시 활성화합니다.
@@ -184,7 +184,8 @@ CofeStoryProject/
     * 가져오기·동기화 시 카운터는 저장된 최대 번호 이후로만 전진하며, 번호가 없는 구버전 레코드는 로컬 번호를 유지합니다. 카운터는 DB별로 독립적이므로 서로 다른 DB에서 각각 등록한 원두를 동기화하면 번호가 겹칠 수 있습니다.
     * `UserPreferences.bean_archive_numbering`(기본 `true`)을 끄면 번호 표시를 숨기고 새 원두에 번호를 부여하지 않습니다.
     * UI 검색과 AI 도구(`list_beans`, `get_bean`)는 `#1`/`1` 및 `archive_number` 조회를 지원합니다.
-  * 아카이빙된 원두는 커피 노트의 원두 선택 목록에서 자동으로 제외되며, 선택 드롭다운은 `제품 이름 (로스터리)` 형식으로 표시합니다.
+  * 아카이빙된 원두는 커피 노트의 원두 선택 목록에서 자동으로 제외되며, 선택 드롭다운은 `#1 - 제품 이름 (로스터리)` 형식으로 표시합니다(번호 표시를 끄면 번호 생략).
+  * **원두 선택 목록 정렬 (v0.4.5)**: 원두 선택 드롭다운은 `sort_beans_for_picker`로 `archive_number DESC` → `created_at DESC` 순으로 정렬하며, 번호가 없는 원두는 마지막에 표시합니다.
   * **템플릿 불러오기/복제**: 레시피와 원두 등록 화면에서 기존 항목을 불러와 수정할 부분만 변경한 뒤 새 항목으로 저장할 수 있습니다.
 
 ### 3.4 브루잉 타이머 (Brew Timer)
@@ -287,9 +288,13 @@ CofeStoryProject/
 * **테마**: 스페셜티 커피 감성의 라이트/다크 컬러 토큰 (`color-scheme: light dark`, `light-dark()` + `prefers-color-scheme` 폴백), 설정 화면에서 3상태 테마 전환(`시스템`, `라이트`, `다크`).
 * **플레이버 휠 & Sensory Lexicon**: SCA/WCR 플레이버 휠 9대 카테고리·85개 향미를 인터랙티브 선버스트 SVG로 탐색하며, 향미 클릭 시 공식 [World Coffee Research Sensory Lexicon v2.0](https://worldcoffeeresearch.org/resources/sensory-lexicon) 정의와 `Reference` / `Intensity` / `Preparation` 반응형 기준표(`@container`) 및 출처를 표시합니다. 외부 링크는 `open_external_url` IPC(Tauri) / `window.open`(Web)을 통해 기본 브라우저로 엽니다.
 * **커피 품종 카탈로그 (`커피 품종`)**: [World Coffee Research Coffee Varieties Catalog](https://varieties.worldcoffeeresearch.org/) 계통도를 기반으로 아라비카·로부스타 13개 유전 그룹 SVG 맵과 검색/필터 카드를 제공하며, 각 품종 클릭 시 공식 WCR 상세 페이지로 이동합니다.
-* **반응형 레이아웃 & 내비게이션**: 데스크톱 좌측 사이드바는 접이식 3대 그룹(**`브루잉`**: `레시피`, `타이머`, `브루잉 노트` / **`관리`**: `기물 관리`, `원두 관리` / **`유틸`**: `플레이버 휠`, `커피 품종`, `AI 어시스턴트`) + **`설정`**으로 구성됩니다. 모바일(`<= 820px`)은 **홈 대시보드**(등록 현황 + 전체 기능 바로가기)에서 시작하며, 고정 **하단 5탭**(`홈`/`브루잉`/`관리`/`유틸`/`설정`)과 현재 섹션의 화면을 전환하는 **상단 서브탭**을 제공합니다. `viewport-fit=cover`와 `env(safe-area-inset-*)`로 노치·홈 인디케이터 영역을 처리합니다.
+* **반응형 레이아웃 & 내비게이션**: 데스크톱 좌측 사이드바는 접이식 3대 그룹(**`브루잉`**: `레시피`, `타이머`, `브루잉 노트` / **`관리`**: `기물 관리`, `원두 관리` / **`유틸`**: `플레이버 휠`, `커피 품종`, `AI 어시스턴트`) + **`설정`**으로 구성됩니다. 초기 화면은 데스크톱·모바일 모두 **홈 대시보드**(등록 현황 + 전체 기능 바로가기)입니다(v0.4.5). 모바일(`<= 820px`)은 고정 **하단 5탭**(`홈`/`브루잉`/`관리`/`유틸`/`설정`)과 현재 섹션의 화면을 전환하는 **상단 서브탭**을 제공합니다. `viewport-fit=cover`와 `env(safe-area-inset-*)`로 노치·홈 인디케이터 영역을 처리합니다.
 * **튜토리얼 & 매뉴얼 모달 (v0.4.4)**: 첫 접속 시 5단계 튜토리얼을 표시하고 완료 여부를 `UserPreferences.tutorial_completed`에 저장합니다(서버 단위로 공유). `?` 버튼은 기능별 요약 매뉴얼을 열며, 두 모달 모두 `설정 → 일반`에서 다시 열 수 있습니다.
 * **설정 화면 (v0.4.4)**: `일반` / `동기화` / `백업` / `AI 연동` 4개 탭으로 구성하고 실행 모드 UI를 제거했습니다. Google Drive와 OpenDAL 저장소(Local FS, WebDAV, OneDrive, Dropbox)는 하나의 **클라우드 동기화** 카드에서 저장소 방식만 선택하도록 통합했습니다.
+* **레시피 검색 & 필터 (v0.4.5, `cofestory-core::search`)**:
+  * `matches_recipe_query`는 이름·드리퍼·그라인더·필터·설명·물 추천·메모를 대상으로 공백으로 나눈 모든 토큰의 부분 일치(LIKE, AND)와 한글 초성 일치를 대소문자 구분 없이 검사합니다.
+  * `recipe_matches_dripper_type`은 드리퍼 종류(`cone`/`flat_bottom`/`hybrid`/`switch`)를 등록된 기물의 형태로 판정하고, 형태가 없으면 드리퍼 이름으로 추정합니다.
+  * 선택한 드리퍼와 종류는 `RecipeFilterState`의 `filter_dripper`, `filter_dripper_type`에 저장합니다(`#[serde(default)]`로 기존 JSON과 호환).
 * **v0.3.0 레시피 & 동기화 2줄 타이머 (`BrewTimerPlan`)**:
   * 레시피 카드에는 제목·드리퍼·1줄 `description`만 노출하며, 상세 모달은 스펙 카드(드리퍼/필터/물 추천/원두·비율·물·온도·시간/그라인더·분쇄도) + 색상 구분 단계 타임라인(`푸어` 파랑, `대기` 주황, `밸브` 다크, 누적 물량 유지)으로 구성합니다.
   * 타이머는 단일 시계 기준으로 1줄(드립 `푸어`/`대기` + `센터푸어`/`서클푸어`)과 2줄(스위치 `닫힘`/`열림`)을 동기화하고, 스위치 전환 10초 전부터 카운트다운 알림을 표시합니다.
@@ -310,6 +315,8 @@ CofeStoryProject/
 ## 7. 빌드 및 배포 전략 (CI/CD)
 
 GitHub Actions로 PR 검증(CI) 및 `main` 브랜치 병합 시 릴리즈 빌드(CD)를 자동화합니다. PR 생성 시에도 각 릴리즈 환경(Linux 서버, Windows `x86_64`, macOS `arm64`/`x86_64`)의 빌드 및 테스트를 함께 검증합니다.
+
+v0.4.5부터 GitHub Release에는 **서버 바이너리 3종**(Linux musl, Windows `x86_64`, macOS Universal)만 게시합니다. 아래 표의 Desktop·Android·iOS 앱은 소스에서 직접 빌드하는 타겟입니다.
 
 | 타겟 플랫폼 | 빌드 도구 / 타겟 트리플 | 산출물 |
 | :--- | :--- | :--- |
