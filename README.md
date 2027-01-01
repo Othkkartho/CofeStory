@@ -1,73 +1,85 @@
 # CofeStory
 
-100% Rust 기반의 크로스 플랫폼 홈브루잉(핸드드립) 고정 레시피 및 커핑 노트 애플리케이션입니다.
+핸드드립 레시피부터 한 잔의 기록까지 관리하는 홈브루잉 앱입니다. 내 PC나 NAS에서 서버를 실행하고 브라우저로 접속하면 됩니다. 데이터는 내 기기에 저장됩니다.
 
-- **Local-First + 클라우드 동기화**: SQLite(`sqlx`) 로컬 저장소와 Apache OpenDAL 기반 동기화(`LocalFs`, `WebDAV`, `GoogleDrive`, `OneDrive`, `Dropbox`) 및 LWW(Last-Write-Wins) 병합 지원.
-- **듀얼 실행 모드**:
-  - **웹 서버 모드 (`cofestory-server`)**: Axum REST API + `rust-embed` 정적 WASM 서빙으로 NAS/Docker 환경에 단일 컨테이너 배포.
-  - **네이티브 앱 모드 (`cofestory-app`)**: Tauri v2 데스크톱/모바일 앱. 설정에서 원격 NAS 서버 URL로 런타임 전환 가능.
-- **공통 UI (`cofestory-ui`)**: Leptos CSR (Rust WASM) + Trunk + 라이트/다크 자동 대응 Modern CSS.
+## 주요 기능
 
-자세한 아키텍처와 데이터 모델은 [docs/SW_DESIGN.md](docs/SW_DESIGN.md)를 참고하세요.
-
-## Workspace 구성
-
-| 크레이트 | 역할 |
-| :--- | :--- |
-| `crates/cofestory-core` | 순수 Rust 도메인 모델(`Recipe`, `CuppingNote`, `CuppingScores`), 비율/오차 계산, 브루잉 스케줄, LWW 병합 |
-| `crates/cofestory-storage` | `StorageRepository` 트레이트, SQLite(`sqlx`) 구현, `CloudSyncService`(`opendal`) |
-| `crates/cofestory-ui` | Leptos CSR WASM UI (레시피, 브루잉 타이머, 커핑 노트 + 레이더 차트, 설정/동기화) |
-| `crates/cofestory-server` | Axum REST API 서버 및 임베디드 정적 파일 서빙 |
-| `crates/cofestory-app` | Tauri v2 네이티브 앱 래퍼 및 IPC 커맨드 |
+- **레시피 · 타이머 · 브루잉 노트**: 차수별 푸어와 스위치를 안내하는 2트랙 타이머, TDS/EY 수율 자동 계산
+- **원두 `#번호` 아카이빙**: 등록하면 `#1`, `#2`가 자동으로 붙고, 삭제해도 재사용하지 않음
+- **그라인더 캘리브레이션**: 소수점 클릭 ↔ 마이크론 양방향 변환
+- **실시간 자동 갱신**: 다른 기기나 AI가 바꾼 내용을 새로고침 없이 반영
+- **모바일 최적화**: 홈 화면과 하단 5개 탭
+- **클라우드 동기화**: Google Drive, WebDAV, OneDrive, Dropbox, 로컬 폴더
+- **AI / MCP 연동**: 앱 내 AI 어시스턴트, Claude Desktop 등 MCP 클라이언트 연결
 
 ## 빠른 시작
 
-### 1. 사전 준비
+### 1. 서버 실행
+
+[최신 릴리즈](https://github.com/Othkkartho/CofeStory/releases/latest)에서 파일을 받아 압축을 풀고, 그 폴더에서 실행합니다.
+
+| 운영체제 | 파일 | 실행 |
+| :--- | :--- | :--- |
+| Windows | `cofestory-server-windows-x86_64.zip` | `.\cofestory-server.exe --open` |
+| macOS | `cofestory-server-macos-universal.tar.gz` | `./cofestory-server --open` |
+| Linux (x86_64) | `cofestory-server-linux-x86_64.tar.gz` | `./cofestory-server --open` |
+
+macOS에서 보안 경고가 나오면 먼저 `xattr -d com.apple.quarantine cofestory-server`를 실행하세요.
+
+**Docker (NAS · 홈 서버)**
 
 ```bash
-rustup target add wasm32-unknown-unknown
-# Trunk 설치 (또는 GitHub Releases 바이너리 사용)
-cargo install trunk --locked
-```
-
-### 2. UI(WASM) 빌드 및 웹 서버 실행
-
-```bash
-cd crates/cofestory-ui
-trunk build --release
-cd ../..
-
-cargo run -p cofestory-server
-```
-
-브라우저에서 `http://localhost:3000`으로 접속합니다.
-
-환경 변수:
-- `COFESTORY_BIND` (기본값: `0.0.0.0:3000`)
-- `COFESTORY_DB_PATH` (기본값: `./data/cofestory.db`)
-- `COFESTORY_SERVER_MODE` (기본값: `web`)
-  - `web`: 웹 UI + REST API 서버 (브라우저 접속과 앱 원격 연결 모두 지원)
-  - `api` (별칭: `app`, `api_only`, `api-only`, `headless`): 앱 전용 API 서버 (웹 UI 비활성화, 네이티브 앱의 원격 서버로만 운용)
-
-### 3. Docker (Linux / NAS 셀프호스팅)
-
-```bash
+git clone https://github.com/Othkkartho/CofeStory.git
+cd CofeStory
 cp docker/.env.example docker/.env
-# 필요 시 docker/.env에서 COFESTORY_SERVER_MODE=api (또는 app)로 변경
 docker compose -f docker/docker-compose.yml up --build -d
 ```
 
-> `COFESTORY_SERVER_MODE=api`로 띄운 경우 브라우저에서 `/` 접속 시 웹 UI 대신 안내 JSON(`404`)이 반환되며, 데스크톱/모바일 앱의 **설정 → 실행 모드 / 원격 NAS 서버**에 서버 주소를 입력해 연결합니다.
+### 2. 브라우저 접속
 
-### 4. 검증 명령어
+- 같은 컴퓨터: <http://localhost:3000> (`--open`을 붙이면 자동으로 열립니다)
+- 스마트폰: 같은 Wi-Fi에서 `http://<PC 또는 NAS의 IP>:3000`
+
+> 웹 화면에는 로그인 기능이 없으므로 인터넷에 직접 공개하지 말고 내부망에서 사용하세요.
+
+포트 변경, 데이터 위치, 클라우드 동기화 설정은 [사용 매뉴얼](docs/USER_MANUAL.md)을 참고하세요.
+
+## 문서
+
+- [사용 매뉴얼](docs/USER_MANUAL.md): 설치, 기능별 사용법, FAQ
+- [소프트웨어 설계서](docs/SW_DESIGN.md): 아키텍처, 데이터 모델, API
+- [변경 이력](CHANGELOG.md) · [기여 가이드](CONTRIBUTING.md)
+
+## 개발자용
+
+100% Rust(Edition 2024) 워크스페이스입니다.
+
+| 크레이트 | 역할 |
+| :--- | :--- |
+| `crates/cofestory-core` | 도메인 모델과 계산 로직 |
+| `crates/cofestory-storage` | SQLite(`sqlx`), 클라우드 동기화(`opendal`), AI/MCP |
+| `crates/cofestory-ui` | Leptos CSR(WASM) 프론트엔드 |
+| `crates/cofestory-server` | Axum 서버, UI 내장(`rust-embed`) |
+| `crates/cofestory-app` | Tauri v2 데스크톱 앱 |
+
+소스에서 실행하려면 UI를 먼저 빌드합니다.
+
+```bash
+rustup target add wasm32-unknown-unknown
+cargo install trunk --locked
+
+cd crates/cofestory-ui
+trunk build --release --no-default-features --features web
+cd ../..
+cargo run --release -p cofestory-server -- --open
+```
+
+검증 명령:
 
 ```bash
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
-cargo check -p cofestory-core --target wasm32-unknown-unknown
-cargo check -p cofestory-ui --target wasm32-unknown-unknown --no-default-features --features web
-cargo check -p cofestory-ui --target wasm32-unknown-unknown --no-default-features --features tauri
 ```
 
 ## 라이선스

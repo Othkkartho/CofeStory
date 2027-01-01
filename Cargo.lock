@@ -568,7 +568,7 @@ dependencies = [
 
 [[package]]
 name = "cofestory-app"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "anyhow",
  "axum",
@@ -591,7 +591,7 @@ dependencies = [
 
 [[package]]
 name = "cofestory-core"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "chrono",
  "serde",
@@ -602,13 +602,14 @@ dependencies = [
 
 [[package]]
 name = "cofestory-server"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "anyhow",
  "axum",
  "chrono",
  "cofestory-core",
  "cofestory-storage",
+ "futures-util",
  "http-body-util",
  "hyper",
  "hyper-util",
@@ -631,7 +632,7 @@ dependencies = [
 
 [[package]]
 name = "cofestory-storage"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "aes-gcm",
  "async-trait",
@@ -657,7 +658,7 @@ dependencies = [
 
 [[package]]
 name = "cofestory-ui"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "chrono",
  "cofestory-core",

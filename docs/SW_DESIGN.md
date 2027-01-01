@@ -9,9 +9,9 @@
 ### 1.2 핵심 요구사항
 
 1. **100% Rust 기반 풀스택 아키텍처**: 코어 로직, 스토리지, 웹 서버, UI까지 Rust 생태계 중심으로 구성하여 성능과 타입 안정성을 확보합니다.
-2. **듀얼 실행 모드 지원**:
-   * **스탠드얼론 앱 모드**: 로컬 디바이스(데스크톱/모바일)에서 독립적으로 실행. 설정에서 원격 NAS 서버 주소를 입력하면 HTTP 클라이언트 모드로 런타임 전환 가능.
-   * **셀프호스팅 웹 서버 모드**: NAS(Synology, QNAP 등)나 홈 서버에 Docker/바이너리 형태로 띄워 웹 브라우저로 접속.
+2. **서버 실행 → 브라우저 접속을 기본 사용 방식으로 제공**:
+   * **셀프호스팅 웹 서버 (기본)**: Windows / macOS / Linux 단일 실행 파일 또는 Docker로 `cofestory-server`를 띄우고 PC·모바일 브라우저로 접속. `--open` 플래그(또는 `COFESTORY_OPEN_BROWSER=true`)로 기본 브라우저를 자동 실행.
+   * **네이티브 앱**: Tauri v2 데스크톱 앱으로 로컬에서 독립 실행.
 3. **유연한 데이터 저장소**: 로컬 SQLite(Local-First)뿐만 아니라 Google Drive `drive.appdata` 전용 루프백 OAuth 동기화 및 Apache OpenDAL(Local FS, WebDAV, OneDrive, Dropbox) 양방향 LWW 동기화를 지원.
    * **동기화 시점**: `수동(Manual)` / `데이터 저장 시(OnSave)` / `앱 종료 시(OnExit)` 선택 가능 (`sync_settings` 테이블, 클라우드 스냅샷 비포함).
    * **할당량 보호(Quota Guard)**: HTTP `403`(할당량 초과) 또는 `429`(Too Many Requests) 발생 시 당일 동기화를 자동 중지하며, 사용자가 비용 발생 경고에 명시적으로 동의할 때만 당일 동기화를 다시 활성화합니다.
@@ -19,7 +19,7 @@
 4. **멀티 플랫폼 지원**:
    * Desktop: macOS (Universal Binary: Apple Silicon + Intel), Windows (`x86_64`)
    * Mobile: Android, iOS
-   * Server: Linux (`x86_64`, `aarch64` - Docker 지원)
+   * Server: Windows (`x86_64`), macOS (Universal Binary), Linux (`x86_64` static musl), Docker
 
 ---
 
@@ -38,7 +38,8 @@ CofeStoryProject/
 │   ├── pull_request_template.md
 │   └── workflows/             # CI & Release 워크플로우
 ├── docs/
-│   └── SW_DESIGN.md           # 본 설계서
+│   ├── SW_DESIGN.md           # 본 설계서
+│   └── USER_MANUAL.md         # 사용자 매뉴얼
 ├── crates/
 │   ├── cofestory-core/        # 도메인 모델, 비율/오차 계산, 브루잉 스케줄, LWW 병합 로직
 │   ├── cofestory-storage/     # SQLite(sqlx) & 클라우드 동기화(OpenDAL) 어댑터
@@ -59,7 +60,7 @@ CofeStoryProject/
    * `cofestory-server`는 빌드된 `cofestory-ui/dist` 정적 파일(HTML/JS/WASM/CSS)을 `rust-embed`로 바이너리에 임베딩하여 단일 실행 파일 또는 경량 Docker 이미지로 배포합니다.
 2. **스탠드얼론 앱 모드 (`--features tauri`)**
    * UI(WebView 내 WASM) → `TauriApiClient` (`window.__TAURI_INTERNALS__.invoke`) → `cofestory-app` IPC 커맨드 → `cofestory-core` & `cofestory-storage`.
-   * 사용자가 설정 화면에서 원격 NAS 서버 URL(예: `http://192.168.0.10:3000`)을 저장(`localStorage["cofestory-remote-url"]`)하면 런타임에 `HttpApiClient`로 전환되어 동일한 UI로 원격 서버 데이터를 관리할 수 있습니다.
+   * v0.4.4에서 설정 화면의 실행 모드·원격 서버 URL 입력 UI를 제거했습니다. 이전 버전에서 저장한 `localStorage["cofestory-remote-url"]`은 네이티브 앱에서만 하위 호환으로 읽으며, 웹 빌드는 이 값을 무시하고 항상 자신을 서빙한 서버(same-origin)와 통신합니다.
 
 ---
 
@@ -165,7 +166,7 @@ CofeStoryProject/
 ### 3.3 기물(`EquipmentItem`), 원두(`Bean`) 및 로스팅 업체(`Roastery`) 관리
 
 * **`EquipmentItem`**: `kind`(`grinder`, `dripper`, `filter`), `name`, `is_switch`(스위치 드리퍼 여부), `dripper_shape`(`cone` / `flat_bottom` / `hybrid`, 선택), `filter_shape`(`cone` / `flat_bottom`, 선택), `grinder_calibration`(그라인더 전용 선택 항목: `max_clicks` + 3개 `(click, micron)` 기준점, SQLite `grinder_calibration_json` 컬럼 `0013_v0_4_3_grinder_calibration.sql`), `memo`, `is_deleted`.
-  * 그라인더 카드의 **`자세히 보기`** 모달은 정적 표 대신 슬라이더/숫자 입력 기반 **양방향 클릭 ↔ 마이크론 변환기**를 제공합니다. 3개 기준점 구간별 선형 보간/외삽으로 클릭→마이크론 및 마이크론→클릭(가장 가까운 정수 클릭과 소수점 근사 클릭)을 계산하며, 캘리브레이션이 없으면 마이크론만 `—`로 표시하고 저장은 정상 동작합니다.
+  * 그라인더 카드의 **`자세히 보기`** 모달은 정적 표 대신 슬라이더/숫자 입력 기반 **양방향 클릭 ↔ 마이크론 변환기**를 제공합니다. `GrinderClickCalibration`의 `max_clicks`와 기준점 `click`은 `0.1` 단위 `f64`이며(v0.4.4, 기존 정수 JSON과 호환), 3개 기준점 구간별 선형 보간/외삽으로 클릭→마이크론 및 마이크론→클릭(가장 가까운 `0.1` 클릭)을 계산합니다. 모달은 `닫기` 버튼으로만 닫히고, 캘리브레이션이 없으면 마이크론만 `—`로 표시하고 저장은 정상 동작합니다.
   * `BeanFieldConfig`·`RecipeFieldConfig` 기반 **`필드 편집`** 버튼은 메모를 제외한 각 선택 분류(`생두 · 산지 정보`, `로스팅 정보`, `원두 품질 지표` / `기물 · 물 추천`, `기본 추출 조건`, `차수별 추출 · 타임라인`) 하단에 개별 배치되어 해당 분류의 항목만 편집·기본값 복원할 수 있습니다. 메모 분류는 항상 표시되며, 숨김 처리한 필드는 값이 있어도 입력 폼·상세 모달에서 즉시 숨겨지고 기존 DB 값은 유지되어 다시 켜면 복원됩니다.
   * **AI 모델 조회 · Thinking Level · 첨부파일**: 앱 내 어시스턴트 설정에서 API 키 등록/저장 또는 `키로 모델 조회` 클릭 시 제공자별 모델 목록(`/api/ai/models`, Tauri `list_ai_models`)을 자동 조회해 검색형 `ComboBox`로 선택할 수 있으며, `유틸 → AI 어시스턴트` 상단의 통합 **모델 · Thinking Level 선택 팝오버**(검색, 새로고침, 제공자 아이콘, `›` Thinking 하위 메뉴)에서 대화 중 바로 전환할 수 있습니다. `Thinking Level`(`auto`/`off`/`low`/`medium`/`high`, 미지원 모델 자동 폴백)과 채팅 이미지·파일 첨부(최대 5개·15MB, 클립보드 붙여넣기 지원, 로컬 LLM 비전 미지원/바이너리 예외 안내 포함)를 지원합니다.
   * 브루잉 노트의 소수점 입력 필드(물 온도, 종합 점수, 기본 5항목 및 CoE 8항목 점수, 추출 변수)는 `DecimalInput`(`type="text" inputmode="decimal"`, `step_units` 지원)을 사용해 `.5` 등 소수점 직접 입력과 증감 버튼 조작을 모두 안정적으로 지원합니다.
@@ -178,6 +179,11 @@ CofeStoryProject/
 * **`Bean`**: `name`(제품 이름), `roastery`, `roast_date`(`YYYY-MM-DD`), `roast_level`, `bean_type`(`single` / `blend`), `blend_components`(`Vec<BlendComponent>`, 블렌드 시 비율 합계 **100%** 검증), `flavor_notes`, `memo`, `recommended_degassing_date`(`YYYY-MM-DD`), `is_archived`(원두 소진/아카이빙), 로스터 지표 5단계 구 형태·0.5 단위(`acidity`, `body`, `fermentation`, `0.5..=5.0`), 세부 산지(`region`, `farm`, `washing_station`, `producer`, `altitude`), `image_data_url`(무압축 원본 클립보드 붙여넣기/파일, 최대 30MB, 클릭 시 원본 크기 라이트박스 확대), `purchase_url`, `is_deleted`.
   * 원두 관리에서 제품 이름, 로스팅 업체, 향미, 배전도, 원두 구분(싱글/블렌드), 로스팅 날짜 범위로 검색/필터할 수 있습니다.
   * 기본 카드에는 핵심 정보 + 로스팅 경과일(`D+N일`) + 향미 + `원두 소진` 토글만 표시하고, 블렌드 구성 비율·메모·이미지·링크·산지·로스터 지표는 **`자세히 보기`** 모달에서 확인합니다.
+  * **원두 번호 아카이빙 (v0.4.4, `0014_v0_4_4_archive_and_revision.sql`)**: `archive_number: Option<u64>`는 등록 시 저장소가 한 번만 부여하는 영구 번호로, `#1 - 원두 이름` 형식(`Bean::display_name`)으로 표시합니다.
+    * 번호는 `app_sequences` 테이블의 단조 증가 카운터(`bean_archive_number`)를 `BEGIN IMMEDIATE` 트랜잭션에서 할당하므로 동시 쓰기(`--mcp` 프로세스 포함)에도 중복되지 않고, 소프트 삭제 후에도 재사용하지 않습니다. 기존 원두는 마이그레이션 시 등록 순서대로 번호를 부여합니다.
+    * 가져오기·동기화 시 카운터는 저장된 최대 번호 이후로만 전진하며, 번호가 없는 구버전 레코드는 로컬 번호를 유지합니다. 카운터는 DB별로 독립적이므로 서로 다른 DB에서 각각 등록한 원두를 동기화하면 번호가 겹칠 수 있습니다.
+    * `UserPreferences.bean_archive_numbering`(기본 `true`)을 끄면 번호 표시를 숨기고 새 원두에 번호를 부여하지 않습니다.
+    * UI 검색과 AI 도구(`list_beans`, `get_bean`)는 `#1`/`1` 및 `archive_number` 조회를 지원합니다.
   * 아카이빙된 원두는 커피 노트의 원두 선택 목록에서 자동으로 제외되며, 선택 드롭다운은 `제품 이름 (로스터리)` 형식으로 표시합니다.
   * **템플릿 불러오기/복제**: 레시피와 원두 등록 화면에서 기존 항목을 불러와 수정할 부분만 변경한 뒤 새 항목으로 저장할 수 있습니다.
 
@@ -195,6 +201,8 @@ CofeStoryProject/
 | 메서드 | 경로 | 설명 |
 | :--- | :--- | :--- |
 | `GET` | `/api/health` | 서버 상태 및 버전 조회 |
+| `GET` | `/api/revision` | 현재 DB 리비전 조회 (`{"revision": N}`) |
+| `GET` | `/api/events` | DB 리비전 변경 SSE 스트림 (`event: revision`) |
 | `GET` | `/api/recipes` | 활성 레시피 목록 조회 (`is_deleted = false`) |
 | `POST` | `/api/recipes` | 레시피 생성 (유효성 실패 시 `400`) |
 | `GET` | `/api/recipes/{id}` | 레시피 단건 조회 |
@@ -226,7 +234,7 @@ CofeStoryProject/
 
 ### 4.2 Tauri v2 IPC 커맨드 (`cofestory-app`)
 
-`health_check`, `list_recipes`, `get_recipe`, `create_recipe`, `update_recipe`, `delete_recipe`, `list_cupping_notes`, `get_cupping_note`, `create_cupping_note`, `update_cupping_note`, `delete_cupping_note`, `list_equipment`, `create_equipment`, `update_equipment`, `delete_equipment`, `list_beans`, `create_bean`, `update_bean`, `delete_bean`, `list_roasteries`, `create_roastery`, `update_roastery`, `delete_roastery`, `export_sync_snapshot`, `export_database`, `import_database`, `run_cloud_sync`, `run_configured_sync`, `get_sync_overview`, `update_sync_settings`, `save_google_credentials`, `delete_google_credentials`, `connect_google_drive`, `disconnect_google_drive`, `approve_quota_override`, `open_external_url`, `get_user_preferences`, `save_user_preferences`, `get_ai_config`, `update_ai_config`, `delete_ai_key`, `generate_ai_remote_token`, `delete_ai_remote_token`, `probe_local_llm`, `ai_chat`.
+`health_check`, `get_db_revision`, `list_recipes`, `get_recipe`, `create_recipe`, `update_recipe`, `delete_recipe`, `list_cupping_notes`, `get_cupping_note`, `create_cupping_note`, `update_cupping_note`, `delete_cupping_note`, `list_equipment`, `create_equipment`, `update_equipment`, `delete_equipment`, `list_beans`, `create_bean`, `update_bean`, `delete_bean`, `list_roasteries`, `create_roastery`, `update_roastery`, `delete_roastery`, `export_sync_snapshot`, `export_database`, `import_database`, `run_cloud_sync`, `run_configured_sync`, `get_sync_overview`, `update_sync_settings`, `save_google_credentials`, `delete_google_credentials`, `connect_google_drive`, `disconnect_google_drive`, `approve_quota_override`, `open_external_url`, `get_user_preferences`, `save_user_preferences`, `get_ai_config`, `update_ai_config`, `delete_ai_key`, `generate_ai_remote_token`, `delete_ai_remote_token`, `probe_local_llm`, `ai_chat`.
 
 ### 4.3 v0.4.0 AI 연동 아키텍처 (PC 로컬 + 외부 클라우드 + 앱 내 어시스턴트)
 
@@ -243,6 +251,15 @@ CofeStoryProject/
    * 설정 화면의 `AI 연동` 카드는 `읽기 전용 모드` 토글 + 3탭(`PC 클라이언트` | `외부 클라이언트` | `앱 내 어시스턴트`) + 클라이언트별 선택 필 구조로 필요한 설정 스니펫만 간결하게 표시합니다.
    * `유틸 → AI 어시스턴트` 탭에서 로컬/클라우드 제공자를 선택해 바로 대화할 수 있습니다.
 
+### 4.4 실시간 자동 갱신 (v0.4.4)
+
+새로고침 없이 모든 쓰기(웹 UI, 다른 기기, 동기화, 외부 `--mcp` stdio 프로세스)를 화면에 반영합니다.
+
+1. **변경 감지**: 단일 행 테이블 `db_revision(rev, updated_at)`을 `recipes`, `cupping_notes`, `equipment`, `beans`, `roasteries`, `user_preferences`의 `INSERT`/`UPDATE`/`DELETE` SQLite 트리거가 증가시킵니다. DB 수준에서 동작하므로 쓰기 주체(프로세스)와 무관합니다.
+2. **전파**: `GET /api/events`는 연결 직후 현재 리비전을 보내고, 이후 HTTP 쓰기는 즉시, 외부 프로세스의 쓰기는 `1.5초` 주기 확인으로 감지해 전송합니다(`15초` keep-alive).
+3. **UI 갱신**: `EventSource` 수신에 더해 화면이 보이는 동안 `3초`마다 리비전을 확인하고, 탭이 다시 보일 때도 즉시 확인합니다(SSE 차단 프록시 및 Tauri IPC 대응). 새 리비전이면 데이터를 백그라운드로 다시 읽고 값이 바뀐 목록만 갱신합니다.
+4. **종료**: SSE 연결이 남아 있어도 서버는 종료 신호 후 최대 `2초`만 대기하고 `OnExit` 동기화를 수행합니다.
+
 ---
 
 ## 5. 스토리지 및 클라우드 동기화 설계
@@ -252,7 +269,7 @@ CofeStoryProject/
 오프라인 환경(모바일, 데스크톱)에서도 즉각적인 응답성을 보장하기 위해 **Local-First** 방식을 채택합니다.
 
 * **로컬 저장소**: `SQLite` (`sqlx` 런타임 쿼리 + 마이그레이션 자동 실행, `PRAGMA foreign_keys = ON`).
-* **테이블**: `recipes`, `cupping_notes` (`0011`에서 `tds_percent`, `extraction_yield_percent` 추가), `equipment`, `beans`, `roasteries`, `sync_settings` (`is_deleted` 및 `updated_at` 인덱스 포함).
+* **테이블**: `recipes`, `cupping_notes` (`0011`에서 `tds_percent`, `extraction_yield_percent` 추가), `equipment`, `beans`, `roasteries`, `sync_settings`, `user_preferences`, `app_sequences`, `db_revision` (`is_deleted` 및 `updated_at` 인덱스 포함).
 * **클라우드 동기화**: **Apache OpenDAL** (`opendal`)을 활용하여 단일 인터페이스로 스토리지 백엔드를 추상화합니다.
   * 지원 대상: `LocalFs`, `WebDav` (NAS 연동용), `GoogleDrive`, `OneDrive`, `Dropbox`.
 
@@ -270,7 +287,9 @@ CofeStoryProject/
 * **테마**: 스페셜티 커피 감성의 라이트/다크 컬러 토큰 (`color-scheme: light dark`, `light-dark()` + `prefers-color-scheme` 폴백), 설정 화면에서 3상태 테마 전환(`시스템`, `라이트`, `다크`).
 * **플레이버 휠 & Sensory Lexicon**: SCA/WCR 플레이버 휠 9대 카테고리·85개 향미를 인터랙티브 선버스트 SVG로 탐색하며, 향미 클릭 시 공식 [World Coffee Research Sensory Lexicon v2.0](https://worldcoffeeresearch.org/resources/sensory-lexicon) 정의와 `Reference` / `Intensity` / `Preparation` 반응형 기준표(`@container`) 및 출처를 표시합니다. 외부 링크는 `open_external_url` IPC(Tauri) / `window.open`(Web)을 통해 기본 브라우저로 엽니다.
 * **커피 품종 카탈로그 (`커피 품종`)**: [World Coffee Research Coffee Varieties Catalog](https://varieties.worldcoffeeresearch.org/) 계통도를 기반으로 아라비카·로부스타 13개 유전 그룹 SVG 맵과 검색/필터 카드를 제공하며, 각 품종 클릭 시 공식 WCR 상세 페이지로 이동합니다.
-* **반응형 레이아웃 & 내비게이션**: 데스크톱 좌측 사이드바는 접이식 3대 그룹(**`브루잉`**: `레시피`, `타이머`, `브루잉 노트` / **`관리`**: `기물 관리`, `원두 관리` / **`유틸`**: `플레이버 휠`, `커피 품종`) + **`설정`**으로 구성되며, 모바일(`<= 820px`)은 스와이프 가능한 단일 행 8탭 하단 내비게이션을 제공합니다.
+* **반응형 레이아웃 & 내비게이션**: 데스크톱 좌측 사이드바는 접이식 3대 그룹(**`브루잉`**: `레시피`, `타이머`, `브루잉 노트` / **`관리`**: `기물 관리`, `원두 관리` / **`유틸`**: `플레이버 휠`, `커피 품종`, `AI 어시스턴트`) + **`설정`**으로 구성됩니다. 모바일(`<= 820px`)은 **홈 대시보드**(등록 현황 + 전체 기능 바로가기)에서 시작하며, 고정 **하단 5탭**(`홈`/`브루잉`/`관리`/`유틸`/`설정`)과 현재 섹션의 화면을 전환하는 **상단 서브탭**을 제공합니다. `viewport-fit=cover`와 `env(safe-area-inset-*)`로 노치·홈 인디케이터 영역을 처리합니다.
+* **튜토리얼 & 매뉴얼 모달 (v0.4.4)**: 첫 접속 시 5단계 튜토리얼을 표시하고 완료 여부를 `UserPreferences.tutorial_completed`에 저장합니다(서버 단위로 공유). `?` 버튼은 기능별 요약 매뉴얼을 열며, 두 모달 모두 `설정 → 일반`에서 다시 열 수 있습니다.
+* **설정 화면 (v0.4.4)**: `일반` / `동기화` / `백업` / `AI 연동` 4개 탭으로 구성하고 실행 모드 UI를 제거했습니다. Google Drive와 OpenDAL 저장소(Local FS, WebDAV, OneDrive, Dropbox)는 하나의 **클라우드 동기화** 카드에서 저장소 방식만 선택하도록 통합했습니다.
 * **v0.3.0 레시피 & 동기화 2줄 타이머 (`BrewTimerPlan`)**:
   * 레시피 카드에는 제목·드리퍼·1줄 `description`만 노출하며, 상세 모달은 스펙 카드(드리퍼/필터/물 추천/원두·비율·물·온도·시간/그라인더·분쇄도) + 색상 구분 단계 타임라인(`푸어` 파랑, `대기` 주황, `밸브` 다크, 누적 물량 유지)으로 구성합니다.
   * 타이머는 단일 시계 기준으로 1줄(드립 `푸어`/`대기` + `센터푸어`/`서클푸어`)과 2줄(스위치 `닫힘`/`열림`)을 동기화하고, 스위치 전환 10초 전부터 카운트다운 알림을 표시합니다.
@@ -294,11 +313,16 @@ GitHub Actions로 PR 검증(CI) 및 `main` 브랜치 병합 시 릴리즈 빌드
 
 | 타겟 플랫폼 | 빌드 도구 / 타겟 트리플 | 산출물 |
 | :--- | :--- | :--- |
-| **macOS** | `cargo tauri build --target universal-apple-darwin` | `.dmg`, `.tar.gz` (Universal Binary) |
-| **Windows** | `cargo tauri build --target x86_64-pc-windows-msvc` | `.msi`, `.zip` |
+| **Desktop macOS** | `cargo tauri build --target universal-apple-darwin` | `.dmg`, `.tar.gz` (Universal Binary) |
+| **Desktop Windows** | `cargo tauri build --target x86_64-pc-windows-msvc` | `.msi`, `.zip` |
 | **Android** | `cargo tauri android build` | `.apk` |
 | **iOS** | `cargo tauri ios build` | `.ipa` (macOS 러너 + 서명 필요) |
-| **NAS / Web** | `cargo build --release -p cofestory-server --target x86_64-unknown-linux-musl` / `docker build -f docker/Dockerfile` (`rust:1-alpine` + `alpine:3`) | 완전 정적(Static musl) Linux 바이너리(`.tar.gz`, `glibc` 비의존) & Alpine Docker Image (`COFESTORY_SERVER_MODE=web` 또는 `api`/`app`) |
+| **Server Linux** | `cargo build --release -p cofestory-server --target x86_64-unknown-linux-musl` | `cofestory-server-linux-x86_64.tar.gz` (완전 정적 바이너리, `glibc` 비의존) |
+| **Server Windows** | `cargo build --release -p cofestory-server --target x86_64-pc-windows-msvc` | `cofestory-server-windows-x86_64.zip` |
+| **Server macOS** | `aarch64-apple-darwin` + `x86_64-apple-darwin` 빌드 후 `lipo -create` | `cofestory-server-macos-universal.tar.gz` (Universal Binary) |
+| **Docker** | `docker build -f docker/Dockerfile` (`rust:1-alpine` + `alpine:3`) | Alpine Docker Image |
+
+모든 서버 빌드는 `trunk build --release --no-default-features --features web`을 먼저 실행해 WASM UI를 바이너리에 내장하며, 패키징 전에 `--mcp` ping 스모크 테스트를 수행합니다.
 
 **서버 실행 모드 환경 변수 (`COFESTORY_SERVER_MODE`):**
 
