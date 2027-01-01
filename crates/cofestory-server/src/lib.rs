@@ -130,6 +130,7 @@ pub fn build_router_with_security(
     server_mode: ServerMode,
     security: ServerSecurityOptions,
 ) -> Router {
+    let (revision_tx, _) = tokio::sync::broadcast::channel(64);
     let state = AppState {
         repo,
         sync,
@@ -141,6 +142,7 @@ pub fn build_router_with_security(
         allow_insecure_remote_mcp: security.allow_insecure_remote_mcp,
         db_path_display: security.db_path_display,
         listen_port: security.listen_port,
+        revision_tx,
     };
 
     let cors = CorsLayer::new()
@@ -151,6 +153,8 @@ pub fn build_router_with_security(
 
     let router = Router::new()
         .route("/api/health", get(routes::health))
+        .route("/api/revision", get(routes::get_db_revision))
+        .route("/api/events", get(routes::db_events_sse))
         .route(
             "/api/recipes",
             get(routes::list_recipes).post(routes::create_recipe),
@@ -1276,5 +1280,107 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(res.status(), StatusCode::OK);
+    }
+
+    async fn get(app: &Router, uri: &str) -> axum::response::Response {
+        app.clone()
+            .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+            .await
+            .unwrap()
+    }
+
+    fn bean_req(name: &str) -> CreateBeanRequest {
+        CreateBeanRequest {
+            name: name.to_string(),
+            ..CreateBeanRequest::default()
+        }
+    }
+
+    async fn next_revision_event(body: &mut Body) -> u64 {
+        let frame = tokio::time::timeout(std::time::Duration::from_secs(10), body.frame())
+            .await
+            .expect("timed out waiting for SSE event")
+            .unwrap()
+            .unwrap();
+        let text = String::from_utf8(frame.into_data().unwrap().to_vec()).unwrap();
+        assert!(text.contains("event: revision"), "{text}");
+        let data = text.lines().find_map(|l| l.strip_prefix("data: ")).unwrap();
+        data.parse().unwrap()
+    }
+
+    #[tokio::test]
+    async fn sse_streams_initial_api_and_external_revisions() {
+        use cofestory_storage::StorageRepository;
+
+        let repo = Arc::new(SqliteRepository::connect_in_memory().await.unwrap());
+        let app = build_router(Arc::clone(&repo));
+
+        let res = get(&app, "/api/revision").await;
+        assert_eq!(res.status(), StatusCode::OK);
+        let current = read_json::<serde_json::Value>(res).await["revision"]
+            .as_u64()
+            .unwrap();
+
+        let res = get(&app, "/api/events").await;
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(
+            res.headers().get(header::CONTENT_TYPE).unwrap(),
+            "text/event-stream"
+        );
+        let mut body = res.into_body();
+        assert_eq!(next_revision_event(&mut body).await, current);
+
+        // A write through the API is pushed.
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/beans")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(serde_json::to_vec(&bean_req("Api")).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::CREATED);
+        let after_api = next_revision_event(&mut body).await;
+        assert!(after_api > current);
+
+        // A write that bypasses the API (like `--mcp` stdio) is found by polling.
+        repo.create_bean(bean_req("External")).await.unwrap();
+        assert!(next_revision_event(&mut body).await > after_api);
+    }
+
+    #[tokio::test]
+    async fn ai_v1_beans_support_archive_number_lookup() {
+        use cofestory_storage::StorageRepository;
+
+        let repo = Arc::new(SqliteRepository::connect_in_memory().await.unwrap());
+        let one = repo.create_bean(bean_req("One")).await.unwrap();
+        let two = repo.create_bean(bean_req("Two")).await.unwrap();
+        let app = build_router(repo);
+
+        for id in ["1".to_string(), "%231".to_string(), one.id.to_string()] {
+            let res = get(&app, &format!("/api/ai/v1/beans/{id}")).await;
+            assert_eq!(res.status(), StatusCode::OK, "{id}");
+            assert_eq!(read_json::<Bean>(res).await, one);
+        }
+        for (id, status) in [
+            ("99", StatusCode::NOT_FOUND),
+            (
+                "00000000-0000-0000-0000-000000000000",
+                StatusCode::NOT_FOUND,
+            ),
+            ("not-an-id", StatusCode::BAD_REQUEST),
+        ] {
+            let res = get(&app, &format!("/api/ai/v1/beans/{id}")).await;
+            assert_eq!(res.status(), status, "{id}");
+        }
+
+        let res = get(&app, "/api/ai/v1/beans?archive_number=2").await;
+        assert_eq!(read_json::<Vec<Bean>>(res).await, vec![two]);
+        let res = get(&app, "/api/ai/v1/beans").await;
+        assert_eq!(read_json::<Vec<Bean>>(res).await.len(), 2);
     }
 }

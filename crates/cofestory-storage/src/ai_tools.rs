@@ -4,6 +4,7 @@ use cofestory_core::{
     DripperShape, EquipmentKind, FilterShape, GrindSpec, NoteFilter, PourMethod, PourStep, Recipe,
     RoastLevel, ScoreSystem, SwitchState, UpdateBeanRequest, UpdateCuppingNoteRequest,
     UpdateEquipmentRequest, UpdateRecipeRequest, WaterRecommendation, WaterRecommendationKind,
+    parse_archive_number_query,
 };
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -176,20 +177,22 @@ fn all_tool_specs() -> Vec<ToolSpec> {
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "query": { "type": "string", "description": "Optional keyword matching name, roastery, flavor_notes, or origin." },
+                    "query": { "type": "string", "description": "Optional keyword matching name, roastery, flavor_notes, or origin. '#N' or 'N' also matches the archive number." },
+                    "archive_number": { "type": "integer", "description": "Filter by auto-assigned archive number (e.g. 1 for #1)." },
                     "include_archived": { "type": "boolean", "description": "Include finished/archived beans when true (default false)." }
                 }
             }),
         },
         ToolSpec {
             name: "get_bean",
-            description: "Fetch full details of a single coffee bean by UUID id or name (omits raw image bytes; includes has_image flag).",
+            description: "Fetch full details of a single coffee bean by UUID id, archive_number, or name (omits raw image bytes; includes has_image flag).",
             is_write: false,
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "id": { "type": "string", "description": "Bean UUID." },
-                    "name": { "type": "string", "description": "Bean name lookup (used when id is omitted)." }
+                    "archive_number": { "type": "integer", "description": "Bean archive number (e.g. 1 for #1)." },
+                    "name": { "type": "string", "description": "Bean name lookup, also accepting '#1' or '#1 - Name' (used when id and archive_number are omitted)." }
                 }
             }),
         },
@@ -598,31 +601,55 @@ fn recipe_detail_json(r: &Recipe) -> Value {
     val
 }
 
-fn bean_summary_json(b: &Bean, full: bool) -> Value {
-    let has_image = b
+/// Reads the optional `archive_number` argument, tolerating numeric strings such as `"1"` or `"#1"`.
+fn arg_archive_number(args: &Value) -> Result<Option<u64>, String> {
+    let parsed = match args.get("archive_number") {
+        None | Some(Value::Null) => return Ok(None),
+        Some(Value::String(s)) if s.trim().is_empty() => return Ok(None),
+        Some(Value::String(s)) => parse_archive_number_query(s),
+        Some(v) => v.as_u64(),
+    };
+    parsed
+        .map(Some)
+        .ok_or_else(|| "Field 'archive_number' must be a positive integer.".to_string())
+}
+
+async fn shows_archive_number(repo: &SqliteRepository) -> bool {
+    repo.load_user_preferences()
+        .await
+        .unwrap_or_default()
+        .bean_archive_numbering
+}
+
+fn bean_summary_json(bean: &Bean, include_details: bool, show_archive_number: bool) -> Value {
+    let display_name = bean.display_name(show_archive_number);
+    let has_image = bean
         .image_data_url
         .as_deref()
         .is_some_and(|s| !s.trim().is_empty());
-    if full {
-        let mut val = serde_json::to_value(b).unwrap_or_else(|_| json!({}));
+    if include_details {
+        let mut val = serde_json::to_value(bean).unwrap_or_else(|_| json!({}));
         if let Some(obj) = val.as_object_mut() {
             obj.remove("image_data_url");
             obj.insert("has_image".into(), json!(has_image));
+            obj.insert("display_name".into(), json!(display_name));
         }
         val
     } else {
         json!({
-            "id": b.id,
-            "name": b.name,
-            "bean_type": b.bean_type,
-            "roastery": b.roastery,
-            "roast_date": b.roast_date,
-            "roast_level": b.roast_level,
-            "flavor_notes": b.flavor_notes,
-            "country": b.country,
-            "variety": b.variety,
-            "process": b.process,
-            "is_archived": b.is_archived,
+            "id": bean.id,
+            "archive_number": bean.archive_number,
+            "display_name": display_name,
+            "name": bean.name,
+            "bean_type": bean.bean_type,
+            "roastery": bean.roastery,
+            "roast_date": bean.roast_date,
+            "roast_level": bean.roast_level,
+            "flavor_notes": bean.flavor_notes,
+            "country": bean.country,
+            "variety": bean.variety,
+            "process": bean.process,
+            "is_archived": bean.is_archived,
             "has_image": has_image
         })
     }
@@ -750,6 +777,12 @@ async fn exec_get_recipe(repo: &SqliteRepository, args: &Value) -> ToolExecution
 
 async fn exec_list_beans(repo: &SqliteRepository, args: &Value) -> ToolExecutionOutcome {
     let query = opt_str(args, "query").map(|s| s.to_lowercase());
+    let query_number = query.as_deref().and_then(parse_archive_number_query);
+    let archive_number = match arg_archive_number(args) {
+        Ok(n) => n,
+        Err(msg) => return err_outcome("list_beans", msg),
+    };
+    let show_number = shows_archive_number(repo).await;
     let include_archived = args
         .get("include_archived")
         .and_then(Value::as_bool)
@@ -759,9 +792,11 @@ async fn exec_list_beans(repo: &SqliteRepository, args: &Value) -> ToolExecution
             let items: Vec<Value> = list
                 .into_iter()
                 .filter(|b| include_archived || !b.is_archived)
+                .filter(|b| archive_number.is_none() || b.archive_number == archive_number)
                 .filter(|b| {
                     query.as_ref().is_none_or(|q| {
                         b.name.to_lowercase().contains(q)
+                            || (query_number.is_some() && b.archive_number == query_number)
                             || b.roastery
                                 .as_deref()
                                 .is_some_and(|s| s.to_lowercase().contains(q))
@@ -773,7 +808,7 @@ async fn exec_list_beans(repo: &SqliteRepository, args: &Value) -> ToolExecution
                                 .is_some_and(|s| s.to_lowercase().contains(q))
                     })
                 })
-                .map(|b| bean_summary_json(&b, false))
+                .map(|b| bean_summary_json(&b, false, show_number))
                 .collect();
             ToolExecutionOutcome {
                 tool_name: "list_beans".into(),
@@ -788,40 +823,54 @@ async fn exec_list_beans(repo: &SqliteRepository, args: &Value) -> ToolExecution
 }
 
 async fn exec_get_bean(repo: &SqliteRepository, args: &Value) -> ToolExecutionOutcome {
-    if let Some(id_str) = opt_str(args, "id") {
-        let Ok(id) = Uuid::parse_str(&id_str) else {
-            return err_outcome("get_bean", format!("Invalid UUID: {id_str}"));
-        };
-        return match repo.get_bean(id).await {
-            Ok(b) => ToolExecutionOutcome {
-                tool_name: "get_bean".into(),
-                summary: format!("원두 '{}' 상세 조회", b.name),
-                result_json: bean_summary_json(&b, true),
-                mutated: false,
-                is_error: false,
-            },
-            Err(e) => err_outcome("get_bean", e.to_string()),
-        };
-    }
-    let Some(name_q) = opt_str(args, "name").map(|s| s.to_lowercase()) else {
-        return err_outcome("get_bean", "Provide either 'id' or 'name'.");
-    };
-    match repo.list_beans().await {
-        Ok(list) => match list
-            .into_iter()
-            .find(|b| b.name.to_lowercase().contains(&name_q))
-        {
-            Some(b) => ToolExecutionOutcome {
-                tool_name: "get_bean".into(),
-                summary: format!("원두 '{}' 상세 조회", b.name),
-                result_json: bean_summary_json(&b, true),
-                mutated: false,
-                is_error: false,
-            },
-            None => err_outcome("get_bean", format!("Bean not found for '{name_q}'")),
+    match find_bean(repo, args).await {
+        Ok(b) => ToolExecutionOutcome {
+            tool_name: "get_bean".into(),
+            summary: format!("원두 '{}' 상세 조회", b.name),
+            result_json: bean_summary_json(&b, true, shows_archive_number(repo).await),
+            mutated: false,
+            is_error: false,
         },
-        Err(e) => err_outcome("get_bean", e.to_string()),
+        Err(msg) => err_outcome("get_bean", msg),
     }
+}
+
+/// Resolves a bean by `id`, then `archive_number`, then `name` (where a `#N` prefix wins over
+/// substring matching).
+async fn find_bean(repo: &SqliteRepository, args: &Value) -> Result<Bean, String> {
+    if let Some(id_str) = opt_str(args, "id") {
+        let id = Uuid::parse_str(&id_str).map_err(|_| format!("Invalid UUID: {id_str}"))?;
+        return repo.get_bean(id).await.map_err(|e| e.to_string());
+    }
+    let archive_number = arg_archive_number(args)?;
+    let name = opt_str(args, "name");
+    if archive_number.is_none() && name.is_none() {
+        return Err("Provide one of 'id', 'archive_number', or 'name'.".to_string());
+    }
+
+    let beans = repo.list_beans().await.map_err(|e| e.to_string())?;
+    if let Some(num) = archive_number {
+        return beans
+            .into_iter()
+            .find(|b| b.archive_number == Some(num))
+            .ok_or_else(|| format!("Bean not found for archive number #{num}"));
+    }
+
+    let name = name.unwrap_or_default();
+    let name_number = name
+        .starts_with('#')
+        .then(|| parse_archive_number_query(&name))
+        .flatten();
+    let name_q = name.to_lowercase();
+    let pos = name_number
+        .and_then(|num| beans.iter().position(|b| b.archive_number == Some(num)))
+        .or_else(|| {
+            beans
+                .iter()
+                .position(|b| b.name.to_lowercase().contains(&name_q))
+        });
+    pos.and_then(|idx| beans.into_iter().nth(idx))
+        .ok_or_else(|| format!("Bean not found for '{name}'"))
 }
 
 async fn exec_list_equipment(repo: &SqliteRepository, args: &Value) -> ToolExecutionOutcome {
@@ -1115,7 +1164,7 @@ async fn exec_create_bean(repo: &SqliteRepository, args: &Value) -> ToolExecutio
         Ok(created) => ToolExecutionOutcome {
             tool_name: "create_bean".into(),
             summary: format!("원두 '{}' 등록됨", created.name),
-            result_json: bean_summary_json(&created, true),
+            result_json: bean_summary_json(&created, true, shows_archive_number(repo).await),
             mutated: true,
             is_error: false,
         },
@@ -1200,7 +1249,7 @@ async fn exec_update_bean(repo: &SqliteRepository, args: &Value) -> ToolExecutio
         Ok(updated) => ToolExecutionOutcome {
             tool_name: "update_bean".into(),
             summary: format!("원두 '{}' 수정됨", updated.name),
-            result_json: bean_summary_json(&updated, true),
+            result_json: bean_summary_json(&updated, true, shows_archive_number(repo).await),
             mutated: true,
             is_error: false,
         },

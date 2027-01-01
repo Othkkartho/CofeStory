@@ -97,11 +97,13 @@ pub enum BeanSortBy {
     CreatedAtAsc,
     NameAsc,
     NameDesc,
+    ArchiveNumberDesc,
+    ArchiveNumberAsc,
     Custom,
 }
 
 impl BeanSortBy {
-    pub const fn all() -> [Self; 7] {
+    pub const fn all() -> [Self; 9] {
         [
             Self::RoastDateDesc,
             Self::RoastDateAsc,
@@ -109,6 +111,8 @@ impl BeanSortBy {
             Self::CreatedAtAsc,
             Self::NameAsc,
             Self::NameDesc,
+            Self::ArchiveNumberDesc,
+            Self::ArchiveNumberAsc,
             Self::Custom,
         ]
     }
@@ -121,6 +125,8 @@ impl BeanSortBy {
             Self::CreatedAtAsc => "created_at_asc",
             Self::NameAsc => "name_asc",
             Self::NameDesc => "name_desc",
+            Self::ArchiveNumberDesc => "archive_number_desc",
+            Self::ArchiveNumberAsc => "archive_number_asc",
             Self::Custom => "custom",
         }
     }
@@ -133,6 +139,8 @@ impl BeanSortBy {
             Self::CreatedAtAsc => "등록 일자 오름차순",
             Self::NameAsc => "이름 오름차순",
             Self::NameDesc => "이름 내림차순",
+            Self::ArchiveNumberDesc => "아카이빙 번호 내림차순",
+            Self::ArchiveNumberAsc => "아카이빙 번호 오름차순",
             Self::Custom => "사용자 지정",
         }
     }
@@ -159,6 +167,8 @@ impl FromStr for BeanSortBy {
             "created_at_asc" => Ok(Self::CreatedAtAsc),
             "name_asc" => Ok(Self::NameAsc),
             "name_desc" => Ok(Self::NameDesc),
+            "archive_number_desc" => Ok(Self::ArchiveNumberDesc),
+            "archive_number_asc" => Ok(Self::ArchiveNumberAsc),
             "custom" => Ok(Self::Custom),
             _ => Err(()),
         }
@@ -404,8 +414,12 @@ impl Default for BeanFilterState {
     }
 }
 
+const fn default_true() -> bool {
+    true
+}
+
 /// Cross-restart user preferences persisted in SQLite (`user_preferences` table).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UserPreferences {
     pub bean_fields: BeanFieldConfig,
@@ -414,7 +428,27 @@ pub struct UserPreferences {
     pub recipe_filter: RecipeFilterState,
     #[serde(default)]
     pub remote_mcp_url: Option<String>,
+    /// Assigns and shows permanent `#N` archive numbers on beans.
+    #[serde(default = "default_true")]
+    pub bean_archive_numbering: bool,
+    #[serde(default)]
+    pub tutorial_completed: bool,
     pub updated_at: Option<String>,
+}
+
+impl Default for UserPreferences {
+    fn default() -> Self {
+        Self {
+            bean_fields: BeanFieldConfig::default(),
+            recipe_fields: RecipeFieldConfig::default(),
+            bean_filter: BeanFilterState::default(),
+            recipe_filter: RecipeFilterState::default(),
+            remote_mcp_url: None,
+            bean_archive_numbering: true,
+            tutorial_completed: false,
+            updated_at: None,
+        }
+    }
 }
 
 /// Sorts recipes in place according to the selected sort mode and custom order list.
@@ -461,7 +495,7 @@ pub fn sort_recipes(items: &mut [Recipe], sort_by: RecipeSortBy, custom_order: &
 
 /// Sorts beans in place according to the selected sort mode and custom order list.
 ///
-/// Missing (`None`) roast dates always sink to the bottom in both ascending and descending modes.
+/// Missing (`None`) roast dates and archive numbers always sink to the bottom in both ascending and descending modes.
 pub fn sort_beans(items: &mut [Bean], sort_by: BeanSortBy, custom_order: &[Uuid]) {
     items.sort_by(|a, b| match sort_by {
         BeanSortBy::RoastDateDesc => match (a.roast_date.as_deref(), b.roast_date.as_deref()) {
@@ -494,6 +528,18 @@ pub fn sort_beans(items: &mut [Bean], sort_by: BeanSortBy, custom_order: &[Uuid]
             .to_lowercase()
             .cmp(&a.name.to_lowercase())
             .then_with(|| b.created_at.cmp(&a.created_at)),
+        BeanSortBy::ArchiveNumberDesc => match (a.archive_number, b.archive_number) {
+            (Some(na), Some(nb)) => nb.cmp(&na).then_with(|| b.created_at.cmp(&a.created_at)),
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (None, None) => b.created_at.cmp(&a.created_at),
+        },
+        BeanSortBy::ArchiveNumberAsc => match (a.archive_number, b.archive_number) {
+            (Some(na), Some(nb)) => na.cmp(&nb).then_with(|| a.created_at.cmp(&b.created_at)),
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (None, None) => a.created_at.cmp(&b.created_at),
+        },
         BeanSortBy::Custom => {
             let pos_a = custom_order.iter().position(|id| *id == a.id);
             let pos_b = custom_order.iter().position(|id| *id == b.id);
@@ -549,4 +595,78 @@ pub fn reorder_custom_ids(
         order.swap(pos_a, pos_b);
     }
     order
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bean::CreateBeanRequest;
+    use chrono::{Duration, Utc};
+
+    #[test]
+    fn user_preferences_defaults_and_legacy_json() {
+        let prefs = UserPreferences::default();
+        assert!(prefs.bean_archive_numbering);
+        assert!(!prefs.tutorial_completed);
+
+        for raw in ["{}", r#"{"bean_fields":{},"remote_mcp_url":null}"#] {
+            let legacy: UserPreferences = serde_json::from_str(raw).unwrap();
+            assert!(legacy.bean_archive_numbering);
+            assert!(!legacy.tutorial_completed);
+        }
+
+        let explicit: UserPreferences =
+            serde_json::from_str(r#"{"bean_archive_numbering":false,"tutorial_completed":true}"#)
+                .unwrap();
+        assert!(!explicit.bean_archive_numbering);
+        assert!(explicit.tutorial_completed);
+    }
+
+    #[test]
+    fn bean_sort_by_string_round_trip() {
+        for sort in BeanSortBy::all() {
+            assert_eq!(sort.as_str().parse(), Ok(sort));
+            assert_eq!(
+                serde_json::to_string(&sort).unwrap(),
+                format!("\"{}\"", sort.as_str())
+            );
+        }
+    }
+
+    #[test]
+    fn sort_beans_by_archive_number_sinks_missing_numbers() {
+        let t0 = Utc::now();
+        let make = |name: &str, number: Option<u64>, offset_min: i64| {
+            let mut b = Bean::from_create_request(
+                CreateBeanRequest {
+                    name: name.to_string(),
+                    ..CreateBeanRequest::default()
+                },
+                t0 + Duration::minutes(offset_min),
+            )
+            .unwrap();
+            b.archive_number = number;
+            b
+        };
+        let base = [
+            make("none-old", None, 0),
+            make("two", Some(2), 1),
+            make("ten", Some(10), 2),
+            make("none-new", None, 3),
+            make("one", Some(1), 4),
+        ];
+        let sorted = |sort| {
+            let mut v = base.to_vec();
+            sort_beans(&mut v, sort, &[]);
+            v.into_iter().map(|b| b.name).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            sorted(BeanSortBy::ArchiveNumberDesc),
+            ["ten", "two", "one", "none-new", "none-old"]
+        );
+        assert_eq!(
+            sorted(BeanSortBy::ArchiveNumberAsc),
+            ["one", "two", "ten", "none-old", "none-new"]
+        );
+    }
 }

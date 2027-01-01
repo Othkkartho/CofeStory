@@ -108,4 +108,7 @@ pub trait StorageRepository: Send + Sync {
 
     /// Saves an arbitrary JSON preference value by key.
     async fn save_pref_json(&self, key: &str, value_json: &str) -> Result<(), StorageError>;
+
+    /// Returns the monotonic revision bumped by SQLite triggers on every user-visible data change.
+    async fn get_db_revision(&self) -> Result<u64, StorageError>;
 }

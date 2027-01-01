@@ -1558,18 +1558,18 @@ mod tests {
     async fn grinder_calibration_and_recipe_field_prefs_round_trip() {
         let repo = SqliteRepository::connect_in_memory().await.unwrap();
         let cal = cofestory_core::GrinderClickCalibration {
-            max_clicks: Some(60),
+            max_clicks: Some(60.0),
             calibration_points: vec![
                 cofestory_core::GrinderCalibrationPoint {
-                    click: 10,
+                    click: 10.0,
                     micron: 300,
                 },
                 cofestory_core::GrinderCalibrationPoint {
-                    click: 25,
+                    click: 25.0,
                     micron: 750,
                 },
                 cofestory_core::GrinderCalibrationPoint {
-                    click: 40,
+                    click: 40.0,
                     micron: 1200,
                 },
             ],
@@ -2002,5 +2002,247 @@ mod tests {
         assert!(local_pdf_err.to_string().contains("바이너리 파일"));
 
         server_task.abort();
+    }
+
+    fn bean_req(name: &str) -> CreateBeanRequest {
+        CreateBeanRequest {
+            name: name.to_string(),
+            ..CreateBeanRequest::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn bean_archive_numbers_are_sequential_never_reused_and_toggleable() {
+        let repo = SqliteRepository::connect_in_memory().await.unwrap();
+        let b1 = repo.create_bean(bean_req("One")).await.unwrap();
+        let b2 = repo.create_bean(bean_req("Two")).await.unwrap();
+        assert_eq!((b1.archive_number, b2.archive_number), (Some(1), Some(2)));
+
+        repo.delete_bean(b1.id).await.unwrap();
+        let b3 = repo.create_bean(bean_req("Three")).await.unwrap();
+        assert_eq!(b3.archive_number, Some(3));
+
+        let mut prefs = repo.load_user_preferences().await.unwrap();
+        prefs.bean_archive_numbering = false;
+        repo.save_user_preferences(&prefs).await.unwrap();
+        let unnumbered = repo.create_bean(bean_req("Unnumbered")).await.unwrap();
+        assert_eq!(unnumbered.archive_number, None);
+
+        prefs.bean_archive_numbering = true;
+        repo.save_user_preferences(&prefs).await.unwrap();
+        let b4 = repo.create_bean(bean_req("Four")).await.unwrap();
+        assert_eq!(b4.archive_number, Some(4));
+
+        let updated = repo
+            .update_bean(b4.id, b4.to_update_request(true))
+            .await
+            .unwrap();
+        assert_eq!(updated.archive_number, Some(4));
+        assert_eq!(repo.get_bean(b4.id).await.unwrap(), updated);
+        assert_eq!(repo.get_bean(unnumbered.id).await.unwrap(), unnumbered);
+    }
+
+    #[tokio::test]
+    async fn concurrent_bean_creation_allocates_unique_archive_numbers() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("concurrent.db");
+        // Two pools on one file stand in for the server and an external `--mcp` process.
+        let a = SqliteRepository::connect_path(&path).await.unwrap();
+        let b = SqliteRepository::connect_path(&path).await.unwrap();
+        let tasks: Vec<_> = (0..12)
+            .map(|i| {
+                let repo = if i % 2 == 0 { a.clone() } else { b.clone() };
+                tokio::spawn(async move { repo.create_bean(bean_req(&format!("B{i}"))).await })
+            })
+            .collect();
+        let mut numbers = Vec::new();
+        for task in tasks {
+            numbers.push(task.await.unwrap().unwrap().archive_number.unwrap());
+        }
+        numbers.sort_unstable();
+        assert_eq!(numbers, (1..=12).collect::<Vec<u64>>());
+    }
+
+    #[tokio::test]
+    async fn snapshot_persists_archive_numbers_and_advances_sequence() {
+        let src = SqliteRepository::connect_in_memory().await.unwrap();
+        src.create_bean(bean_req("One")).await.unwrap();
+        let two = src.create_bean(bean_req("Two")).await.unwrap();
+        let mut snapshot = src.export_snapshot().await.unwrap();
+
+        let dst = SqliteRepository::connect_in_memory().await.unwrap();
+        dst.replace_snapshot(&snapshot).await.unwrap();
+        assert_eq!(dst.get_bean(two.id).await.unwrap(), two);
+        let three = dst.create_bean(bean_req("Three")).await.unwrap();
+        assert_eq!(three.archive_number, Some(3));
+
+        // Older clients send no number; the stored one must survive.
+        for b in &mut snapshot.beans {
+            b.archive_number = None;
+        }
+        dst.apply_snapshot(&snapshot).await.unwrap();
+        assert_eq!(dst.get_bean(two.id).await.unwrap().archive_number, Some(2));
+
+        // Wiping all beans must not rewind the sequence.
+        let empty = cofestory_core::SyncSnapshot::empty(chrono::Utc::now());
+        dst.replace_snapshot(&empty).await.unwrap();
+        let four = dst.create_bean(bean_req("Four")).await.unwrap();
+        assert_eq!(four.archive_number, Some(4));
+
+        // Out-of-range numbers are rejected without poisoning the sequence.
+        snapshot.beans[0].archive_number = Some(u64::MAX);
+        assert!(dst.apply_snapshot(&snapshot).await.is_err());
+        let five = dst.create_bean(bean_req("Five")).await.unwrap();
+        assert_eq!(five.archive_number, Some(5));
+    }
+
+    #[tokio::test]
+    async fn migration_0014_backfills_archive_numbers_by_creation_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("legacy_beans.db");
+        let repo = SqliteRepository::connect_path(&path).await.unwrap();
+        let mut ids = Vec::new();
+        for name in ["A", "B", "C"] {
+            ids.push(repo.create_bean(bean_req(name)).await.unwrap().id);
+        }
+        drop(repo);
+
+        // Revert to the v0.4.3 schema, with creation order C, A, B.
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(sqlx::sqlite::SqliteConnectOptions::new().filename(&path))
+            .await
+            .unwrap();
+        let triggers: Vec<String> =
+            sqlx::query_scalar("SELECT name FROM sqlite_master WHERE type = 'trigger'")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(triggers.len(), 18);
+        for name in triggers {
+            sqlx::query(&format!("DROP TRIGGER {name}"))
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        for sql in [
+            "DROP TABLE db_revision",
+            "DROP TABLE app_sequences",
+            "ALTER TABLE beans DROP COLUMN archive_number",
+            "DELETE FROM _sqlx_migrations WHERE version = 14",
+        ] {
+            sqlx::query(sql).execute(&pool).await.unwrap();
+        }
+        for (id, created) in [(ids[2], "01"), (ids[0], "02"), (ids[1], "03")] {
+            sqlx::query("UPDATE beans SET created_at = ?1 WHERE id = ?2")
+                .bind(format!("2026-01-{created}T00:00:00+00:00"))
+                .bind(id.to_string())
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        pool.close().await;
+
+        let repo = SqliteRepository::connect_path(&path).await.unwrap();
+        for (id, expected) in [(ids[2], 1), (ids[0], 2), (ids[1], 3)] {
+            assert_eq!(
+                repo.get_bean(id).await.unwrap().archive_number,
+                Some(expected)
+            );
+        }
+        let next = repo.create_bean(bean_req("D")).await.unwrap();
+        assert_eq!(next.archive_number, Some(4));
+    }
+
+    #[tokio::test]
+    async fn db_revision_increments_on_every_mutation_only() {
+        let repo = SqliteRepository::connect_in_memory().await.unwrap();
+        let mut last = repo.get_db_revision().await.unwrap();
+        assert!(last >= 1);
+
+        let bean = repo.create_bean(bean_req("Rev")).await.unwrap();
+        let rev = repo.get_db_revision().await.unwrap();
+        assert!(rev > last, "create");
+        last = rev;
+
+        repo.update_bean(bean.id, bean.to_update_request(true))
+            .await
+            .unwrap();
+        let rev = repo.get_db_revision().await.unwrap();
+        assert!(rev > last, "update");
+        last = rev;
+
+        repo.list_beans().await.unwrap();
+        assert_eq!(repo.get_db_revision().await.unwrap(), last, "read");
+
+        repo.delete_bean(bean.id).await.unwrap();
+        let rev = repo.get_db_revision().await.unwrap();
+        assert!(rev > last, "delete");
+        last = rev;
+
+        repo.save_user_preferences(&cofestory_core::UserPreferences::default())
+            .await
+            .unwrap();
+        let rev = repo.get_db_revision().await.unwrap();
+        assert!(rev > last, "preferences");
+        last = rev;
+
+        repo.create_recipe(sample_recipe_req("Rev")).await.unwrap();
+        assert!(repo.get_db_revision().await.unwrap() > last, "recipe");
+    }
+
+    #[tokio::test]
+    async fn ai_tools_look_up_beans_by_archive_number() {
+        let repo = SqliteRepository::connect_in_memory().await.unwrap();
+        repo.create_bean(bean_req("Ethiopia")).await.unwrap();
+        repo.create_bean(bean_req("Kenya Lot #1")).await.unwrap();
+
+        for args in [
+            serde_json::json!({ "archive_number": 1 }),
+            serde_json::json!({ "archive_number": "#1" }),
+            serde_json::json!({ "archive_number": 1, "name": "Kenya" }),
+            serde_json::json!({ "name": "#1" }),
+            serde_json::json!({ "name": "#1 - Ethiopia" }),
+            serde_json::json!({ "name": "ethio" }),
+        ] {
+            let out = execute_cofestory_tool(&repo, true, "get_bean", &args).await;
+            assert!(!out.is_error, "{args}: {}", out.summary);
+            assert_eq!(out.result_json["name"], "Ethiopia", "{args}");
+            assert_eq!(out.result_json["archive_number"], 1);
+            assert_eq!(out.result_json["display_name"], "#1 - Ethiopia");
+        }
+        for args in [
+            serde_json::json!({ "archive_number": 99 }),
+            serde_json::json!({ "archive_number": -1 }),
+            serde_json::json!({}),
+        ] {
+            let out = execute_cofestory_tool(&repo, true, "get_bean", &args).await;
+            assert!(out.is_error, "{args}");
+        }
+
+        for (args, expected) in [
+            (serde_json::json!({ "archive_number": 2 }), 1),
+            (serde_json::json!({ "query": "2" }), 1),
+            (serde_json::json!({ "query": "#2" }), 1),
+            // Matches bean #1 by number and "Kenya Lot #1" by name.
+            (serde_json::json!({ "query": "#1" }), 2),
+            (serde_json::json!({ "archive_number": null }), 2),
+        ] {
+            let out = execute_cofestory_tool(&repo, true, "list_beans", &args).await;
+            let beans = out.result_json["beans"].as_array().unwrap();
+            assert_eq!(beans.len(), expected, "{args}");
+        }
+
+        let mut prefs = repo.load_user_preferences().await.unwrap();
+        prefs.bean_archive_numbering = false;
+        repo.save_user_preferences(&prefs).await.unwrap();
+        let out = execute_cofestory_tool(
+            &repo,
+            true,
+            "get_bean",
+            &serde_json::json!({ "archive_number": 1 }),
+        )
+        .await;
+        assert_eq!(out.result_json["display_name"], "Ethiopia");
     }
 }

@@ -239,7 +239,7 @@ impl SqliteRepository {
                     altitude, country, variety, process, crop_lot_id, crop_year, harvest_date, \
                     roaster_type, roast_lot_id, roast_duration, roast_color, moisture, \
                     bulk_density, true_density, avg_bean_diameter, screen_size, size_grade, \
-                    created_at, updated_at, is_deleted \
+                    created_at, updated_at, is_deleted, archive_number \
              FROM beans WHERE id = ?1",
         )
         .bind(id.to_string())
@@ -832,7 +832,7 @@ impl StorageRepository for SqliteRepository {
                     altitude, country, variety, process, crop_lot_id, crop_year, harvest_date, \
                     roaster_type, roast_lot_id, roast_duration, roast_color, moisture, \
                     bulk_density, true_density, avg_bean_diameter, screen_size, size_grade, \
-                    created_at, updated_at, is_deleted \
+                    created_at, updated_at, is_deleted, archive_number \
              FROM beans \
              WHERE is_deleted = 0 \
              ORDER BY is_archived ASC, COALESCE(roast_date, '') DESC, updated_at DESC, name COLLATE NOCASE ASC",
@@ -851,8 +851,15 @@ impl StorageRepository for SqliteRepository {
     }
 
     async fn create_bean(&self, req: CreateBeanRequest) -> Result<Bean, StorageError> {
-        let bean = Bean::from_create_request(req, Utc::now())?;
+        let mut bean = Bean::from_create_request(req, Utc::now())?;
         let blend_json = serde_json::to_string(&bean.blend_components)?;
+
+        // Take the write lock up front so concurrent writers (including other processes such as
+        // `--mcp` stdio) can never read the same sequence value.
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        if bean_archive_numbering_enabled(&mut tx).await? {
+            bean.archive_number = Some(allocate_bean_archive_number(&mut tx).await?);
+        }
         sqlx::query(
             "INSERT INTO beans \
              (id, name, bean_type, blend_components_json, roastery, roast_date, roast_level, flavor_notes, memo, \
@@ -861,8 +868,8 @@ impl StorageRepository for SqliteRepository {
               altitude, country, variety, process, crop_lot_id, crop_year, harvest_date, \
               roaster_type, roast_lot_id, roast_duration, roast_color, moisture, \
               bulk_density, true_density, avg_bean_diameter, screen_size, size_grade, \
-              created_at, updated_at, is_deleted) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34, ?35, ?36, ?37, ?38, ?39, ?40)",
+              created_at, updated_at, is_deleted, archive_number) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34, ?35, ?36, ?37, ?38, ?39, ?40, ?41)",
         )
         .bind(bean.id.to_string())
         .bind(&bean.name)
@@ -904,8 +911,10 @@ impl StorageRepository for SqliteRepository {
         .bind(bean.created_at.to_rfc3339())
         .bind(bean.updated_at.to_rfc3339())
         .bind(i64::from(bean.is_deleted))
-        .execute(&self.pool)
+        .bind(archive_number_to_db(bean.archive_number)?)
+        .execute(&mut *tx)
         .await?;
+        tx.commit().await?;
 
         if let Some(ref r) = bean.roastery {
             let _ = self.ensure_roastery(r).await?;
@@ -929,8 +938,9 @@ impl StorageRepository for SqliteRepository {
                  country = ?21, variety = ?22, process = ?23, crop_lot_id = ?24, crop_year = ?25, \
                  harvest_date = ?26, roaster_type = ?27, roast_lot_id = ?28, roast_duration = ?29, \
                  roast_color = ?30, moisture = ?31, bulk_density = ?32, true_density = ?33, \
-                 avg_bean_diameter = ?34, screen_size = ?35, size_grade = ?36, updated_at = ?37 \
-             WHERE id = ?38 AND is_deleted = 0",
+                 avg_bean_diameter = ?34, screen_size = ?35, size_grade = ?36, updated_at = ?37, \
+                 archive_number = ?38 \
+             WHERE id = ?39 AND is_deleted = 0",
         )
         .bind(&bean.name)
         .bind(bean.bean_type.as_str())
@@ -969,6 +979,7 @@ impl StorageRepository for SqliteRepository {
         .bind(&bean.screen_size)
         .bind(&bean.size_grade)
         .bind(bean.updated_at.to_rfc3339())
+        .bind(archive_number_to_db(bean.archive_number)?)
         .bind(id.to_string())
         .execute(&self.pool)
         .await?;
@@ -1148,7 +1159,7 @@ impl StorageRepository for SqliteRepository {
                     altitude, country, variety, process, crop_lot_id, crop_year, harvest_date, \
                     roaster_type, roast_lot_id, roast_duration, roast_color, moisture, \
                     bulk_density, true_density, avg_bean_diameter, screen_size, size_grade, \
-                    created_at, updated_at, is_deleted \
+                    created_at, updated_at, is_deleted, archive_number \
              FROM beans ORDER BY created_at ASC",
         )
         .fetch_all(&self.pool)
@@ -1389,6 +1400,94 @@ impl StorageRepository for SqliteRepository {
         .await?;
         Ok(())
     }
+
+    async fn get_db_revision(&self) -> Result<u64, StorageError> {
+        let rev = sqlx::query_scalar::<_, i64>("SELECT rev FROM db_revision WHERE id = 1")
+            .fetch_optional(&self.pool)
+            .await?
+            .unwrap_or(1);
+        u64::try_from(rev).map_err(|_| StorageError::DataCorruption {
+            field: "db_revision.rev",
+            message: format!("out of u64 range: {rev}"),
+        })
+    }
+}
+
+/// Reads `bean_archive_numbering` inside `tx`. Missing or unreadable preferences mean enabled,
+/// so a corrupt preferences row never blocks saving beans.
+async fn bean_archive_numbering_enabled(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+) -> Result<bool, StorageError> {
+    let raw = sqlx::query_scalar::<_, String>(
+        "SELECT value_json FROM user_preferences WHERE pref_key = 'user_preferences'",
+    )
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some(raw) = raw else {
+        return Ok(UserPreferences::default().bean_archive_numbering);
+    };
+    let prefs = serde_json::from_str::<UserPreferences>(&raw).unwrap_or_else(|err| {
+        tracing::warn!("unreadable user preferences, using archive numbering default: {err}");
+        UserPreferences::default()
+    });
+    Ok(prefs.bean_archive_numbering)
+}
+
+/// Consumes and returns the next permanent bean archive number.
+async fn allocate_bean_archive_number(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+) -> Result<u64, StorageError> {
+    sqlx::query(
+        "INSERT OR IGNORE INTO app_sequences (seq_name, next_value) \
+         VALUES ('bean_archive_number', COALESCE((SELECT MAX(archive_number) FROM beans), 0) + 1)",
+    )
+    .execute(&mut **tx)
+    .await?;
+    let allocated = sqlx::query_scalar::<_, i64>(
+        "UPDATE app_sequences SET next_value = next_value + 1 \
+         WHERE seq_name = 'bean_archive_number' \
+         RETURNING next_value - 1",
+    )
+    .fetch_one(&mut **tx)
+    .await?;
+    archive_number_from_db(allocated)
+}
+
+/// Moves the archive sequence past every stored number. It never moves backwards.
+async fn advance_bean_archive_sequence(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+) -> Result<(), StorageError> {
+    sqlx::query(
+        "INSERT INTO app_sequences (seq_name, next_value) \
+         VALUES ('bean_archive_number', COALESCE((SELECT MAX(archive_number) FROM beans), 0) + 1) \
+         ON CONFLICT(seq_name) DO UPDATE SET \
+           next_value = MAX(app_sequences.next_value, excluded.next_value)",
+    )
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+/// Rejects values that would overflow SQLite's signed integers once the sequence advances past them.
+fn archive_number_to_db(value: Option<u64>) -> Result<Option<i64>, StorageError> {
+    value
+        .map(|n| {
+            i64::try_from(n)
+                .ok()
+                .filter(|v| *v < i64::MAX)
+                .ok_or_else(|| StorageError::DataCorruption {
+                    field: "beans.archive_number",
+                    message: format!("out of supported range: {n}"),
+                })
+        })
+        .transpose()
+}
+
+fn archive_number_from_db(value: i64) -> Result<u64, StorageError> {
+    u64::try_from(value).map_err(|_| StorageError::DataCorruption {
+        field: "beans.archive_number",
+        message: format!("out of u64 range: {value}"),
+    })
 }
 
 async fn reconcile_migration_line_endings(
@@ -1729,6 +1828,10 @@ fn row_to_bean(row: SqliteRow) -> Result<Bean, StorageError> {
 
     Ok(Bean {
         id: parse_uuid("beans.id", &id_str)?,
+        archive_number: row
+            .try_get::<Option<i64>, _>("archive_number")?
+            .map(archive_number_from_db)
+            .transpose()?,
         name: row.try_get("name")?,
         bean_type,
         blend_components,
@@ -1847,6 +1950,8 @@ async fn upsert_snapshot_in_tx(
         .await?;
     }
 
+    // Numbers are permanent: a record edited by a pre-v0.4.4 client carries no `archive_number`,
+    // so the upsert keeps the local value instead of clearing it.
     for bean in &snapshot.beans {
         let blend_json = serde_json::to_string(&bean.blend_components)?;
         sqlx::query(
@@ -1857,8 +1962,8 @@ async fn upsert_snapshot_in_tx(
               altitude, country, variety, process, crop_lot_id, crop_year, harvest_date, \
               roaster_type, roast_lot_id, roast_duration, roast_color, moisture, \
               bulk_density, true_density, avg_bean_diameter, screen_size, size_grade, \
-              created_at, updated_at, is_deleted) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34, ?35, ?36, ?37, ?38, ?39, ?40) \
+              created_at, updated_at, is_deleted, archive_number) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34, ?35, ?36, ?37, ?38, ?39, ?40, ?41) \
              ON CONFLICT(id) DO UPDATE SET \
                name = excluded.name, \
                bean_type = excluded.bean_type, \
@@ -1898,7 +2003,8 @@ async fn upsert_snapshot_in_tx(
                size_grade = excluded.size_grade, \
                created_at = excluded.created_at, \
                updated_at = excluded.updated_at, \
-               is_deleted = excluded.is_deleted",
+               is_deleted = excluded.is_deleted, \
+               archive_number = COALESCE(excluded.archive_number, beans.archive_number)",
         )
         .bind(bean.id.to_string())
         .bind(&bean.name)
@@ -1940,9 +2046,11 @@ async fn upsert_snapshot_in_tx(
         .bind(bean.created_at.to_rfc3339())
         .bind(bean.updated_at.to_rfc3339())
         .bind(i64::from(bean.is_deleted))
+        .bind(archive_number_to_db(bean.archive_number)?)
         .execute(&mut **tx)
         .await?;
     }
+    advance_bean_archive_sequence(tx).await?;
 
     // Upsert recipes before cupping_notes so FK constraints always hold.
     for recipe in &snapshot.recipes {

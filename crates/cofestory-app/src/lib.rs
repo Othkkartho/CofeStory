@@ -178,6 +178,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::health_check,
+            commands::get_db_revision,
             commands::list_recipes,
             commands::get_recipe,
             commands::create_recipe,

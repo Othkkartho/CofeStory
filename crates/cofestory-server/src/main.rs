@@ -29,6 +29,18 @@ fn parse_db_arg() -> Option<String> {
     None
 }
 
+fn env_flag(name: &str) -> bool {
+    std::env::var(name)
+        .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+}
+
+/// Opens the Web UI in the default browser. Headless hosts only get a warning.
+fn open_browser(url: &str) {
+    if let Err(err) = open::that_detached(url) {
+        tracing::warn!("could not open a browser at {url}: {err}");
+    }
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let is_mcp_stdio = std::env::args().any(|a| a == "--mcp");
@@ -99,9 +111,9 @@ async fn main() -> anyhow::Result<()> {
         }
         _ => None,
     };
-    let allow_insecure_remote_mcp = std::env::var("COFESTORY_MCP_ALLOW_INSECURE_HTTP")
-        .ok()
-        .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"));
+    let allow_insecure_remote_mcp = env_flag("COFESTORY_MCP_ALLOW_INSECURE_HTTP");
+    let should_open_browser =
+        std::env::args().any(|a| a == "--open") || env_flag("COFESTORY_OPEN_BROWSER");
     let tls_paths = tls::TlsPaths::from_env().map_err(anyhow::Error::msg)?;
     let tls_enabled = tls_paths.is_some();
 
@@ -126,25 +138,57 @@ async fn main() -> anyhow::Result<()> {
         .await
         .with_context(|| format!("failed to bind TCP listener on {addr}"))?;
 
+    let browser_url = format!(
+        "{}://localhost:{}",
+        if tls_enabled { "https" } else { "http" },
+        addr.port()
+    );
+
     if let Some(paths) = tls_paths {
         let acceptor = tls::load_tls_acceptor(&paths.cert_path, &paths.key_path)?;
         tracing::info!(
             "CofeStory server listening on https://{addr} (TLS enabled, mode={}, db={db_url})",
             server_mode.as_str()
         );
+        tracing::info!("Open CofeStory in your browser: {browser_url}");
+        if should_open_browser {
+            open_browser(&browser_url);
+        }
         tls::serve_tls(listener, acceptor, app, shutdown_signal()).await?;
     } else {
         tracing::info!(
             "CofeStory server listening on http://{addr} (mode={}, db={db_url})",
             server_mode.as_str()
         );
-        axum::serve(listener, app)
-            .with_graceful_shutdown(shutdown_signal())
-            .await?;
+        tracing::info!("Open CofeStory in your browser: {browser_url}");
+        if should_open_browser {
+            open_browser(&browser_url);
+        }
+        let (stopping_tx, stopping_rx) = tokio::sync::oneshot::channel::<()>();
+        let server = axum::serve(listener, app).with_graceful_shutdown(async move {
+            shutdown_signal().await;
+            let _ = stopping_tx.send(());
+        });
+        // Open `/api/events` streams never finish on their own, so bound the graceful drain;
+        // otherwise a connected browser tab would block exit and the sync-on-exit below.
+        tokio::select! {
+            result = server.into_future() => result?,
+            () = drain_deadline(stopping_rx) => {
+                tracing::info!("Closing remaining live connections");
+            }
+        }
     }
 
     let _ = tokio::time::timeout(Duration::from_secs(8), sync.sync_on_exit_if_enabled()).await;
     Ok(())
+}
+
+/// Resolves a short grace period after shutdown begins.
+async fn drain_deadline(stopping: tokio::sync::oneshot::Receiver<()>) {
+    if stopping.await.is_err() {
+        std::future::pending::<()>().await;
+    }
+    tokio::time::sleep(Duration::from_secs(2)).await;
 }
 
 async fn shutdown_signal() {
