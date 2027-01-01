@@ -7,6 +7,7 @@ use cofestory_core::{MAX_AI_ATTACHMENT_BYTES, MAX_AI_ATTACHMENTS_PER_MESSAGE};
 use leptos::prelude::*;
 
 use crate::api::ApiClient;
+use crate::components::info_tip::InfoTip;
 
 #[derive(Debug, Clone)]
 struct UiChatEntry {
@@ -129,7 +130,8 @@ pub fn AiAssistantView(
 
     let entries = RwSignal::new(vec![UiChatEntry {
         role: AiChatRole::Assistant,
-        content: "안녕하세요! CofeStory AI 어시스턴트입니다. 저장된 레시피·원두·기물·브루잉 노트를 조회하거나 새 항목을 등록·수정할 수 있습니다. 이미지나 텍스트·PDF 파일도 함께 첨부해 보세요.".to_string(),
+        content: "안녕하세요! 레시피·원두·기물·브루잉 노트를 조회하거나 등록·수정해 드립니다."
+            .to_string(),
         attachments: Vec::new(),
         actions: Vec::new(),
     }]);
@@ -490,13 +492,9 @@ pub fn AiAssistantView(
             .iter()
             .any(|a| !a.is_image() && a.text_content.is_none())
         {
-            Some(
-                "로컬 LLM은 PDF·바이너리 파일을 직접 처리할 수 없습니다. 텍스트 파일이나 클라우드 AI를 사용해 주세요.",
-            )
+            Some("로컬 LLM은 PDF·바이너리 파일을 처리할 수 없습니다.")
         } else if list.iter().any(AiAttachment::is_image) {
-            Some(
-                "로컬 LLM 중 이미지 입력(Vision)을 지원하지 않는 모델은 오류 안내가 표시됩니다. (Vision 지원 모델 권장)",
-            )
+            Some("이미지는 Vision 지원 모델에서만 처리됩니다.")
         } else {
             None
         }
@@ -514,7 +512,6 @@ pub fn AiAssistantView(
             <div class="page-header" style="flex-wrap: wrap; gap: 0.75rem;">
                 <div>
                     <h1>"AI 어시스턴트"</h1>
-                    <p>"로컬 LLM(Ollama·LM Studio) 또는 클라우드 API로 CofeStory 데이터를 대화형으로 관리합니다."</p>
                 </div>
                 <div class="row" style="gap: 0.45rem; flex-wrap: wrap; align-items: center;">
                     <div class="ai-model-picker-wrap">
@@ -799,6 +796,7 @@ pub fn AiAssistantView(
                             </button>
                         }
                     }).collect_view()}
+                    <InfoTip id="tip-ai-limits" label="AI 첨부 제한 설명" text="이미지·텍스트·PDF를 최대 5개, 각 15MB까지 첨부할 수 있습니다. 로컬 LLM은 PDF를 처리할 수 없고, 이미지는 Vision 지원 모델이 필요합니다." />
                 </div>
 
                 <div class="ai-chat-log" role="log" aria-live="polite">

@@ -1,16 +1,196 @@
 use cofestory_core::{
     CloudBackendConfig, DbImportMode, DbImportRequest, DbImportResultDto, DbSnapshotCounts,
     HealthStatus, QuotaOverrideRequest, SaveGoogleCredentialsRequest, ScoreSystem, SyncOverviewDto,
-    SyncResultDto, SyncSnapshot, SyncTriggerMode, UpdateSyncSettingsRequest, UserPreferences,
+    SyncResultDto, SyncSettings, SyncSnapshot, SyncTriggerMode, UpdateSyncSettingsRequest,
+    UserPreferences,
 };
 use leptos::prelude::*;
 
 use crate::api::{
-    ApiClient, SaveJsonOutcome, apply_theme_preference, read_remote_url, read_theme_preference,
-    save_json_file, write_default_score_system, write_remote_url,
+    ApiClient, SaveJsonOutcome, apply_theme_preference, read_theme_preference, save_json_file,
+    write_default_score_system,
 };
 use crate::components::ai_settings::AiSettingsSection;
 use crate::components::confirm_dialog::ConfirmDialog;
+use crate::components::info_tip::InfoTip;
+
+#[cfg(target_arch = "wasm32")]
+const LAST_SECTION_STORAGE_KEY: &str = "cofestory_settings_section";
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum SettingsSection {
+    #[default]
+    General,
+    Sync,
+    Backup,
+    Ai,
+}
+
+impl SettingsSection {
+    const ALL: [Self; 4] = [Self::General, Self::Sync, Self::Backup, Self::Ai];
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::General => "일반",
+            Self::Sync => "동기화",
+            Self::Backup => "백업",
+            Self::Ai => "AI 연동",
+        }
+    }
+
+    const fn tab_id(self) -> &'static str {
+        match self {
+            Self::General => "settings-tab-general",
+            Self::Sync => "settings-tab-sync",
+            Self::Backup => "settings-tab-backup",
+            Self::Ai => "settings-tab-ai",
+        }
+    }
+
+    const fn panel_id(self) -> &'static str {
+        match self {
+            Self::General => "settings-panel-general",
+            Self::Sync => "settings-panel-sync",
+            Self::Backup => "settings-panel-backup",
+            Self::Ai => "settings-panel-ai",
+        }
+    }
+}
+
+/// Restores the section last viewed in this browser session.
+fn read_last_section() -> SettingsSection {
+    #[cfg(target_arch = "wasm32")]
+    {
+        web_sys::window()
+            .and_then(|w| w.session_storage().ok().flatten())
+            .and_then(|s| s.get_item(LAST_SECTION_STORAGE_KEY).ok().flatten())
+            .and_then(|id| {
+                SettingsSection::ALL
+                    .into_iter()
+                    .find(|section| section.tab_id() == id)
+            })
+            .unwrap_or_default()
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        SettingsSection::default()
+    }
+}
+
+fn write_last_section(section: SettingsSection) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        if let Some(storage) = web_sys::window().and_then(|w| w.session_storage().ok().flatten()) {
+            let _ = storage.set_item(LAST_SECTION_STORAGE_KEY, section.tab_id());
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = section;
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum SyncProvider {
+    #[default]
+    GoogleDrive,
+    LocalFs,
+    WebDav,
+    OneDrive,
+    Dropbox,
+}
+
+impl SyncProvider {
+    const ALL: [Self; 5] = [
+        Self::GoogleDrive,
+        Self::LocalFs,
+        Self::WebDav,
+        Self::OneDrive,
+        Self::Dropbox,
+    ];
+
+    /// Identifier matching `SyncSettings::active_provider`.
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::GoogleDrive => "google_drive",
+            Self::LocalFs => "local_fs",
+            Self::WebDav => "webdav",
+            Self::OneDrive => "one_drive",
+            Self::Dropbox => "dropbox",
+        }
+    }
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::GoogleDrive => "Google Drive",
+            Self::LocalFs => "로컬 경로 (Local FS)",
+            Self::WebDav => "WebDAV",
+            Self::OneDrive => "OneDrive",
+            Self::Dropbox => "Dropbox",
+        }
+    }
+
+    const fn uses_access_token(self) -> bool {
+        matches!(self, Self::OneDrive | Self::Dropbox)
+    }
+
+    fn from_active(active: Option<&str>) -> Self {
+        Self::ALL
+            .into_iter()
+            .find(|p| Some(p.as_str()) == active)
+            .unwrap_or_default()
+    }
+}
+
+const fn trigger_mode_label(mode: SyncTriggerMode) -> &'static str {
+    match mode {
+        SyncTriggerMode::Manual => "수동",
+        SyncTriggerMode::OnSave => "저장 시",
+        SyncTriggerMode::OnExit => "종료 시",
+    }
+}
+
+/// Persisted non-secret backend config, if a non-Google provider is the active sync target.
+fn saved_backend_config(settings: &SyncSettings) -> Option<CloudBackendConfig> {
+    if settings.active_provider.as_deref() == Some(SyncProvider::GoogleDrive.as_str()) {
+        return None;
+    }
+    serde_json::from_str(settings.backend_config_json.as_deref()?).ok()
+}
+
+fn sync_result_message(dto: &SyncResultDto) -> String {
+    format!(
+        "동기화 완료: 레시피 {}건 (원격 {}, 로컬 {}), 노트 {}건 (원격 {}, 로컬 {})",
+        dto.report.recipes_total,
+        dto.report.recipes_updated_from_remote,
+        dto.report.recipes_updated_from_local,
+        dto.report.notes_total,
+        dto.report.notes_updated_from_remote,
+        dto.report.notes_updated_from_local
+    )
+}
+
+fn radio_option(
+    name: &'static str,
+    value: &'static str,
+    label: &'static str,
+    checked: Signal<bool>,
+    on_select: Callback<()>,
+) -> impl IntoView {
+    view! {
+        <label class="radio-option">
+            <input
+                id=format!("{name}-{value}")
+                type="radio"
+                name=name
+                value=value
+                prop:checked=move || checked.get()
+                on:change=move |_| on_select.run(())
+            />
+            <span>{label}</span>
+        </label>
+    }
+}
 
 #[component]
 pub fn SettingsView(
@@ -20,11 +200,14 @@ pub fn SettingsView(
     default_score_system: RwSignal<ScoreSystem>,
     user_prefs: RwSignal<UserPreferences>,
     on_open_ai_assistant: Callback<()>,
+    on_open_manual: Callback<()>,
+    on_replay_tutorial: Callback<()>,
     on_mode_changed: Callback<()>,
     on_notify: Callback<(String, bool)>,
 ) -> impl IntoView {
     let theme = RwSignal::new(read_theme_preference());
-    let remote_url = RwSignal::new(read_remote_url().unwrap_or_default());
+    let active_section = RwSignal::new(read_last_section());
+    let archive_saving = RwSignal::new(false);
 
     let db_exporting = RwSignal::new(false);
     let db_importing = RwSignal::new(false);
@@ -49,7 +232,8 @@ pub fn SettingsView(
     let override_ack = RwSignal::new(false);
     let override_busy = RwSignal::new(false);
 
-    let provider = RwSignal::new("local_fs".to_string());
+    let provider = RwSignal::new(SyncProvider::default());
+    let provider_restored = StoredValue::new(false);
     let root = RwSignal::new("/".to_string());
     let endpoint = RwSignal::new(String::new());
     let username = RwSignal::new(String::new());
@@ -58,11 +242,46 @@ pub fn SettingsView(
     let syncing = RwSignal::new(false);
     let last_sync = RwSignal::new(Option::<SyncResultDto>::None);
 
+    // Pre-selects the saved provider and its non-secret fields once, so later reloads
+    // never overwrite what the user is editing.
+    let restore_provider = move |settings: &SyncSettings| {
+        if provider_restored.try_get_value() != Some(false) {
+            return;
+        }
+        provider_restored.set_value(true);
+        provider.set(SyncProvider::from_active(
+            settings.active_provider.as_deref(),
+        ));
+        match saved_backend_config(settings) {
+            Some(CloudBackendConfig::WebDav {
+                endpoint: saved_endpoint,
+                root: saved_root,
+                username: saved_username,
+                ..
+            }) => {
+                endpoint.set(saved_endpoint);
+                root.set(saved_root);
+                username.set(saved_username.unwrap_or_default());
+            }
+            Some(
+                CloudBackendConfig::LocalFs { root: saved_root }
+                | CloudBackendConfig::OneDrive {
+                    root: saved_root, ..
+                }
+                | CloudBackendConfig::Dropbox {
+                    root: saved_root, ..
+                },
+            ) => root.set(saved_root),
+            Some(CloudBackendConfig::GoogleDrive { .. }) | None => {}
+        }
+    };
+
     let load_overview = move || {
         let client = api.get_untracked();
         leptos::task::spawn_local(async move {
             match client.get_sync_overview().await {
                 Ok(ov) => {
+                    restore_provider(&ov.settings);
                     let _ = trigger_mode.try_set(ov.settings.trigger_mode);
                     let _ = sync_overview.try_set(Some(ov));
                 }
@@ -93,7 +312,6 @@ pub fn SettingsView(
         }
         let client = api.get_untracked();
         let mode_slug = client.mode().file_slug();
-        let mode_label = client.mode().label();
         db_exporting.set(true);
         leptos::task::spawn_local(async move {
             let res = client.export_database().await;
@@ -114,7 +332,7 @@ pub fn SettingsView(
                                 ) => {
                                     on_notify.run((
                                         format!(
-                                            "[{mode_label}] 내보내기 완료 ({target}): 레시피 {} · 노트 {} · 기물 {} · 원두 {} · 로스터리 {}",
+                                            "내보내기 완료 ({target}): 레시피 {} · 노트 {} · 기물 {} · 원두 {} · 로스터리 {}",
                                             counts.recipes,
                                             counts.cupping_notes,
                                             counts.equipment,
@@ -128,7 +346,7 @@ pub fn SettingsView(
                                 Ok(SaveJsonOutcome::Saved(target)) => {
                                     on_notify.run((
                                         format!(
-                                            "[{mode_label}] 내보내기 완료 ({target}): 레시피 {} · 노트 {} · 기물 {} · 원두 {} · 로스터리 {}",
+                                            "내보내기 완료 ({target}): 레시피 {} · 노트 {} · 기물 {} · 원두 {} · 로스터리 {}",
                                             counts.recipes,
                                             counts.cupping_notes,
                                             counts.equipment,
@@ -227,7 +445,6 @@ pub fn SettingsView(
             return;
         };
         let client = api.get_untracked();
-        let target_label = client.mode().label();
         db_importing.set(true);
         leptos::task::spawn_local(async move {
             let res = client
@@ -237,7 +454,7 @@ pub fn SettingsView(
             match res {
                 Ok(dto) => {
                     let msg = format!(
-                        "[{target_label}] {} 완료: 레시피 {} · 노트 {} · 기물 {} · 원두 {} · 로스터리 {}",
+                        "{} 완료: 레시피 {} · 노트 {} · 기물 {} · 원두 {} · 로스터리 {}",
                         dto.mode.label_ko(),
                         dto.counts.recipes,
                         dto.counts.cupping_notes,
@@ -262,11 +479,11 @@ pub fn SettingsView(
         }
         let mode = import_mode.get_untracked();
         if mode == DbImportMode::Replace {
-            let target_label = api.get_untracked().mode().label();
             set_replace_confirm_title.set("데이터베이스 전체 덮어쓰기".to_string());
-            set_replace_confirm_message.set(format!(
-                "현재 연결된 대상 [{target_label}]의 기존 데이터(레시피·브루잉 노트·기물·원두·로스터리)를 모두 삭제하고 선택한 백업 파일로 복원합니다. (로컬 동기화 설정과 보안 자격 증명은 유지됩니다.) 계속하시겠습니까?"
-            ));
+            set_replace_confirm_message.set(
+                "기존 데이터(레시피·브루잉 노트·기물·원두·로스터리)를 모두 삭제하고 선택한 백업 파일로 복원합니다. 동기화 설정과 보안 자격 증명은 유지됩니다. 계속하시겠습니까?"
+                    .to_string(),
+            );
             set_replace_confirm_open.set(true);
         } else {
             execute_import(DbImportMode::Merge);
@@ -321,12 +538,21 @@ pub fn SettingsView(
         apply_theme_preference(pref);
     };
 
-    let save_remote_url = move |ev: leptos::ev::SubmitEvent| {
-        ev.prevent_default();
-        write_remote_url(&remote_url.get_untracked());
-        api.set(ApiClient::from_stored_config());
-        on_notify.run(("연결 모드를 갱신했습니다.".to_string(), false));
-        on_mode_changed.run(());
+    let on_toggle_bean_archive = move |ev: leptos::ev::Event| {
+        let enabled = event_target_checked(&ev);
+        let mut prefs = user_prefs.get_untracked();
+        prefs.bean_archive_numbering = enabled;
+        user_prefs.set(prefs.clone());
+        archive_saving.set(true);
+        let client = api.get_untracked();
+        leptos::task::spawn_local(async move {
+            let res = client.save_user_preferences(&prefs).await;
+            let _ = archive_saving.try_set(false);
+            if let Err(err) = res {
+                let _ = user_prefs.try_update(|p| p.bean_archive_numbering = !enabled);
+                on_notify.run((format!("번호 아카이빙 설정 저장 실패: {err}"), true));
+            }
+        });
     };
 
     let on_change_trigger_mode = move |next_mode: SyncTriggerMode| {
@@ -342,7 +568,10 @@ pub fn SettingsView(
                 Ok(ov) => {
                     let _ = sync_overview.try_set(Some(ov));
                     on_notify.run((
-                        format!("동기화 시점을 '{}'으로 설정했습니다.", next_mode.label_ko()),
+                        format!(
+                            "동기화 시점을 '{}'(으)로 설정했습니다.",
+                            trigger_mode_label(next_mode)
+                        ),
                         false,
                     ));
                 }
@@ -462,37 +691,38 @@ pub fn SettingsView(
         });
     };
 
-    let on_sync_google_now = move |_| {
+    // `None` syncs the saved provider, letting the backend reuse its stored secret.
+    let start_sync = move |config: Option<CloudBackendConfig>| {
         if syncing.get_untracked() {
             return;
         }
         let client = api.get_untracked();
         syncing.set(true);
         leptos::task::spawn_local(async move {
-            let res = client.run_configured_sync().await;
+            let res = match &config {
+                Some(config) => client.run_sync(config).await,
+                None => client.run_configured_sync().await,
+            };
             let _ = syncing.try_set(false);
+            load_overview();
             match res {
                 Ok(dto) => {
-                    let msg = format!(
-                        "동기화 완료: 레시피 {}건 (원격 {}, 로컬 {}), 노트 {}건 (원격 {}, 로컬 {})",
-                        dto.report.recipes_total,
-                        dto.report.recipes_updated_from_remote,
-                        dto.report.recipes_updated_from_local,
-                        dto.report.notes_total,
-                        dto.report.notes_updated_from_remote,
-                        dto.report.notes_updated_from_local
-                    );
+                    let msg = sync_result_message(&dto);
                     let _ = last_sync.try_set(Some(dto));
-                    load_overview();
                     on_notify.run((msg, false));
                     on_mode_changed.run(());
                 }
-                Err(err) => {
-                    load_overview();
-                    on_notify.run((err, true));
-                }
+                Err(err) => on_notify.run((err, true)),
             }
         });
+    };
+
+    // Names Google Drive explicitly so another saved provider is never synced by mistake.
+    let on_sync_google_now = move |_| {
+        start_sync(Some(CloudBackendConfig::GoogleDrive {
+            root: String::new(),
+            access_token: String::new(),
+        }));
     };
 
     let on_confirm_quota_override = move |_| {
@@ -524,327 +754,508 @@ pub fn SettingsView(
 
     let run_sync = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
-        if syncing.get_untracked() {
-            return;
-        }
-        let root_val = root.get_untracked();
-        let config = match provider.get_untracked().as_str() {
-            "webdav" => CloudBackendConfig::WebDav {
+        let root = root.get_untracked();
+        let config = match provider.get_untracked() {
+            SyncProvider::GoogleDrive => return,
+            SyncProvider::LocalFs => CloudBackendConfig::LocalFs { root },
+            SyncProvider::WebDav => CloudBackendConfig::WebDav {
                 endpoint: endpoint.get_untracked(),
-                root: root_val,
+                root,
                 username: non_empty(username.get_untracked()),
                 password: non_empty(password.get_untracked()),
             },
-            "one_drive" => CloudBackendConfig::OneDrive {
-                root: root_val,
+            SyncProvider::OneDrive => CloudBackendConfig::OneDrive {
+                root,
                 access_token: access_token.get_untracked(),
             },
-            "dropbox" => CloudBackendConfig::Dropbox {
-                root: root_val,
+            SyncProvider::Dropbox => CloudBackendConfig::Dropbox {
+                root,
                 access_token: access_token.get_untracked(),
             },
-            _ => CloudBackendConfig::LocalFs { root: root_val },
         };
-
-        let client = api.get_untracked();
-        syncing.set(true);
-        leptos::task::spawn_local(async move {
-            let res = client.run_sync(&config).await;
-            let _ = syncing.try_set(false);
-            match res {
-                Ok(dto) => {
-                    let msg = format!(
-                        "동기화 완료: 레시피 {}건 (원격 {}, 로컬 {}), 노트 {}건 (원격 {}, 로컬 {})",
-                        dto.report.recipes_total,
-                        dto.report.recipes_updated_from_remote,
-                        dto.report.recipes_updated_from_local,
-                        dto.report.notes_total,
-                        dto.report.notes_updated_from_remote,
-                        dto.report.notes_updated_from_local
-                    );
-                    let _ = last_sync.try_set(Some(dto));
-                    load_overview();
-                    on_notify.run((msg, false));
-                    on_mode_changed.run(());
-                }
-                Err(err) => {
-                    load_overview();
-                    on_notify.run((err, true));
-                }
-            }
-        });
+        let saved = sync_overview
+            .get_untracked()
+            .and_then(|ov| saved_backend_config(&ov.settings));
+        // Saved configs carry no secrets, so equality means the secret field was left blank.
+        start_sync((saved.as_ref() != Some(&config)).then_some(config));
     };
 
     view! {
         <section class="stack">
-            <div class="page-header">
+            <div class="page-header" style="margin-block-end: 0;">
                 <div>
-                    <h1>"설정 및 클라우드 동기화"</h1>
-                    <p>"테마, 실행 모드(로컬 / 원격 NAS), 동기화 시점, 할당량 보호, Google Drive(drive.appdata) 연동을 관리합니다."</p>
+                    <h1>"설정"</h1>
                 </div>
-            </div>
-
-            <div class="card stack">
-                <h2 class="card-title">"브루잉 노트 기본 평가 기준"</h2>
-                <fieldset class="roast-fieldset">
-                    <legend>"새 브루잉 노트 작성 시 기본 선택할 맛 평가 기준"</legend>
-                    <div class="radio-group">
-                        {[
-                            (
-                                ScoreSystem::Standard,
-                                "기존 점수 체계 (아로마·산미·단맛·쓴맛·바디감 1~5점 + 종합 100점)",
-                            ),
-                            (
-                                ScoreSystem::Coe,
-                                "CoE 맛 평가 기준 (8항목 0~8점 + 기본 36점 자동 계산)",
-                            ),
-                        ]
-                        .into_iter()
-                        .map(|(sys, label)| {
-                            let id = format!("score-sys-{}", sys.as_str());
-                            view! {
-                                <label class="radio-option" for=id.clone()>
-                                    <input
-                                        id=id.clone()
-                                        type="radio"
-                                        name="default_score_system"
-                                        value=sys.as_str()
-                                        prop:checked=move || default_score_system.get() == sys
-                                        on:change=move |_| {
-                                            default_score_system.set(sys);
-                                            write_default_score_system(sys);
-                                            on_notify.run((
-                                                format!("기본 평가 기준을 '{}'으로 설정했습니다.", sys.label_ko()),
-                                                false,
-                                            ));
-                                        }
-                                    />
-                                    <span>{label}</span>
-                                </label>
-                            }
-                        })
-                        .collect_view()}
-                    </div>
-                </fieldset>
-            </div>
-
-            <div class="card stack">
-                <h2 class="card-title">"화면 테마"</h2>
-                <fieldset class="roast-fieldset">
-                    <legend>"색상 모드 (color-scheme)"</legend>
-                    <div class="radio-group">
-                        {[("system", "시스템 설정 따르기"), ("light", "라이트 모드"), ("dark", "다크 모드")]
-                            .into_iter()
-                            .map(|(val, label)| {
-                                let id = format!("theme-{val}");
-                                view! {
-                                    <label class="radio-option" for=id.clone()>
-                                        <input
-                                            id=id.clone()
-                                            type="radio"
-                                            name="theme_pref"
-                                            value=val
-                                            prop:checked=move || theme.get() == val
-                                            on:change=move |_| set_theme(val)
-                                        />
-                                        <span>{label}</span>
-                                    </label>
-                                }
-                            })
-                            .collect_view()}
-                    </div>
-                </fieldset>
-            </div>
-
-            <form class="card stack" autocomplete="off" on:submit=save_remote_url>
-                <div class="row-between">
-                    <h2 class="card-title">"실행 모드 / 원격 NAS 서버"</h2>
-                    <span class="mode-pill">{move || api.get().mode().label()}</span>
-                </div>
-                {move || health.get().map(|h| {
-                    let mode_label = match h.mode.as_str() {
-                        "tauri" => "로컬 앱 (Tauri)",
-                        "web" => "웹 서버 + API (web)",
-                        "api" => "앱 전용 API 서버 (api)",
-                        other => other,
-                    };
-                    view! {
-                        <p class="card-meta" style="margin: 0;">
-                            {format!("연결됨: {} v{} ({mode_label})", h.service, h.version)}
-                        </p>
-                    }
+                {move || health.get().map(|h| view! {
+                    <span class="mode-pill">{format!("CofeStory v{}", h.version)}</span>
                 })}
-                <div class="field">
-                    <label for="remote-nas-url">"원격 CofeStory 서버 주소 (선택)"</label>
-                    <span class="hint">"비워두면 기본 모드(웹 상대 경로 또는 Tauri 로컬 SQLite)로 동작합니다."</span>
-                    <input
-                        id="remote-nas-url"
-                        type="url"
-                        autocomplete="off"
-                        placeholder="예: http://192.168.0.10:3000"
-                        prop:value=move || remote_url.get()
-                        on:input=move |ev| remote_url.set(event_target_value(&ev))
-                    />
-                </div>
-                <div class="row">
-                    <button type="submit" class="btn btn-primary">"연결 적용"</button>
-                    <button
-                        type="button"
-                        class="btn"
-                        on:click=move |_| {
-                            remote_url.set(String::new());
-                            write_remote_url("");
-                            api.set(ApiClient::from_stored_config());
-                            on_notify.run(("기본 모드로 복귀했습니다.".to_string(), false));
-                            on_mode_changed.run(());
-                        }
-                    >
-                        "기본 모드로 초기화"
-                    </button>
-                </div>
-            </form>
+            </div>
 
-            // Portable Database Export / Import (follows active execution mode)
-            <div class="card stack">
-                <div class="row-between" style="flex-wrap: wrap; gap: 0.5rem;">
-                    <h2 class="card-title">"데이터베이스 내보내기 / 가져오기 (Import / Export)"</h2>
-                    <span id="db-target-mode-pill" class="mode-pill">
-                        {move || format!("현재 대상: {}", api.get().mode().label())}
-                    </span>
-                </div>
-
-                <p class="card-meta" style="margin: 0;">
-                    "현재 실행 모드(로컬 앱 / 웹 서버 / 원격 NAS)의 전체 데이터(레시피, 커피 노트, 기물, 원두·원본 이미지, 로스터리, 삭제 이력)를 원하는 저장 위치를 선택해 JSON 백업 파일로 내보내거나 가져옵니다. 동기화 설정 및 보안 자격 증명은 파일에 포함되거나 덮어쓰이지 않습니다."
-                </p>
-
-                <div class="metric-strip" aria-label="현재 연결된 데이터베이스 현황">
-                    {move || {
-                        let c = db_counts.get();
+            <div
+                class="ai-segmented-tabs settings-tabs"
+                style="grid-template-columns: repeat(4, minmax(0, 1fr));"
+                role="tablist"
+                aria-label="설정 구역"
+            >
+                {SettingsSection::ALL
+                    .into_iter()
+                    .map(|section| {
+                        let is_active = move || active_section.get() == section;
                         view! {
-                            <span class="metric-chip">{format!("레시피 {}", c.recipes)}</span>
-                            <span class="metric-chip">{format!("커피 노트 {}", c.cupping_notes)}</span>
-                            <span class="metric-chip">{format!("기물 {}", c.equipment)}</span>
-                            <span class="metric-chip">{format!("원두 {}", c.beans)}</span>
-                            <span class="metric-chip">{format!("로스터리 {}", c.roasteries)}</span>
+                            <button
+                                id=section.tab_id()
+                                type="button"
+                                role="tab"
+                                class=move || if is_active() { "ai-seg-tab active" } else { "ai-seg-tab" }
+                                style="padding-inline: 0.25rem;"
+                                aria-selected=move || if is_active() { "true" } else { "false" }
+                                aria-controls=section.panel_id()
+                                on:click=move |_| {
+                                    active_section.set(section);
+                                    write_last_section(section);
+                                }
+                            >
+                                {section.label()}
+                            </button>
                         }
-                    }}
-                </div>
+                    })
+                    .collect_view()}
+            </div>
 
-                <div class="row" style="flex-wrap: wrap;">
-                    <button
-                        id="btn-db-export"
-                        type="button"
-                        class="btn btn-primary"
-                        disabled=move || db_exporting.get()
-                        on:click=on_export_db
-                    >
-                        {move || if db_exporting.get() { "내보내는 중..." } else { "현재 DB 내보내기 (JSON)" }}
-                    </button>
-                </div>
+            // Panels stay mounted so unsaved input and one-time values survive tab switches.
+            <div
+                id=SettingsSection::General.panel_id()
+                role="tabpanel"
+                aria-labelledby=SettingsSection::General.tab_id()
+                hidden=move || active_section.get() != SettingsSection::General
+            >
+                <div class="stack">
+                    <div class="card stack">
+                        <h2 class="card-title">"화면 · 평가 기본값"</h2>
+                        <div class="form-grid-2">
+                            <fieldset class="roast-fieldset">
+                                <legend>"화면 테마"</legend>
+                                <div class="radio-group">
+                                    {[("system", "시스템"), ("light", "라이트"), ("dark", "다크")]
+                                        .into_iter()
+                                        .map(|(val, label)| radio_option(
+                                            "theme_pref",
+                                            val,
+                                            label,
+                                            Signal::derive(move || theme.get() == val),
+                                            Callback::new(move |()| set_theme(val)),
+                                        ))
+                                        .collect_view()}
+                                </div>
+                            </fieldset>
+                            <fieldset class="roast-fieldset">
+                                <legend>
+                                    <span class="row" style="gap: 0.35rem;">
+                                        "기본 평가 기준"
+                                        <InfoTip
+                                            id="tip-score-system"
+                                            label="평가 기준 설명"
+                                            text="새 브루잉 노트의 기본값입니다. 기존: 아로마·산미·단맛·쓴맛·바디감 1~5점 + 종합 100점. CoE: 8항목 0~8점 + 기본 36점 자동 계산."
+                                        />
+                                    </span>
+                                </legend>
+                                <div class="radio-group">
+                                    {[(ScoreSystem::Standard, "기존 (100점)"), (ScoreSystem::Coe, "CoE")]
+                                        .into_iter()
+                                        .map(|(sys, label)| radio_option(
+                                            "default_score_system",
+                                            sys.as_str(),
+                                            label,
+                                            Signal::derive(move || default_score_system.get() == sys),
+                                            Callback::new(move |()| {
+                                                default_score_system.set(sys);
+                                                write_default_score_system(sys);
+                                                on_notify.run((
+                                                    format!("기본 평가 기준을 '{label}'(으)로 설정했습니다."),
+                                                    false,
+                                                ));
+                                            }),
+                                        ))
+                                        .collect_view()}
+                                </div>
+                            </fieldset>
+                        </div>
+                    </div>
 
-                <div class="sub-panel stack" style="gap: 0.75rem;">
-                    <strong>"백업 파일 가져오기"</strong>
+                    <div class="card row-between" style="flex-wrap: nowrap;">
+                        <div class="row" style="gap: 0.35rem;">
+                            <h2 class="card-title">"원두 번호 아카이빙"</h2>
+                            <InfoTip
+                                id="tip-settings-bean-archive"
+                                label="원두 번호 아카이빙 설명"
+                                text="원두 등록 시 #1, #2... 자동 부여. 삭제해도 번호를 재사용하지 않으며, 끄면 숨기고 새 원두에 번호를 부여하지 않습니다."
+                            />
+                        </div>
+                        <label class="ai-toggle-switch" aria-label="원두 번호 아카이빙">
+                            <input
+                                id="settings-bean-archive-toggle"
+                                type="checkbox"
+                                role="switch"
+                                disabled=move || archive_saving.get()
+                                prop:checked=move || user_prefs.get().bean_archive_numbering
+                                on:change=on_toggle_bean_archive
+                            />
+                            <span class="ai-toggle-track"></span>
+                        </label>
+                    </div>
+
+                    <div class="card stack">
+                        <h2 class="card-title">"도움말 · 튜토리얼"</h2>
+                        <div class="row">
+                            <button
+                                id="btn-settings-manual"
+                                type="button"
+                                class="btn"
+                                style="flex: 1 1 160px;"
+                                on:click=move |_| on_open_manual.run(())
+                            >
+                                "사용 매뉴얼 보기"
+                            </button>
+                            <button
+                                id="btn-settings-tutorial"
+                                type="button"
+                                class="btn"
+                                style="flex: 1 1 160px;"
+                                on:click=move |_| on_replay_tutorial.run(())
+                            >
+                                "튜토리얼 다시 보기"
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <div
+                id=SettingsSection::Sync.panel_id()
+                role="tabpanel"
+                aria-labelledby=SettingsSection::Sync.tab_id()
+                hidden=move || active_section.get() != SettingsSection::Sync
+            >
+                <div class="card stack sync-status-card">
+                    <div class="row-between">
+                        <h2 class="card-title">"클라우드 동기화"</h2>
+                        {move || sync_overview.get().map(|ov| match ov.settings.last_synced_at {
+                            Some(dt) => view! {
+                                <span class="metric-chip positive">
+                                    {format!("최근 동기화 {}", dt.format("%Y-%m-%d %H:%M UTC"))}
+                                </span>
+                            },
+                            None => view! {
+                                <span class="metric-chip">{"동기화 기록 없음".to_string()}</span>
+                            },
+                        })}
+                    </div>
+
+                    {move || sync_overview.get().map(|ov| {
+                        if ov.quota_blocked_today {
+                            let status_code = ov.settings.quota.last_error_status.unwrap_or(429);
+                            let err_msg = ov
+                                .settings
+                                .quota
+                                .last_error_message
+                                .unwrap_or_else(|| "API 호출 할당량 또는 요청 한도 초과".to_string());
+                            view! {
+                                <div class="quota-warning-banner stack" style="gap: 0.5rem;" role="alert">
+                                    <div class="row-between">
+                                        <strong>{format!("오늘({}) 동기화 일시 중지 (HTTP {status_code})", ov.today_date)}</strong>
+                                        <span class="metric-chip warn">"할당량 보호 중"</span>
+                                    </div>
+                                    <p style="margin: 0; font-size: 0.9rem;">
+                                        {format!("사유: {err_msg}. 내일 자동으로 재개됩니다.")}
+                                    </p>
+                                    <div>
+                                        <button
+                                            id="btn-open-quota-override"
+                                            type="button"
+                                            class="btn btn-danger btn-sm"
+                                            on:click=open_override_dialog
+                                        >
+                                            "경고 확인 후 오늘 동기화 다시 켜기"
+                                        </button>
+                                    </div>
+                                </div>
+                            }.into_any()
+                        } else if ov.quota_override_active_today {
+                            view! {
+                                <div class="status-banner success" role="status">
+                                    <span>
+                                        {format!("오늘({}) 할당량 경고를 확인하고 동기화를 다시 켰습니다.", ov.today_date)}
+                                    </span>
+                                </div>
+                            }.into_any()
+                        } else {
+                            ().into_any()
+                        }
+                    })}
+
                     <fieldset class="roast-fieldset">
-                        <legend>"가져오기 방식"</legend>
+                        <legend>"동기화 시점"</legend>
                         <div class="radio-group">
-                            {DbImportMode::all()
+                            {SyncTriggerMode::all()
                                 .into_iter()
-                                .map(|mode| {
-                                    let id = format!("db-import-mode-{}", mode.as_str());
-                                    view! {
-                                        <label class="radio-option" for=id.clone()>
-                                            <input
-                                                id=id.clone()
-                                                type="radio"
-                                                name="db_import_mode"
-                                                value=mode.as_str()
-                                                prop:checked=move || import_mode.get() == mode
-                                                on:change=move |_| import_mode.set(mode)
-                                            />
-                                            <span>{mode.label_ko()}</span>
-                                        </label>
-                                    }
-                                })
+                                .map(|mode| radio_option(
+                                    "sync_trigger_mode",
+                                    mode.as_str(),
+                                    trigger_mode_label(mode),
+                                    Signal::derive(move || trigger_mode.get() == mode),
+                                    Callback::new(move |()| on_change_trigger_mode(mode)),
+                                ))
                                 .collect_view()}
                         </div>
                     </fieldset>
 
-                    <div class="field">
-                        <label for="db-import-file">"JSON 백업 파일 선택"</label>
-                        <div class="file-input-row">
-                            <input
-                                node_ref=import_file_ref
-                                id="db-import-file"
-                                type="file"
-                                accept=".json,application/json"
-                                on:change=on_import_file_change
-                            />
+                    <fieldset class="roast-fieldset">
+                        <legend>
+                            <span class="row" style="gap: 0.35rem;">
+                                "저장소 방식"
+                                <InfoTip
+                                    id="tip-sync-provider"
+                                    label="저장소 방식 설명"
+                                    text="로컬 데이터와 저장소를 양방향으로 병합하며 최근 수정본이 우선합니다(LWW). 연결하거나 '지금 동기화'에 성공한 저장소가 자동 동기화 대상이 됩니다."
+                                />
+                            </span>
+                        </legend>
+                        <div class="radio-group">
+                            {SyncProvider::ALL
+                                .into_iter()
+                                .map(|p| radio_option(
+                                    "sync_provider",
+                                    p.as_str(),
+                                    p.label(),
+                                    Signal::derive(move || provider.get() == p),
+                                    Callback::new(move |()| provider.set(p)),
+                                ))
+                                .collect_view()}
                         </div>
-                    </div>
+                    </fieldset>
 
-                    {move || import_error.get().map(|err| view! {
-                        <div class="status-banner error" role="alert">
-                            <span>{err}</span>
-                        </div>
-                    })}
-
-                    {move || pending_import.get().map(|snap| {
-                        let counts = snap.counts();
-                        let fname = import_filename.get().unwrap_or_else(|| "backup.json".to_string());
-                        view! {
-                            <div id="db-import-preview" class="db-import-preview stack" style="gap: 0.45rem;">
-                                <div class="row-between" style="flex-wrap: wrap; gap: 0.4rem;">
-                                    <strong>{format!("미리보기: {fname}")}</strong>
-                                    <span class="hint">{format!("내보낸 시각 {} (스키마 v{})", snap.exported_at.format("%Y-%m-%d %H:%M UTC"), snap.schema_version)}</span>
-                                </div>
-                                <div class="metric-strip">
-                                    <span class="metric-chip positive">{format!("레시피 {}", counts.recipes)}</span>
-                                    <span class="metric-chip positive">{format!("커피 노트 {}", counts.cupping_notes)}</span>
-                                    <span class="metric-chip">{format!("기물 {}", counts.equipment)}</span>
-                                    <span class="metric-chip">{format!("원두 {}", counts.beans)}</span>
-                                    <span class="metric-chip">{format!("로스터리 {}", counts.roasteries)}</span>
-                                    {(counts.tombstones > 0).then(|| view! {
-                                        <span class="metric-chip warn">{format!("삭제 이력 {}", counts.tombstones)}</span>
+                    <Show when=move || provider.get() == SyncProvider::GoogleDrive>
+                        <div class="security-badge-strip">
+                            {move || match sync_overview.get().map(|ov| ov.google_drive) {
+                                Some(gd) if gd.connected => view! {
+                                    <span class="metric-chip positive">"연결됨"</span>
+                                }.into_any(),
+                                Some(gd) if gd.configured => view! {
+                                    <span class="metric-chip warn">"자격 증명 저장됨 · 로그인 필요"</span>
+                                }.into_any(),
+                                _ => view! {
+                                    <span class="metric-chip">"미연결"</span>
+                                }.into_any(),
+                            }}
+                            <span class="metric-chip">"drive.appdata"</span>
+                            {move || sync_overview.get().map(|ov| {
+                                let gd = ov.google_drive;
+                                view! {
+                                    {gd.client_id_masked.map(|masked| view! {
+                                        <span class="metric-chip">{format!("Client ID: {masked}")}</span>
                                     })}
+                                    <span class="metric-chip">{format!("보안 저장소: {}", gd.secret_storage_backend)}</span>
+                                    {gd.from_env.then(|| view! {
+                                        <span class="metric-chip">"환경변수 자격 증명"</span>
+                                    })}
+                                }
+                            })}
+                        </div>
+
+                        <div class="row">
+                            <button
+                                id="btn-google-connect"
+                                type="button"
+                                class="btn btn-primary"
+                                disabled=move || {
+                                    g_connecting.get()
+                                        || !sync_overview.get().is_some_and(|ov| ov.google_drive.configured)
+                                }
+                                on:click=on_connect_google
+                            >
+                                {move || if g_connecting.get() { "브라우저 인증 대기 중..." } else { "연결" }}
+                            </button>
+                            <button
+                                id="btn-google-sync-now"
+                                type="button"
+                                class="btn"
+                                disabled=move || {
+                                    syncing.get()
+                                        || !sync_overview.get().is_some_and(|ov| ov.google_drive.connected)
+                                }
+                                on:click=on_sync_google_now
+                            >
+                                {move || if syncing.get() { "동기화 중..." } else { "지금 동기화" }}
+                            </button>
+                            <Show when=move || sync_overview.get().is_some_and(|ov| ov.google_drive.connected)>
+                                <button
+                                    type="button"
+                                    class="btn btn-danger"
+                                    disabled=move || g_busy.get()
+                                    on:click=on_disconnect_google
+                                >
+                                    "연결 해제"
+                                </button>
+                            </Show>
+                        </div>
+
+                        <form class="sub-panel stack" style="gap: 0.75rem;" autocomplete="off" on:submit=on_save_google_creds>
+                            <div class="row" style="gap: 0.35rem;">
+                                <strong>"Google OAuth 자격 증명"</strong>
+                                <InfoTip
+                                    id="tip-google-creds"
+                                    label="Google 자격 증명 설명"
+                                    text="쓰기 전용입니다. Client Secret과 토큰은 OS 보안 저장소 또는 암호화 볼트에만 보관되며, 내 드라이브의 앱 전용 숨김 폴더만 접근합니다."
+                                />
+                            </div>
+                            <div class="form-grid-2">
+                                <div class="field">
+                                    <label for="google-client-id">"Client ID"</label>
+                                    <input
+                                        id="google-client-id"
+                                        type="text"
+                                        autocomplete="off"
+                                        autocapitalize="none"
+                                        spellcheck="false"
+                                        placeholder="xxxx.apps.googleusercontent.com"
+                                        prop:value=move || g_client_id.get()
+                                        on:input=move |ev| g_client_id.set(event_target_value(&ev))
+                                    />
+                                </div>
+                                <div class="field">
+                                    <label for="google-client-secret">"Client Secret"</label>
+                                    <input
+                                        id="google-client-secret"
+                                        type="password"
+                                        autocomplete="new-password"
+                                        prop:value=move || g_client_secret.get()
+                                        on:input=move |ev| g_client_secret.set(event_target_value(&ev))
+                                    />
                                 </div>
                             </div>
-                        }
-                    })}
+                            <div class="row">
+                                <button type="submit" class="btn btn-sm" disabled=move || g_busy.get()>
+                                    "자격 증명 저장"
+                                </button>
+                                <Show when=move || sync_overview.get().is_some_and(|ov| ov.google_drive.has_client_secret && !ov.google_drive.from_env)>
+                                    <button
+                                        type="button"
+                                        class="btn btn-sm btn-danger"
+                                        disabled=move || g_busy.get()
+                                        on:click=on_delete_google_creds
+                                    >
+                                        "자격 증명 삭제"
+                                    </button>
+                                </Show>
+                            </div>
+                        </form>
 
-                    <div class="row" style="flex-wrap: wrap;">
-                        <button
-                            id="btn-db-import"
-                            type="button"
-                            class=move || if import_mode.get() == DbImportMode::Replace { "btn btn-danger" } else { "btn btn-primary" }
-                            disabled=move || pending_import.get().is_none() || db_importing.get()
-                            on:click=on_click_import
-                        >
-                            {move || if db_importing.get() { "가져오는 중..." } else { "가져오기 실행" }}
-                        </button>
-                        <Show when=move || import_filename.get().is_some() || pending_import.get().is_some() || import_error.get().is_some()>
-                            <button
-                                type="button"
-                                class="btn btn-sm"
-                                disabled=move || db_importing.get()
-                                on:click=move |_| clear_import_selection()
-                            >
-                                "선택 해제"
-                            </button>
-                        </Show>
-                    </div>
+                        <details class="detail-disclosure">
+                            <summary>"Google Cloud 설정 안내"</summary>
+                            <div class="detail-disclosure-body" style="font-size: 0.9rem;">
+                                <ul style="margin: 0; padding-inline-start: 1.25rem; display: flex; flex-direction: column; gap: 0.35rem;">
+                                    <li>"Google Cloud Console에서 Google Drive API 사용 설정"</li>
+                                    <li>"OAuth 동의 화면 범위에 .../auth/drive.appdata만 추가"</li>
+                                    <li>"OAuth 클라이언트 ID를 '데스크톱 앱' 유형으로 발급"</li>
+                                    <li>
+                                        <strong>"7일 만료 주의: "</strong>
+                                        "게시 상태가 '테스트(Testing)'면 로그인이 7일마다 만료되므로 '프로덕션(In production)'으로 전환"
+                                    </li>
+                                </ul>
+                            </div>
+                        </details>
+                    </Show>
 
-                    {move || last_import.get().map(|dto| view! {
+                    <Show when=move || provider.get() != SyncProvider::GoogleDrive>
+                        <form class="stack" autocomplete="off" on:submit=run_sync>
+                            <div class="form-grid">
+                                <div class="field">
+                                    <label for="sync-root">"루트 경로 *"</label>
+                                    <input
+                                        id="sync-root"
+                                        type="text"
+                                        autocomplete="off"
+                                        required
+                                        placeholder="예: /data/sync 또는 /"
+                                        prop:value=move || root.get()
+                                        on:input=move |ev| root.set(event_target_value(&ev))
+                                    />
+                                </div>
+                                <Show when=move || provider.get() == SyncProvider::WebDav>
+                                    <div class="field">
+                                        <label for="sync-endpoint">"WebDAV 엔드포인트 URL *"</label>
+                                        <input
+                                            id="sync-endpoint"
+                                            type="url"
+                                            autocomplete="off"
+                                            required
+                                            placeholder="https://dav.example.com/"
+                                            prop:value=move || endpoint.get()
+                                            on:input=move |ev| endpoint.set(event_target_value(&ev))
+                                        />
+                                    </div>
+                                    <div class="field">
+                                        <label for="sync-user">"사용자 이름"</label>
+                                        <input
+                                            id="sync-user"
+                                            type="text"
+                                            autocomplete="off"
+                                            prop:value=move || username.get()
+                                            on:input=move |ev| username.set(event_target_value(&ev))
+                                        />
+                                    </div>
+                                    <div class="field">
+                                        <label for="sync-pass">"비밀번호"</label>
+                                        <input
+                                            id="sync-pass"
+                                            type="password"
+                                            autocomplete="new-password"
+                                            prop:value=move || password.get()
+                                            on:input=move |ev| password.set(event_target_value(&ev))
+                                        />
+                                    </div>
+                                </Show>
+                                <Show when=move || provider.get().uses_access_token()>
+                                    <div class="field">
+                                        <div class="row" style="gap: 0.35rem;">
+                                            <label for="sync-token">"Access Token *"</label>
+                                            <InfoTip
+                                                id="tip-sync-token"
+                                                label="Access Token 설명"
+                                                text="OAuth2 Access Token입니다. 보안 저장소에만 보관되며 데이터베이스에는 저장되지 않습니다."
+                                            />
+                                        </div>
+                                        <input
+                                            id="sync-token"
+                                            type="password"
+                                            autocomplete="new-password"
+                                            prop:value=move || access_token.get()
+                                            on:input=move |ev| access_token.set(event_target_value(&ev))
+                                        />
+                                    </div>
+                                </Show>
+                            </div>
+                            <div class="row">
+                                <button
+                                    id="btn-sync-now"
+                                    type="submit"
+                                    class="btn btn-primary"
+                                    disabled=move || syncing.get()
+                                >
+                                    {move || if syncing.get() { "동기화 중..." } else { "지금 동기화" }}
+                                </button>
+                            </div>
+                        </form>
+                    </Show>
+
+                    {move || last_sync.get().map(|dto| view! {
                         <div role="status" class="status-banner success">
                             <span>
                                 {format!(
-                                    "최근 가져오기 ({}, {}) · 레시피 {} · 노트 {} · 기물 {} · 원두 {} · 로스터리 {}",
-                                    dto.mode.label_ko(),
-                                    dto.imported_at.format("%Y-%m-%d %H:%M:%S UTC"),
-                                    dto.counts.recipes,
-                                    dto.counts.cupping_notes,
-                                    dto.counts.equipment,
-                                    dto.counts.beans,
-                                    dto.counts.roasteries
+                                    "최근 동기화 ({}) · 레시피 {}건 / 노트 {}건 병합됨",
+                                    dto.synced_at.format("%Y-%m-%d %H:%M:%S UTC"),
+                                    dto.report.recipes_total,
+                                    dto.report.notes_total
                                 )}
                             </span>
                         </div>
@@ -852,340 +1263,159 @@ pub fn SettingsView(
                 </div>
             </div>
 
-            // Sync Trigger Mode & Quota Guard
-            <div class="card stack">
-                <div class="row-between" style="flex-wrap: wrap; gap: 0.5rem;">
-                    <h2 class="card-title">"동기화 시점 및 할당량 보호"</h2>
-                    {move || sync_overview.get().and_then(|ov| ov.settings.last_synced_at).map(|dt| view! {
-                        <span class="metric-chip positive">
-                            {format!("최근 동기화 {}", dt.format("%Y-%m-%d %H:%M UTC"))}
-                        </span>
-                    })}
-                </div>
-
-                <fieldset class="roast-fieldset">
-                    <legend>"클라우드 동기화 시점"</legend>
-                    <div class="radio-group">
-                        {SyncTriggerMode::all()
-                            .into_iter()
-                            .map(|mode| {
-                                let id = format!("sync-mode-{}", mode.as_str());
-                                view! {
-                                    <label class="radio-option" for=id.clone()>
-                                        <input
-                                            id=id.clone()
-                                            type="radio"
-                                            name="sync_trigger_mode"
-                                            value=mode.as_str()
-                                            prop:checked=move || trigger_mode.get() == mode
-                                            on:change=move |_| on_change_trigger_mode(mode)
-                                        />
-                                        <span>{mode.label_ko()}</span>
-                                    </label>
-                                }
-                            })
-                            .collect_view()}
+            <div
+                id=SettingsSection::Backup.panel_id()
+                role="tabpanel"
+                aria-labelledby=SettingsSection::Backup.tab_id()
+                hidden=move || active_section.get() != SettingsSection::Backup
+            >
+                <div class="card stack">
+                    <div class="row" style="gap: 0.35rem;">
+                        <h2 class="card-title">"데이터 백업 / 복원"</h2>
+                        <InfoTip
+                            id="tip-backup"
+                            label="백업 범위 설명"
+                            text="레시피, 브루잉 노트, 기물, 원두(이미지 포함), 로스터리, 삭제 이력이 포함됩니다. 동기화 설정과 보안 자격 증명은 제외됩니다."
+                        />
                     </div>
-                </fieldset>
 
-                {move || sync_overview.get().map(|ov| {
-                    if ov.quota_blocked_today {
-                        let status_code = ov.settings.quota.last_error_status.unwrap_or(429);
-                        let err_msg = ov
-                            .settings
-                            .quota
-                            .last_error_message
-                            .unwrap_or_else(|| "API 호출 할당량 또는 요청 한도 초과".to_string());
-                        view! {
-                            <div class="quota-warning-banner stack" role="alert">
-                                <div class="row-between" style="flex-wrap: wrap; gap: 0.5rem;">
-                                    <strong>{format!("오늘({}) 동기화가 일시 중지되었습니다 (HTTP {status_code})", ov.today_date)}</strong>
-                                    <span class="metric-chip warn">"할당량 보호 중"</span>
-                                </div>
-                                <p style="margin: 0; font-size: 0.9rem;">
-                                    {format!("사유: {err_msg}. 과금 및 반복 오류 방지를 위해 내일까지 자동·수동 동기화가 중단됩니다.")}
-                                </p>
-                                <div>
-                                    <button
-                                        id="btn-open-quota-override"
-                                        type="button"
-                                        class="btn btn-danger btn-sm"
-                                        on:click=open_override_dialog
-                                    >
-                                        "경고 확인 후 오늘 동기화 다시 켜기"
-                                    </button>
-                                </div>
-                            </div>
-                        }.into_any()
-                    } else if ov.quota_override_active_today {
-                        view! {
-                            <div class="status-banner success" role="status">
-                                <span>
-                                    {format!(
-                                        "오늘({}) 할당량 초과 경고를 확인하여 동기화가 강제로 재활성화되어 있습니다. (자정 이후 자동 초기화)",
-                                        ov.today_date
-                                    )}
-                                </span>
-                            </div>
-                        }.into_any()
-                    } else {
-                        view! { <span style="display: none;"></span> }.into_any()
-                    }
-                })}
-            </div>
+                    <div class="metric-strip" aria-label="현재 데이터 현황">
+                        {move || {
+                            let c = db_counts.get();
+                            view! {
+                                <span class="metric-chip">{format!("레시피 {}", c.recipes)}</span>
+                                <span class="metric-chip">{format!("브루잉 노트 {}", c.cupping_notes)}</span>
+                                <span class="metric-chip">{format!("기물 {}", c.equipment)}</span>
+                                <span class="metric-chip">{format!("원두 {}", c.beans)}</span>
+                                <span class="metric-chip">{format!("로스터리 {}", c.roasteries)}</span>
+                            }
+                        }}
+                    </div>
 
-            // Google Drive (drive.appdata) Secure OAuth Loopback Card
-            <div class="card stack sync-status-card">
-                <div class="row-between" style="flex-wrap: wrap; gap: 0.5rem;">
-                    <h2 class="card-title">"Google Drive 동기화 (drive.appdata 전용)"</h2>
-                    {move || match sync_overview.get().map(|ov| ov.google_drive) {
-                        Some(gd) if gd.connected => view! {
-                            <span class="metric-chip positive">"연결됨"</span>
-                        }.into_any(),
-                        Some(gd) if gd.configured => view! {
-                            <span class="metric-chip warn">"자격 증명 저장됨 · 로그인 필요"</span>
-                        }.into_any(),
-                        _ => view! {
-                            <span class="metric-chip">"미연결"</span>
-                        }.into_any(),
-                    }}
-                </div>
-
-                <div class="security-badge-strip">
-                    <span class="metric-chip positive">"최소 권한: drive.appdata 전용"</span>
-                    {move || sync_overview.get().map(|ov| view! {
-                        <span class="metric-chip">
-                            {format!("보안 저장소: {}", ov.google_drive.secret_storage_backend)}
-                        </span>
-                    })}
-                    {move || sync_overview.get().and_then(|ov| ov.google_drive.client_id_masked).map(|masked| view! {
-                        <span class="metric-chip">{format!("Client ID: {masked}")}</span>
-                    })}
-                    {move || sync_overview.get().filter(|ov| ov.google_drive.from_env).map(|_| view! {
-                        <span class="metric-chip">"환경변수 자격 증명 사용 중"</span>
-                    })}
-                </div>
-
-                <p class="card-meta" style="margin: 0;">
-                    "개인 Google Cloud OAuth Client ID/Secret으로 본인 드라이브의 앱 전용 숨김 폴더(appDataFolder)에만 저장하며, client_secret과 토큰은 SQLite에 평문 저장하지 않고 OS 보안 저장소(또는 AES-256-GCM 암호화 볼트)에 보관합니다."
-                </p>
-
-                <div class="row" style="flex-wrap: wrap;">
-                    <button
-                        id="btn-google-connect"
-                        type="button"
-                        class="btn btn-primary"
-                        disabled=move || {
-                            g_connecting.get()
-                                || !sync_overview.get().is_some_and(|ov| ov.google_drive.configured)
-                        }
-                        on:click=on_connect_google
-                    >
-                        {move || if g_connecting.get() { "브라우저 인증 대기 중..." } else { "Google Drive 동기화 연결" }}
-                    </button>
-                    <button
-                        id="btn-google-sync-now"
-                        type="button"
-                        class="btn"
-                        disabled=move || {
-                            syncing.get()
-                                || !sync_overview.get().is_some_and(|ov| ov.google_drive.connected)
-                        }
-                        on:click=on_sync_google_now
-                    >
-                        {move || if syncing.get() { "동기화 중..." } else { "지금 Google Drive 동기화" }}
-                    </button>
-                    <Show when=move || sync_overview.get().is_some_and(|ov| ov.google_drive.connected)>
+                    <div class="row">
                         <button
+                            id="btn-db-export"
                             type="button"
-                            class="btn btn-danger"
-                            disabled=move || g_busy.get()
-                            on:click=on_disconnect_google
+                            class="btn btn-primary"
+                            disabled=move || db_exporting.get()
+                            on:click=on_export_db
                         >
-                            "연결 해제"
+                            {move || if db_exporting.get() { "내보내는 중..." } else { "JSON 내보내기" }}
                         </button>
-                    </Show>
-                </div>
-
-                <form class="sub-panel stack" autocomplete="off" on:submit=on_save_google_creds>
-                    <strong>"개인 Google OAuth 자격 증명 (쓰기 전용)"</strong>
-                    <span class="hint">"입력한 Client Secret은 저장 즉시 화면에서 비워지며 다시 조회·전송되지 않습니다."</span>
-                    <div class="form-grid-2">
-                        <div class="field">
-                            <label for="google-client-id">"Client ID"</label>
-                            <input
-                                id="google-client-id"
-                                type="text"
-                                autocomplete="off"
-                                autocapitalize="none"
-                                spellcheck="false"
-                                placeholder="xxxx.apps.googleusercontent.com"
-                                prop:value=move || g_client_id.get()
-                                on:input=move |ev| g_client_id.set(event_target_value(&ev))
-                            />
-                        </div>
-                        <div class="field">
-                            <label for="google-client-secret">"Client Secret"</label>
-                            <input
-                                id="google-client-secret"
-                                type="password"
-                                autocomplete="new-password"
-                                placeholder="보안 저장소에 암호화 저장됨"
-                                prop:value=move || g_client_secret.get()
-                                on:input=move |ev| g_client_secret.set(event_target_value(&ev))
-                            />
-                        </div>
                     </div>
-                    <div class="row" style="flex-wrap: wrap;">
-                        <button type="submit" class="btn btn-sm" disabled=move || g_busy.get()>
-                            "자격 증명 저장"
-                        </button>
-                        <Show when=move || sync_overview.get().is_some_and(|ov| ov.google_drive.has_client_secret && !ov.google_drive.from_env)>
+
+                    <div class="sub-panel stack" style="gap: 0.75rem;">
+                        <strong>"JSON 가져오기"</strong>
+                        <div class="radio-group" role="radiogroup" aria-label="가져오기 방식">
+                            {[(DbImportMode::Merge, "병합 (LWW)"), (DbImportMode::Replace, "전체 덮어쓰기")]
+                                .into_iter()
+                                .map(|(mode, label)| radio_option(
+                                    "db_import_mode",
+                                    mode.as_str(),
+                                    label,
+                                    Signal::derive(move || import_mode.get() == mode),
+                                    Callback::new(move |()| import_mode.set(mode)),
+                                ))
+                                .collect_view()}
+                        </div>
+
+                        <div class="field">
+                            <label for="db-import-file">"백업 파일"</label>
+                            <div class="file-input-row">
+                                <input
+                                    node_ref=import_file_ref
+                                    id="db-import-file"
+                                    type="file"
+                                    accept=".json,application/json"
+                                    on:change=on_import_file_change
+                                />
+                            </div>
+                        </div>
+
+                        {move || import_error.get().map(|err| view! {
+                            <div class="status-banner error" role="alert">
+                                <span>{err}</span>
+                            </div>
+                        })}
+
+                        {move || pending_import.get().map(|snap| {
+                            let counts = snap.counts();
+                            let fname = import_filename.get().unwrap_or_else(|| "backup.json".to_string());
+                            view! {
+                                <div id="db-import-preview" class="db-import-preview stack" style="gap: 0.45rem;">
+                                    <div class="row-between" style="flex-wrap: wrap; gap: 0.4rem;">
+                                        <strong>{format!("미리보기: {fname}")}</strong>
+                                        <span class="hint">{format!("내보낸 시각 {} (스키마 v{})", snap.exported_at.format("%Y-%m-%d %H:%M UTC"), snap.schema_version)}</span>
+                                    </div>
+                                    <div class="metric-strip">
+                                        <span class="metric-chip positive">{format!("레시피 {}", counts.recipes)}</span>
+                                        <span class="metric-chip positive">{format!("브루잉 노트 {}", counts.cupping_notes)}</span>
+                                        <span class="metric-chip">{format!("기물 {}", counts.equipment)}</span>
+                                        <span class="metric-chip">{format!("원두 {}", counts.beans)}</span>
+                                        <span class="metric-chip">{format!("로스터리 {}", counts.roasteries)}</span>
+                                        {(counts.tombstones > 0).then(|| view! {
+                                            <span class="metric-chip warn">{format!("삭제 이력 {}", counts.tombstones)}</span>
+                                        })}
+                                    </div>
+                                </div>
+                            }
+                        })}
+
+                        <div class="row" style="flex-wrap: wrap;">
                             <button
+                                id="btn-db-import"
                                 type="button"
-                                class="btn btn-sm btn-danger"
-                                disabled=move || g_busy.get()
-                                on:click=on_delete_google_creds
+                                class=move || if import_mode.get() == DbImportMode::Replace { "btn btn-danger" } else { "btn btn-primary" }
+                                disabled=move || pending_import.get().is_none() || db_importing.get()
+                                on:click=on_click_import
                             >
-                                "자격 증명 삭제"
+                                {move || if db_importing.get() { "가져오는 중..." } else { "가져오기 실행" }}
                             </button>
-                        </Show>
-                    </div>
-                </form>
-
-                <details class="detail-disclosure">
-                    <summary>"Google Cloud Console 설정 및 배포 전 필독 안내 (7일 만료 방지)"</summary>
-                    <div class="detail-disclosure-body stack" style="gap: 0.5rem; font-size: 0.9rem;">
-                        <ol style="margin: 0; padding-inline-start: 1.25rem; display: flex; flex-direction: column; gap: 0.35rem;">
-                            <li>"Google Cloud Console에서 Google Drive API를 사용 설정합니다."</li>
-                            <li>"OAuth 동의 화면에서 범위로 오직 .../auth/drive.appdata 만 추가합니다."</li>
-                            <li>"사용자 인증 정보 → OAuth 클라이언트 ID 만들기 → 애플리케이션 유형을 '데스크톱 앱(Desktop app)'으로 선택해 Client ID / Client Secret을 발급받습니다."</li>
-                            <li>
-                                <strong>"배포 시 필수 확인 (7일 만료 방지): "</strong>
-                                "OAuth 동의 화면의 게시 상태를 '테스트(Testing)'로 두면 발급된 Refresh Token이 7일마다 만료됩니다. 실제 사용 전 반드시 '프로덕션(In production)'으로 전환하세요."
-                            </li>
-                            <li>"루프백 인증은 임시 로컬 포트(http://127.0.0.1:자동포트/oauth2/callback)를 자동 할당해 코드를 수신한 뒤 즉시 종료하며, 다음 실행부터는 refresh_token으로 백그라운드에서 조용히 갱신합니다."</li>
-                        </ol>
-                    </div>
-                </details>
-            </div>
-
-            // Other OpenDAL Backends (Local FS / WebDAV / OneDrive / Dropbox)
-            <details class="detail-disclosure">
-                <summary>"기타 클라우드 / 로컬 경로 동기화 (Apache OpenDAL: Local FS / WebDAV / OneDrive / Dropbox)"</summary>
-                <div class="detail-disclosure-body">
-                    <form class="stack" autocomplete="off" on:submit=run_sync>
-                        <p class="card-meta" style="margin: 0;">
-                            "지정한 저장소의 /CofeStoryData/snapshot.json과 로컬 SQLite를 양방향 LWW(Last-Write-Wins) 방식으로 병합합니다."
-                        </p>
-
-                        <div class="form-grid">
-                            <div class="field">
-                                <label for="sync-provider">"저장소 백엔드"</label>
-                                <select
-                                    id="sync-provider"
-                                    prop:value=move || provider.get()
-                                    on:change=move |ev| provider.set(event_target_value(&ev))
+                            <Show when=move || import_filename.get().is_some() || pending_import.get().is_some() || import_error.get().is_some()>
+                                <button
+                                    type="button"
+                                    class="btn btn-sm"
+                                    disabled=move || db_importing.get()
+                                    on:click=move |_| clear_import_selection()
                                 >
-                                    <option value="local_fs" prop:selected=move || provider.get() == "local_fs">"Local FS (로컬/마운트 경로)"</option>
-                                    <option value="webdav" prop:selected=move || provider.get() == "webdav">"WebDAV (NAS 연동)"</option>
-                                    <option value="one_drive" prop:selected=move || provider.get() == "one_drive">"OneDrive"</option>
-                                    <option value="dropbox" prop:selected=move || provider.get() == "dropbox">"Dropbox"</option>
-                                </select>
-                            </div>
-                            <div class="field">
-                                <label for="sync-root">"루트 경로 *"</label>
-                                <input
-                                    id="sync-root"
-                                    type="text"
-                                    autocomplete="off"
-                                    required
-                                    placeholder="예: /data/sync 또는 /"
-                                    prop:value=move || root.get()
-                                    on:input=move |ev| root.set(event_target_value(&ev))
-                                />
-                            </div>
+                                    "선택 해제"
+                                </button>
+                            </Show>
                         </div>
 
-                        <Show when=move || provider.get() == "webdav">
-                            <div class="form-grid">
-                                <div class="field">
-                                    <label for="sync-endpoint">"WebDAV 엔드포인트 URL *"</label>
-                                    <input
-                                        id="sync-endpoint"
-                                        type="url"
-                                        autocomplete="off"
-                                        placeholder="https://dav.example.com/"
-                                        prop:value=move || endpoint.get()
-                                        on:input=move |ev| endpoint.set(event_target_value(&ev))
-                                    />
-                                </div>
-                                <div class="field">
-                                    <label for="sync-user">"사용자 이름"</label>
-                                    <input
-                                        id="sync-user"
-                                        type="text"
-                                        autocomplete="off"
-                                        prop:value=move || username.get()
-                                        on:input=move |ev| username.set(event_target_value(&ev))
-                                    />
-                                </div>
-                                <div class="field">
-                                    <label for="sync-pass">"비밀번호"</label>
-                                    <input
-                                        id="sync-pass"
-                                        type="password"
-                                        autocomplete="new-password"
-                                        prop:value=move || password.get()
-                                        on:input=move |ev| password.set(event_target_value(&ev))
-                                    />
-                                </div>
-                            </div>
-                        </Show>
-
-                        <Show when=move || matches!(provider.get().as_str(), "one_drive" | "dropbox")>
-                            <div class="field">
-                                <label for="sync-token">"OAuth2 Access Token *"</label>
-                                <span class="hint">"입력한 토큰은 보안 저장소에 보관되며 SQLite에 저장되지 않습니다."</span>
-                                <input
-                                    id="sync-token"
-                                    type="password"
-                                    autocomplete="new-password"
-                                    prop:value=move || access_token.get()
-                                    on:input=move |ev| access_token.set(event_target_value(&ev))
-                                />
-                            </div>
-                        </Show>
-
-                        <div class="row">
-                            <button type="submit" class="btn btn-primary" disabled=move || syncing.get()>
-                                {move || if syncing.get() { "동기화 중..." } else { "지금 동기화" }}
-                            </button>
-                        </div>
-
-                        {move || last_sync.get().map(|dto| view! {
+                        {move || last_import.get().map(|dto| view! {
                             <div role="status" class="status-banner success">
                                 <span>
                                     {format!(
-                                        "최근 동기화 ({}) · 레시피 {}건 / 노트 {}건 병합됨",
-                                        dto.synced_at.format("%Y-%m-%d %H:%M:%S UTC"),
-                                        dto.report.recipes_total,
-                                        dto.report.notes_total
+                                        "최근 가져오기 ({}, {}) · 레시피 {} · 노트 {} · 기물 {} · 원두 {} · 로스터리 {}",
+                                        dto.mode.label_ko(),
+                                        dto.imported_at.format("%Y-%m-%d %H:%M:%S UTC"),
+                                        dto.counts.recipes,
+                                        dto.counts.cupping_notes,
+                                        dto.counts.equipment,
+                                        dto.counts.beans,
+                                        dto.counts.roasteries
                                     )}
                                 </span>
                             </div>
                         })}
-                    </form>
+                    </div>
                 </div>
-            </details>
+            </div>
 
-            // Clean, tabbed AI integration (PC local clients, External cloud clients, In-app assistant)
-            <AiSettingsSection
-                api=api
-                user_prefs=user_prefs
-                on_open_ai_assistant=on_open_ai_assistant
-                on_notify=on_notify
-            />
+            <div
+                id=SettingsSection::Ai.panel_id()
+                role="tabpanel"
+                aria-labelledby=SettingsSection::Ai.tab_id()
+                hidden=move || active_section.get() != SettingsSection::Ai
+            >
+                <AiSettingsSection
+                    api=api
+                    user_prefs=user_prefs
+                    on_open_ai_assistant=on_open_ai_assistant
+                    on_notify=on_notify
+                />
+            </div>
 
             // Quota Override Warning Native Dialog
             <dialog

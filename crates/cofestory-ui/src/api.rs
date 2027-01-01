@@ -9,9 +9,10 @@ use cofestory_core::{
     UpdateRecipeRequest, UpdateRoasteryRequest, UpdateSyncSettingsRequest, UserPreferences,
     normalize_https_remote_origin,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+#[cfg(feature = "tauri")]
 pub const REMOTE_URL_STORAGE_KEY: &str = "cofestory-remote-url";
 pub const THEME_STORAGE_KEY: &str = "color-scheme";
 pub const DEFAULT_SCORE_SYSTEM_STORAGE_KEY: &str = "cofestory-default-score-system";
@@ -20,27 +21,25 @@ pub const DEFAULT_SCORE_SYSTEM_STORAGE_KEY: &str = "cofestory-default-score-syst
 #[derive(Serialize)]
 struct EmptyArgs {}
 
+/// `GET /api/revision` response body.
+#[derive(Deserialize)]
+struct RevisionDto {
+    revision: u64,
+}
+
 /// Runtime transport selected by compile-time feature flag and optional remote NAS override.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ApiMode {
     #[cfg(not(feature = "tauri"))]
     WebRelative,
+    /// Remote NAS override; only the desktop app constructs it.
+    #[cfg_attr(not(feature = "tauri"), allow(dead_code))]
     RemoteHttp(String),
     #[cfg(feature = "tauri")]
     TauriLocal,
 }
 
 impl ApiMode {
-    pub fn label(&self) -> String {
-        match self {
-            #[cfg(not(feature = "tauri"))]
-            Self::WebRelative => "Web Server (HTTP)".to_string(),
-            Self::RemoteHttp(url) => format!("Remote NAS ({url})"),
-            #[cfg(feature = "tauri")]
-            Self::TauriLocal => "Standalone App (Tauri IPC)".to_string(),
-        }
-    }
-
     pub fn file_slug(&self) -> &'static str {
         match self {
             #[cfg(not(feature = "tauri"))]
@@ -65,18 +64,16 @@ impl Default for ApiClient {
 }
 
 impl ApiClient {
-    /// Initializes the client using compile-time feature flags and any persisted remote URL.
+    /// Initializes the client for the compiled transport.
+    ///
+    /// The desktop app honors a persisted remote URL and otherwise uses local IPC. The web build is
+    /// served by the very server it talks to, so it always uses same-origin requests and ignores
+    /// any stale remote URL left in `localStorage`.
     pub fn from_stored_config() -> Self {
-        if let Some(url) = read_remote_url() {
-            return Self {
-                mode: ApiMode::RemoteHttp(url),
-            };
-        }
-
         #[cfg(feature = "tauri")]
         {
             Self {
-                mode: ApiMode::TauriLocal,
+                mode: read_remote_url().map_or(ApiMode::TauriLocal, ApiMode::RemoteHttp),
             }
         }
         #[cfg(not(feature = "tauri"))]
@@ -98,6 +95,32 @@ impl ApiClient {
             ApiMode::RemoteHttp(base) => http_get(&join_url(base, "/api/health")).await,
             #[cfg(feature = "tauri")]
             ApiMode::TauriLocal => tauri_invoke("health_check", &EmptyArgs {}).await,
+        }
+    }
+
+    /// Monotonic DB revision, bumped on every data change including external (MCP/sync) writes.
+    pub async fn get_db_revision(&self) -> Result<u64, String> {
+        match &self.mode {
+            #[cfg(not(feature = "tauri"))]
+            ApiMode::WebRelative => http_get::<RevisionDto>("/api/revision")
+                .await
+                .map(|dto| dto.revision),
+            ApiMode::RemoteHttp(base) => http_get::<RevisionDto>(&join_url(base, "/api/revision"))
+                .await
+                .map(|dto| dto.revision),
+            #[cfg(feature = "tauri")]
+            ApiMode::TauriLocal => tauri_invoke("get_db_revision", &EmptyArgs {}).await,
+        }
+    }
+
+    /// Server-Sent Events URL for revision changes, or `None` when the transport is local IPC.
+    pub fn events_url(&self) -> Option<String> {
+        match &self.mode {
+            #[cfg(not(feature = "tauri"))]
+            ApiMode::WebRelative => Some("/api/events".to_string()),
+            ApiMode::RemoteHttp(base) => Some(join_url(base, "/api/events")),
+            #[cfg(feature = "tauri")]
+            ApiMode::TauriLocal => None,
         }
     }
 
@@ -927,6 +950,7 @@ fn local_storage() -> Option<web_sys::Storage> {
     web_sys::window()?.local_storage().ok().flatten()
 }
 
+#[cfg(feature = "tauri")]
 pub fn read_remote_url() -> Option<String> {
     #[cfg(target_arch = "wasm32")]
     {
@@ -941,24 +965,6 @@ pub fn read_remote_url() -> Option<String> {
     #[cfg(not(target_arch = "wasm32"))]
     {
         None
-    }
-}
-
-pub fn write_remote_url(url: &str) {
-    #[cfg(target_arch = "wasm32")]
-    {
-        if let Some(storage) = local_storage() {
-            let trimmed = url.trim().trim_end_matches('/');
-            if trimmed.is_empty() {
-                let _ = storage.remove_item(REMOTE_URL_STORAGE_KEY);
-            } else {
-                let _ = storage.set_item(REMOTE_URL_STORAGE_KEY, trimmed);
-            }
-        }
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let _ = url;
     }
 }
 
