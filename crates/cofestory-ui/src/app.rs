@@ -18,11 +18,7 @@ use crate::components::recipes::RecipesView;
 use crate::components::settings::SettingsView;
 use crate::components::tutorial::TutorialModal;
 
-const APP_VERSION_LABEL: &str = "v0.4.4";
-
-/// Widest viewport that uses the mobile layout; keep in sync with `style/main.css`.
-#[cfg(target_arch = "wasm32")]
-const MOBILE_MAX_WIDTH_PX: f64 = 820.0;
+const APP_VERSION_LABEL: &str = concat!("v", env!("CARGO_PKG_VERSION"));
 
 /// How often the DB revision is polled in case SSE is buffered, dropped, or unavailable.
 #[cfg(target_arch = "wasm32")]
@@ -163,19 +159,9 @@ impl NavSection {
     }
 }
 
-/// Mobile viewports land on the home dashboard; desktop opens the recipe list.
+/// Every viewport lands on the home dashboard.
 fn initial_tab() -> Tab {
-    #[cfg(target_arch = "wasm32")]
-    {
-        let is_mobile = web_sys::window()
-            .and_then(|w| w.inner_width().ok())
-            .and_then(|v| v.as_f64())
-            .is_some_and(|w| w <= MOBILE_MAX_WIDTH_PX);
-        if is_mobile {
-            return Tab::Home;
-        }
-    }
-    Tab::Recipes
+    Tab::Home
 }
 
 /// Stores a fetched value, notifying subscribers only when it changed so that background

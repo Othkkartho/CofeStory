@@ -5187,3 +5187,141 @@ dialog.confirm-dialog.manual-dialog {
     transition: none;
   }
 }
+
+/* =========================================================
+   v0.4.5: Recipe filters, inline field headers & pour options
+   ========================================================= */
+
+/* The tip button must not make this label row taller than a bare `.field > label`. */
+.field > .label-with-tip > .info-tip-wrap {
+  margin-block: -4px;
+}
+
+.field-header-inline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.65rem;
+}
+
+/* --- Recipe list filters --- */
+.recipe-filter-bar {
+  flex-flow: column nowrap;
+  align-items: stretch;
+}
+
+.recipe-filter-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  align-items: flex-end;
+  min-width: 0;
+}
+
+.recipe-filter-row > .field {
+  flex: 1 1 200px;
+}
+
+.recipe-filter-row > .recipe-style-field {
+  flex: 0 0 auto;
+}
+
+.recipe-filter-row select {
+  min-width: 0;
+}
+
+.recipe-filter-reset {
+  flex: 0 0 auto;
+  min-height: 48px;
+}
+
+/* --- Pour step options --- */
+.pour-extra-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  align-items: flex-start;
+}
+
+.pour-extra-row > .pour-extra-field-flow {
+  flex: 0 0 150px;
+  min-width: 130px;
+}
+
+.pour-extra-row > .pour-extra-field-method {
+  flex: 0 0 160px;
+  min-width: 140px;
+}
+
+.pour-extra-row > .pour-agitate-field {
+  flex: 1 1 200px;
+  min-width: 180px;
+}
+
+/* Every label in the row shares one line box, so the controls below start at the same height. */
+.pour-extra-row > .field > label,
+.checkbox-inline.checkbox-label-compact {
+  min-height: 1.4em;
+  padding: 0;
+  font-size: 0.85rem;
+  font-weight: 700;
+  line-height: 1.4;
+}
+
+.checkbox-inline.checkbox-label-compact {
+  align-self: flex-start;
+  gap: 0.4rem;
+}
+
+.checkbox-inline input[type="checkbox"].checkbox-custom-sm {
+  --checkbox-size: 1em;
+  --checkbox-icon-size: 0.7em;
+
+  width: 1em;
+  height: 1em;
+  min-width: 1em;
+  min-height: 1em;
+  border-width: 1.5px;
+  border-radius: 0.22rem;
+  /* Form controls do not inherit font size, which `em` depends on here. */
+  font-size: inherit;
+}
+
+.pour-extra-row input:not([type="checkbox"]),
+.pour-extra-row select {
+  height: 44px;
+  min-height: 44px;
+  padding-block: 0.4rem;
+}
+
+@media (pointer: coarse) {
+  .recipe-filter-row .time-mode-toggle,
+  .recipe-filter-reset {
+    min-height: 52px;
+  }
+}
+
+@media (max-width: 820px) {
+  .recipe-filter-row {
+    flex-flow: column nowrap;
+    align-items: stretch;
+  }
+
+  .recipe-filter-row > .field,
+  .recipe-filter-row > .recipe-style-field {
+    flex: 0 0 auto;
+  }
+
+  .recipe-filter-row .time-mode-btn {
+    flex: 1 1 0;
+  }
+
+  .pour-extra-row > .field {
+    flex: 1 1 calc(50% - 0.375rem);
+    min-width: 120px;
+  }
+
+  .pour-extra-row > .pour-agitate-field {
+    flex-basis: 100%;
+  }
+}

@@ -5,6 +5,25 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.5] - 2027-01-01
+
+### Added
+- **Recipe Dripper Filters (`레시피`)**: added **드리퍼** and **드리퍼 종류** (`콘`, `플랫바텀`, `하이브리드`, `스위치`) filters, persisted in `RecipeFilterState`. The type comes from the registered equipment shape, falling back to the dripper name.
+- **Hangul Choseong (초성) Search**: recipe search now matches multiple tokens LIKE-style in any order and supports initial consonants (e.g., `ㅋㄹㄹㅁㅌ` finds `클라리멘토`), via `cofestory-core::search`.
+
+### Changed
+- **Default Screen**: the app now opens on **홈 (Home)** on both desktop and mobile.
+- **Bean Selector Order**: bean dropdowns default to `archive_number DESC`, then `created_at DESC` (`sort_beans_for_picker`); unnumbered beans come last.
+- **Grinder Detail Modal (`기물 관리`)**: removed the calibration anchor chips below the slider.
+- **Version Label**: `APP_VERSION_LABEL` is now derived from `CARGO_PKG_VERSION`.
+- **Server-Only Releases**: the release workflow now builds and publishes only `cofestory-server` binaries (Linux musl, Windows x86_64, macOS Universal). The desktop Tauri app build job was removed.
+
+### Fixed
+- **Recipe Form Alignment (`레시피`)**:
+  - Moved the filter compatibility hint into a `!` `InfoTip`.
+  - Placed the `총 추출 시간 (선택)` mode toggle right beside its label.
+  - Moved `교반 진행` in pour steps to the label row with a font-sized checkbox, and unified input heights.
+
 ## [0.4.4] - 2027-01-01
 
 ### Added
