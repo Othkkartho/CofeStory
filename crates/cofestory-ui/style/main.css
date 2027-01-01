@@ -4653,34 +4653,109 @@ body {
   white-space: nowrap;
 }
 
-/* --- Tutorial dialog --- */
-dialog.confirm-dialog.tutorial-dialog {
-  width: min(calc(100vw - 2rem), 520px);
-  max-width: none;
-  max-height: calc(100vh - 2rem);
-  max-height: calc(100dvh - 2rem);
-  overflow-y: auto;
+/* --- Tutorial tour (spotlight + speech bubble) --- */
+.tour-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  pointer-events: none;
 }
 
-dialog.confirm-dialog.tutorial-dialog[open] {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  grid-template-areas:
-    "counter counter"
-    "body body"
-    "dots dots"
-    "skip actions";
-  gap: 1rem;
+.tour-blocker {
+  position: fixed;
+  inset: 0;
+  pointer-events: auto;
+  background: transparent;
 }
 
-/* Lets the skip button sit in the footer row although it is marked up in the head. */
+.tour-blocker.tour-backdrop {
+  background: rgba(20, 14, 10, 0.56);
+}
+
+/* The oversized shadow dims everything except the highlighted control. */
+.tour-spotlight {
+  position: fixed;
+  border: 2px solid var(--brand);
+  border-radius: 0.75rem;
+  box-shadow:
+    0 0 0 4px color-mix(in srgb, var(--brand) 32%, transparent),
+    0 0 0 9999px rgba(20, 14, 10, 0.56);
+  pointer-events: none;
+  transition: left 0.22s ease, top 0.22s ease, width 0.22s ease, height 0.22s ease;
+}
+
+.tour-bubble {
+  position: fixed;
+  z-index: 92;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  width: min(336px, calc(100vw - 24px));
+  padding: 1.05rem 1.15rem;
+  border: 1.5px solid var(--border-strong);
+  border-radius: 0.95rem;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.28);
+  pointer-events: auto;
+  transition: left 0.22s ease, top 0.22s ease;
+}
+
+.tour-bubble:focus {
+  outline: none;
+}
+
+.tour-bubble[data-placement="center"] {
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+}
+
+.tour-arrow {
+  position: absolute;
+  width: 14px;
+  height: 14px;
+  border: 0 solid var(--border-strong);
+  background: var(--bg-surface);
+  pointer-events: none;
+}
+
+.tour-bubble[data-placement="right"] > .tour-arrow {
+  left: -8px;
+  top: var(--arrow-pos, 50%);
+  border-left-width: 1.5px;
+  border-bottom-width: 1.5px;
+  transform: translateY(-50%) rotate(45deg);
+}
+
+.tour-bubble[data-placement="top"] > .tour-arrow {
+  bottom: -8px;
+  left: var(--arrow-pos, 50%);
+  border-right-width: 1.5px;
+  border-bottom-width: 1.5px;
+  transform: translateX(-50%) rotate(45deg);
+}
+
+.tour-bubble[data-placement="bottom"] > .tour-arrow {
+  top: -8px;
+  left: var(--arrow-pos, 50%);
+  border-left-width: 1.5px;
+  border-top-width: 1.5px;
+  transform: translateX(-50%) rotate(45deg);
+}
+
+.tour-bubble[data-placement="center"] > .tour-arrow {
+  display: none;
+}
+
 .tutorial-head {
-  display: contents;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
 }
 
 .tutorial-counter {
-  grid-area: counter;
-  justify-self: start;
   padding: 0.2rem 0.7rem;
   border-radius: 999px;
   background: var(--bg-surface-alt);
@@ -4691,8 +4766,6 @@ dialog.confirm-dialog.tutorial-dialog[open] {
 }
 
 .tutorial-head > .btn {
-  grid-area: skip;
-  justify-self: start;
   min-height: 40px;
   border-color: transparent;
   background: transparent;
@@ -4705,35 +4778,25 @@ dialog.confirm-dialog.tutorial-dialog[open] {
 }
 
 .tutorial-body {
-  grid-area: body;
-  min-height: 11.5rem;
   word-break: keep-all;
   overflow-wrap: anywhere;
 }
 
-dialog.confirm-dialog.tutorial-dialog h1 {
-  font-size: 1.35rem;
+.tutorial-body h2 {
+  margin: 0;
+  font-size: 1.1rem;
   font-weight: 800;
   line-height: 1.35;
   letter-spacing: -0.02em;
 }
 
-.tutorial-points {
-  display: flex;
-  flex-direction: column;
-  gap: 0.55rem;
-  margin: 0.85rem 0 0;
-  padding-inline-start: 1.2rem;
+.tutorial-body p {
+  margin: 0.45rem 0 0;
+  font-size: 0.92rem;
   line-height: 1.6;
 }
 
-.tutorial-points li::marker,
-.manual-topic li::marker {
-  color: var(--brand);
-}
-
 .tutorial-dots {
-  grid-area: dots;
   display: flex;
   justify-content: center;
   gap: 0.15rem;
@@ -4770,7 +4833,6 @@ dialog.confirm-dialog.tutorial-dialog h1 {
 }
 
 .tutorial-actions {
-  grid-area: actions;
   margin-block-start: 0;
 }
 
@@ -4869,6 +4931,10 @@ dialog.confirm-dialog.manual-dialog {
   margin: 0 0 0.45rem;
   font-size: 1rem;
   font-weight: 700;
+}
+
+.manual-topic li::marker {
+  color: var(--brand);
 }
 
 .manual-topic ul {
@@ -5073,7 +5139,6 @@ dialog.confirm-dialog.manual-dialog {
     font-size: 1.5rem;
   }
 
-  dialog.confirm-dialog.tutorial-dialog,
   dialog.confirm-dialog.manual-dialog {
     padding: 1.15rem;
   }
@@ -5116,7 +5181,9 @@ dialog.confirm-dialog.manual-dialog {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .tutorial-dot::before {
+  .tutorial-dot::before,
+  .tour-spotlight,
+  .tour-bubble {
     transition: none;
   }
 }

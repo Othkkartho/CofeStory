@@ -110,6 +110,17 @@ enum NavSection {
 }
 
 impl NavSection {
+    /// `data-tour` value the tutorial uses to find the section's bottom-nav button.
+    const fn mobile_tour_anchor(self) -> Option<&'static str> {
+        match self {
+            Self::Home => None,
+            Self::Brewing => Some("mobile-nav-brewing"),
+            Self::Manage => Some("mobile-nav-manage"),
+            Self::Util => Some("mobile-nav-util"),
+            Self::Settings => Some("mobile-nav-settings"),
+        }
+    }
+
     const fn all() -> [Self; 5] {
         [
             Self::Home,
@@ -555,6 +566,7 @@ pub fn App() -> impl IntoView {
                                 class=move || if active_tab.get().is_brewing() { "nav-btn nav-parent-btn has-active" } else { "nav-btn nav-parent-btn" }
                                 aria-expanded=move || if brewing_expanded.get() { "true" } else { "false" }
                                 aria-controls="nav-group-brewing"
+                                data-tour="nav-brewing"
                                 on:click=move |_| {
                                     brewing_expanded.update(|open| *open = !*open);
                                 }
@@ -592,6 +604,7 @@ pub fn App() -> impl IntoView {
                                 class=move || if active_tab.get().is_manage() { "nav-btn nav-parent-btn has-active" } else { "nav-btn nav-parent-btn" }
                                 aria-expanded=move || if manage_expanded.get() { "true" } else { "false" }
                                 aria-controls="nav-group-manage"
+                                data-tour="nav-manage"
                                 on:click=move |_| {
                                     manage_expanded.update(|open| *open = !*open);
                                 }
@@ -632,6 +645,7 @@ pub fn App() -> impl IntoView {
                                 class=move || if active_tab.get().is_util() { "nav-btn nav-parent-btn has-active" } else { "nav-btn nav-parent-btn" }
                                 aria-expanded=move || if util_expanded.get() { "true" } else { "false" }
                                 aria-controls="nav-group-util"
+                                data-tour="nav-util"
                                 on:click=move |_| {
                                     util_expanded.update(|open| *open = !*open);
                                 }
@@ -668,6 +682,7 @@ pub fn App() -> impl IntoView {
                                 type="button"
                                 class=move || if active_tab.get() == Tab::Settings { "nav-btn active" } else { "nav-btn" }
                                 aria-current=move || if active_tab.get() == Tab::Settings { Some("page") } else { None }
+                                data-tour="nav-settings"
                                 on:click=move |_| switch_tab(Tab::Settings)
                             >
                                 <span aria-hidden="true">{Tab::Settings.icon()}</span>
@@ -684,7 +699,12 @@ pub fn App() -> impl IntoView {
                         <span>{move || format!("기물 {}", equipment_count.get())}</span>
                         <span>{move || format!("원두 {}", active_beans_count.get())}</span>
                     </div>
-                    <button type="button" class="btn btn-sm" on:click=move |_| on_open_manual.run(())>
+                    <button
+                        type="button"
+                        class="btn btn-sm"
+                        data-tour="help-btn"
+                        on:click=move |_| on_open_manual.run(())
+                    >
                         "도움말 (?)"
                     </button>
                     <span class="sidebar-version">{APP_VERSION_LABEL}</span>
@@ -710,6 +730,7 @@ pub fn App() -> impl IntoView {
                         type="button"
                         class="btn help-btn"
                         aria-label="사용 매뉴얼 열기"
+                        data-tour="mobile-help-btn"
                         on:click=move |_| on_open_manual.run(())
                     >
                         "?"
@@ -874,6 +895,7 @@ pub fn App() -> impl IntoView {
                                 type="button"
                                 class=move || if is_active() { "nav-btn active" } else { "nav-btn" }
                                 aria-current=move || is_active().then_some("true")
+                                data-tour=section.mobile_tour_anchor()
                                 on:click=move |_| {
                                     if active_tab.get_untracked().section() != section
                                         && let Some(first) = section.tabs().first()
