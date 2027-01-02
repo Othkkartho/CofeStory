@@ -1,17 +1,39 @@
 # CofeStory
 
+**한국어** | [English](README.en.md)
+
 핸드드립 레시피부터 한 잔의 기록까지 관리하는 홈브루잉 앱입니다. 내 PC나 NAS에서 서버를 실행하고 브라우저로 접속하면 됩니다. 데이터는 내 기기에 저장됩니다.
 
 ## 주요 기능
 
 - **레시피 · 타이머 · 브루잉 노트**: 차수별 푸어와 스위치를 안내하는 2트랙 타이머, TDS/EY 수율 자동 계산
-- **레시피 검색 · 필터**: 여러 단어와 초성(`ㅋㄹㄹㅁㅌ`) 검색, 드리퍼 · 드리퍼 종류 필터
+- **바리에이션 레시피**: 우유, 연유, 토닉워터 등 재료와 넣는 시점(추출 전/후) 기록
+- **타이머 시각 눈금**: 차수별 시작과 완료, 밸브 전환, 목표 시각을 한 축에 표시
+- **레시피 검색 · 필터**: 여러 단어와 초성 검색, 드리퍼 · 드리퍼 종류 필터
 - **원두 `#번호` 아카이빙**: 등록하면 `#1`, `#2`가 자동으로 붙고, 삭제해도 재사용하지 않음. 원두 선택 목록은 최신 번호순
 - **그라인더 캘리브레이션**: 소수점 클릭 ↔ 마이크론 양방향 변환
 - **실시간 자동 갱신**: 다른 기기나 AI가 바꾼 내용을 새로고침 없이 반영
 - **홈 화면**: PC와 모바일 모두 등록 현황과 바로가기가 있는 홈에서 시작, 모바일은 하단 5개 탭 제공
-- **클라우드 동기화**: Google Drive, WebDAV, OneDrive, Dropbox, 로컬 폴더
+- **자체 캘린더 팝오버**: Safari를 포함한 모든 브라우저에서 같은 방식으로 날짜 선택
+- **클라우드 동기화**: Google Drive, OneDrive, Dropbox는 동기화 폴더 또는 API 키로 연결, WebDAV와 로컬 폴더도 지원
 - **AI / MCP 연동**: 앱 내 AI 어시스턴트, Claude Desktop 등 MCP 클라이언트 연결
+
+## 미리보기
+
+| 홈 | 타이머 |
+| :---: | :---: |
+| ![등록 현황과 기능 바로가기가 있는 홈 화면](crates/cofestory-ui/assets/manual/home.png) | ![드립 트랙, 스위치 트랙과 시각 눈금이 있는 브루잉 타이머](crates/cofestory-ui/assets/manual/timer.png) |
+| *등록 현황과 바로가기* | *드립 · 스위치 트랙과 시각 눈금* |
+
+| 레시피 | 브루잉 노트 |
+| :---: | :---: |
+| ![카페오레 바리에이션 레시피 상세 화면](crates/cofestory-ui/assets/manual/recipes.png) | ![TDS, 수율과 레이더 차트가 있는 브루잉 노트 목록](crates/cofestory-ui/assets/manual/notes.png) |
+| *바리에이션 레시피와 추출 단계* | *TDS, 수율과 맛 차트* |
+
+| 원두 관리 | 모바일 |
+| :---: | :---: |
+| ![번호가 붙은 원두 카드 목록](crates/cofestory-ui/assets/manual/beans.png) | <img src="crates/cofestory-ui/assets/manual/mobile-home.png" alt="하단 5개 탭이 있는 모바일 홈 화면" width="180" /> |
+| *자동으로 번호가 붙는 원두* | *하단 5개 탭이 있는 모바일 홈* |
 
 ## 빠른 시작
 
@@ -48,6 +70,7 @@ docker compose -f docker/docker-compose.yml up --build -d
 ## 문서
 
 - [사용 매뉴얼](docs/USER_MANUAL.md): 설치, 기능별 사용법, FAQ
+- [User Manual (EN)](docs/USER_MANUAL.en.md): 영문 사용 매뉴얼
 - [소프트웨어 설계서](docs/SW_DESIGN.md): 아키텍처, 데이터 모델, API
 - [변경 이력](CHANGELOG.md) · [기여 가이드](CONTRIBUTING.md)
 
