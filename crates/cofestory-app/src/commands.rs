@@ -5,12 +5,11 @@ use cofestory_core::{
     AiChatRequest, AiChatResponse, AiConfigDto, AiModelsRequest, AiModelsResponse, AiProvider,
     AiRuntimeInfoDto, AiTokenGenerateResponse, Bean, CloudBackendConfig, CreateBeanRequest,
     CreateCuppingNoteRequest, CreateEquipmentRequest, CreateRecipeRequest, CreateRoasteryRequest,
-    CuppingNote, DbImportRequest, DbImportResultDto, EquipmentItem, EquipmentKind,
-    GoogleDriveAuthStatus, HealthStatus, LocalLlmProbeRequest, LocalLlmProbeResponse, NoteFilter,
-    QuotaOverrideRequest, Recipe, Roastery, SaveGoogleCredentialsRequest, SyncOverviewDto,
-    SyncResultDto, SyncSnapshot, UpdateAiConfigRequest, UpdateBeanRequest,
-    UpdateCuppingNoteRequest, UpdateEquipmentRequest, UpdateRecipeRequest, UpdateRoasteryRequest,
-    UpdateSyncSettingsRequest, UserPreferences,
+    CuppingNote, DbImportRequest, DbImportResultDto, DetectedCloudFolders, EquipmentItem,
+    EquipmentKind, HealthStatus, LocalLlmProbeRequest, LocalLlmProbeResponse, NoteFilter,
+    QuotaOverrideRequest, Recipe, Roastery, SyncOverviewDto, SyncResultDto, SyncSnapshot,
+    UpdateAiConfigRequest, UpdateBeanRequest, UpdateCuppingNoteRequest, UpdateEquipmentRequest,
+    UpdateRecipeRequest, UpdateRoasteryRequest, UpdateSyncSettingsRequest, UserPreferences,
 };
 use cofestory_storage::{AiService, SqliteRepository, StorageRepository, SyncManager};
 use tauri::State;
@@ -465,47 +464,62 @@ pub async fn update_sync_settings(
         .map_err(|e| e.to_string())
 }
 
+/// Suggests synced cloud drive folders found on this device.
 #[tauri::command]
-pub async fn save_google_credentials(
-    state: State<'_, AppState>,
-    req: SaveGoogleCredentialsRequest,
-) -> Result<GoogleDriveAuthStatus, String> {
-    state
-        .sync
-        .save_google_credentials(req)
-        .await
-        .map_err(|e| e.to_string())
+pub async fn detect_cloud_sync_folders() -> Result<DetectedCloudFolders, String> {
+    Ok(cofestory_storage::detect_cloud_sync_folders())
 }
 
 #[tauri::command]
-pub async fn delete_google_credentials(
+pub async fn delete_sync_secret(
     state: State<'_, AppState>,
-) -> Result<GoogleDriveAuthStatus, String> {
-    state
-        .sync
-        .delete_google_credentials()
-        .await
-        .map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-pub async fn connect_google_drive(state: State<'_, AppState>) -> Result<SyncOverviewDto, String> {
-    state
-        .sync
-        .connect_google_drive(|url| open::that_detached(url).map_err(|e| e.to_string()))
-        .await
-        .map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-pub async fn disconnect_google_drive(
-    state: State<'_, AppState>,
+    provider: String,
 ) -> Result<SyncOverviewDto, String> {
     state
         .sync
-        .disconnect_google_drive()
+        .delete_provider_secret(&provider)
         .await
         .map_err(|e| e.to_string())
+}
+
+/// Opens a native folder picker and returns the chosen path, or `None` when cancelled.
+#[cfg(desktop)]
+#[tauri::command]
+pub async fn pick_sync_folder(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+) -> Result<Option<String>, String> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.dialog()
+        .file()
+        .set_title("클라우드 동기화 폴더 선택")
+        .set_parent(&window)
+        .pick_folder(move |picked| {
+            let _ = tx.send(picked);
+        });
+
+    let picked = rx
+        .await
+        .map_err(|_| "폴더 선택 대화상자 응답을 받지 못했습니다.".to_string())?;
+    let Some(folder) = picked else {
+        return Ok(None);
+    };
+
+    let path = folder
+        .simplified()
+        .into_path()
+        .map_err(|e| format!("선택한 폴더 경로를 사용할 수 없습니다: {e}"))?;
+    Ok(Some(path.display().to_string()))
+}
+
+/// The dialog plugin has no folder picker on mobile.
+#[cfg(not(desktop))]
+#[tauri::command]
+pub async fn pick_sync_folder(
+    _app: tauri::AppHandle,
+    _window: tauri::WebviewWindow,
+) -> Result<Option<String>, String> {
+    Err("이 기기에서는 폴더 선택을 지원하지 않습니다.".to_string())
 }
 
 #[tauri::command]

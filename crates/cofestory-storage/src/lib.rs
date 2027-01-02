@@ -1,10 +1,9 @@
 //! Storage repository trait, SQLite (`sqlx`) implementation, secure secret vault,
-//! Google Drive `drive.appdata` OAuth client, and OpenDAL cloud sync for CofeStory.
+//! and OpenDAL cloud sync for CofeStory.
 
 pub mod ai_client;
 pub mod ai_tools;
 pub mod error;
-pub mod gdrive;
 pub mod mcp;
 pub mod openapi;
 pub mod repository;
@@ -15,12 +14,6 @@ pub mod sync;
 pub use ai_client::{AiProviderEndpoints, AiService};
 pub use ai_tools::{ToolExecutionOutcome, ToolSpec, cofestory_tool_specs, execute_cofestory_tool};
 pub use error::StorageError;
-pub use gdrive::{
-    APPDATA_SNAPSHOT_NAME, DRIVE_APPDATA_SCOPE, GoogleOAuthEndpoints, build_google_auth_status,
-    connect_google_drive_loopback, delete_google_credentials, disconnect_google_tokens,
-    ensure_valid_access_token, load_google_credentials, save_google_credentials,
-    sync_google_drive_appdata,
-};
 pub use mcp::{
     MCP_PROTOCOL_VERSION_LATEST, MCP_PROTOCOL_VERSION_LEGACY, McpDispatchResult,
     handle_mcp_request, run_mcp_stdio,
@@ -30,18 +23,20 @@ pub use repository::StorageRepository;
 pub use secrets::{
     EncryptedFileSecretStore, KEY_AI_ANTHROPIC_KEY, KEY_AI_GEMINI_KEY, KEY_AI_LOCAL_LLM_KEY,
     KEY_AI_OPENAI_KEY, KEY_AI_REMOTE_API_TOKEN, MemorySecretStore, PlatformSecretStore,
-    SecretStore, mask_client_id,
+    SecretStore,
 };
 pub use sqlite::SqliteRepository;
-pub use sync::{CloudSyncService, SNAPSHOT_PATH, SyncManager, today_local_date_str};
+pub use sync::{
+    CloudSyncService, SNAPSHOT_PATH, SyncManager, detect_cloud_sync_folders, today_local_date_str,
+};
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use cofestory_core::{
-        BrewStyle, CloudBackendConfig, CreateBeanRequest, CreateCuppingNoteRequest,
+        AdditiveTiming, BrewStyle, CloudBackendConfig, CreateBeanRequest, CreateCuppingNoteRequest,
         CreateRecipeRequest, CuppingScores, EquipmentKind, GrindSpec, NoteFilter, PourStep,
-        RoastLevel, SwitchState, UpdateRecipeRequest,
+        RecipeAdditive, RecipeCategory, RoastLevel, SwitchState, UpdateRecipeRequest,
     };
 
     fn simple_pour(step_order: u8, water_g: f64, interval_sec: u32) -> PourStep {
@@ -66,6 +61,8 @@ mod tests {
             dripper: "Hario Switch".to_string(),
             filter: Some("Cafec Abaca".to_string()),
             brew_style: BrewStyle::Hot,
+            recipe_category: RecipeCategory::Filter,
+            additives: Vec::new(),
             ice_g: None,
             is_switch_dripper: true,
             grind: GrindSpec {
@@ -162,6 +159,8 @@ mod tests {
                     dripper: "Hario Switch".to_string(),
                     filter: None,
                     brew_style: BrewStyle::Iced,
+                    recipe_category: RecipeCategory::Filter,
+                    additives: Vec::new(),
                     ice_g: Some(100.0),
                     is_switch_dripper: true,
                     grind: recipe.grind.clone(),
@@ -547,8 +546,8 @@ mod tests {
         let store = EncryptedFileSecretStore::new(temp_dir.path());
         let secret_val = "test-vault-secret-value-987654321";
 
-        store.set("google_client_secret", secret_val).unwrap();
-        let loaded = store.get("google_client_secret").unwrap().unwrap();
+        store.set("google_drive_api_key", secret_val).unwrap();
+        let loaded = store.get("google_drive_api_key").unwrap().unwrap();
         assert_eq!(loaded.as_str(), secret_val);
 
         // Verify encrypted vault on disk never contains plaintext secret
@@ -556,218 +555,227 @@ mod tests {
         let vault_text = String::from_utf8_lossy(&vault_bytes);
         assert!(!vault_text.contains(secret_val));
 
-        store.delete("google_client_secret").unwrap();
-        assert!(store.get("google_client_secret").unwrap().is_none());
+        store.delete("google_drive_api_key").unwrap();
+        assert!(store.get("google_drive_api_key").unwrap().is_none());
+    }
+
+    fn cloud_config(provider: &str, mode: &str, root: &str, api_key: &str) -> CloudBackendConfig {
+        serde_json::from_value(serde_json::json!({
+            "provider": provider, "mode": mode, "root": root, "api_key": api_key
+        }))
+        .unwrap()
+    }
+
+    fn sync_manager(
+        repo: SqliteRepository,
+    ) -> (
+        std::sync::Arc<SqliteRepository>,
+        std::sync::Arc<MemorySecretStore>,
+        SyncManager,
+    ) {
+        let repo = std::sync::Arc::new(repo);
+        let secrets = std::sync::Arc::new(MemorySecretStore::new());
+        let manager = SyncManager::new(std::sync::Arc::clone(&repo), secrets.clone());
+        (repo, secrets, manager)
     }
 
     #[tokio::test]
-    async fn google_drive_loopback_oauth_pkce_refresh_and_appdata_sync() {
-        use std::sync::{Arc, Mutex};
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        use tokio::net::TcpListener;
+    async fn synced_folder_bidirectional_lww_sync_for_every_cloud_drive() {
+        for provider in ["google_drive", "one_drive", "dropbox"] {
+            let dir = tempfile::tempdir().unwrap();
+            // The folder does not exist yet and the path carries stray whitespace.
+            let folder = dir.path().join("My Drive").join("CofeStory");
+            let root = format!(" {} ", folder.display());
+            let config = cloud_config(provider, "synced_folder", &root, "ignored-key");
 
-        let mock_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let mock_port = mock_listener.local_addr().unwrap().port();
-        let base_url = format!("http://127.0.0.1:{mock_port}");
+            let (repo_a, secrets_a, a) =
+                sync_manager(SqliteRepository::connect_in_memory().await.unwrap());
+            let (repo_b, _, b) = sync_manager(SqliteRepository::connect_in_memory().await.unwrap());
 
-        let observed_requests: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
-        let stored_file: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
-        let obs_clone = Arc::clone(&observed_requests);
-        let file_clone = Arc::clone(&stored_file);
+            let recipe = repo_a
+                .create_recipe(sample_recipe_req("From A"))
+                .await
+                .unwrap();
+            a.sync_with_config(&config).await.unwrap();
+            assert!(folder.join(SNAPSHOT_PATH).is_file(), "{provider}");
 
-        let server_task = tokio::spawn(async move {
-            for _ in 0..10 {
-                let Ok((mut stream, _)) = mock_listener.accept().await else {
-                    break;
-                };
-                let mut buf = vec![0u8; 65536];
-                let mut total = 0usize;
-                let mut expected_len: Option<usize> = None;
-                let mut header_end: Option<usize> = None;
-                loop {
-                    let n = stream.read(&mut buf[total..]).await.unwrap_or(0);
-                    if n == 0 {
-                        break;
-                    }
-                    total += n;
-                    if header_end.is_none()
-                        && let Some(pos) = buf[..total].windows(4).position(|w| w == b"\r\n\r\n")
-                    {
-                        header_end = Some(pos + 4);
-                        let hdr = String::from_utf8_lossy(&buf[..pos]);
-                        for line in hdr.lines() {
-                            if let Some((k, v)) = line.split_once(':')
-                                && k.eq_ignore_ascii_case("content-length")
-                            {
-                                expected_len = v.trim().parse::<usize>().ok();
-                            }
-                        }
-                    }
-                    if let (Some(he), Some(cl)) = (header_end, expected_len) {
-                        if total >= he + cl {
-                            break;
-                        }
-                    } else if header_end.is_some() && expected_len.is_none() {
-                        break;
-                    }
-                }
+            b.sync_with_config(&config).await.unwrap();
+            assert_eq!(repo_b.get_recipe(recipe.id).await.unwrap(), recipe);
+            repo_b.delete_recipe(recipe.id).await.unwrap();
+            repo_b
+                .create_recipe(sample_recipe_req("From B"))
+                .await
+                .unwrap();
+            // Both devices now use the persisted configuration.
+            b.sync_configured().await.unwrap();
+            a.sync_configured().await.unwrap();
+            let names: Vec<String> = repo_a
+                .list_recipes()
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|r| r.name)
+                .collect();
+            assert_eq!(names, ["From B"], "{provider}");
 
-                let req_str = String::from_utf8_lossy(&buf[..total]).to_string();
-                let first_line = req_str.lines().next().unwrap_or("").to_string();
-                let body = header_end.map(|he| &req_str[he..]).unwrap_or("");
-                obs_clone
-                    .lock()
+            // Synced folders never persist an API key anywhere.
+            let overview = a.overview().await.unwrap();
+            assert_eq!(overview.settings.active_provider.as_deref(), Some(provider));
+            let json = overview.settings.backend_config_json.unwrap();
+            assert!(json.contains("synced_folder") && !json.contains("ignored-key"));
+            assert!(!overview.secrets.has_google_drive_key);
+            assert!(!overview.secrets.has_one_drive_key);
+            assert!(!overview.secrets.has_dropbox_key);
+            assert!(
+                secrets_a
+                    .get(crate::secrets::KEY_GOOGLE_DRIVE_TOKEN)
                     .unwrap()
-                    .push(format!("{first_line} | {body}"));
+                    .is_none()
+            );
+        }
+    }
 
-                let (status, resp_body) = if first_line.starts_with("POST /token ") {
-                    if body.contains("grant_type=authorization_code") {
-                        assert!(body.contains("code=test_auth_code"));
-                        assert!(body.contains("code_verifier="));
-                        assert!(body.contains("client_secret=mock_secret_xyz"));
-                        (
-                            "200 OK",
-                            r#"{"access_token":"tok_1","refresh_token":"ref_1","expires_in":3600}"#
-                                .to_string(),
-                        )
-                    } else {
-                        assert!(body.contains("grant_type=refresh_token"));
-                        assert!(body.contains("refresh_token=ref_1"));
-                        (
-                            "200 OK",
-                            r#"{"access_token":"tok_2","expires_in":3600}"#.to_string(),
-                        )
-                    }
-                } else if first_line.starts_with("GET /drive/v3/files?") {
-                    assert!(first_line.contains("spaces=appDataFolder"));
-                    if file_clone.lock().unwrap().is_some() {
-                        (
-                            "200 OK",
-                            r#"{"files":[{"id":"file_123","name":"cofestory_snapshot.json"}]}"#
-                                .to_string(),
-                        )
-                    } else {
-                        ("200 OK", r#"{"files":[]}"#.to_string())
-                    }
-                } else if first_line.starts_with("GET /drive/v3/files/file_123?") {
-                    let existing = file_clone.lock().unwrap().clone().unwrap();
-                    ("200 OK", existing)
-                } else if first_line.starts_with("POST /upload/drive/v3/files?") {
-                    assert!(body.contains("appDataFolder"));
-                    assert!(body.contains("cofestory_snapshot.json"));
-                    let json_start = body.find("\"schema_version\"").unwrap();
-                    let obj_start = body[..json_start].rfind('{').unwrap();
-                    let json_end = body[obj_start..].rfind("\r\n--").unwrap() + obj_start;
-                    *file_clone.lock().unwrap() = Some(body[obj_start..json_end].to_string());
-                    ("200 OK", r#"{"id":"file_123"}"#.to_string())
-                } else if first_line.starts_with("PATCH /upload/drive/v3/files/file_123?") {
-                    *file_clone.lock().unwrap() = Some(body.to_string());
-                    ("200 OK", r#"{"id":"file_123"}"#.to_string())
-                } else {
-                    ("404 Not Found", "{}".to_string())
-                };
+    #[tokio::test]
+    async fn api_keys_are_stored_in_vault_kept_when_blank_and_deletable() {
+        let save = |config| cofestory_core::UpdateSyncSettingsRequest {
+            trigger_mode: Some(cofestory_core::SyncTriggerMode::OnExit),
+            backend_config: Some(Some(config)),
+            ..Default::default()
+        };
+        for (provider, secret_key) in [
+            ("google_drive", crate::secrets::KEY_GOOGLE_DRIVE_TOKEN),
+            ("one_drive", crate::secrets::KEY_ONEDRIVE_TOKEN),
+            ("dropbox", crate::secrets::KEY_DROPBOX_TOKEN),
+        ] {
+            let (_, secrets, manager) =
+                sync_manager(SqliteRepository::connect_in_memory().await.unwrap());
+            let stored = || secrets.get(secret_key).unwrap().map(|s| s.to_string());
 
-                let resp = format!(
-                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
-                    resp_body.len()
-                );
-                let _ = stream.write_all(resp.as_bytes()).await;
-            }
+            let overview = manager
+                .update_settings(save(cloud_config(provider, "api_key", "", " tok-123 ")))
+                .await
+                .unwrap();
+            assert_eq!(stored().as_deref(), Some("tok-123"));
+            assert!(
+                !serde_json::to_string(&overview)
+                    .unwrap()
+                    .contains("tok-123")
+            );
+            assert_eq!(
+                (
+                    overview.secrets.has_google_drive_key,
+                    overview.secrets.has_one_drive_key,
+                    overview.secrets.has_dropbox_key,
+                ),
+                (
+                    provider == "google_drive",
+                    provider == "one_drive",
+                    provider == "dropbox",
+                )
+            );
+            assert!(manager.should_sync_on_exit().await);
+
+            // A blank key keeps the stored one.
+            manager
+                .update_settings(save(cloud_config(provider, "api_key", "/coffee", "")))
+                .await
+                .unwrap();
+            assert_eq!(stored().as_deref(), Some("tok-123"));
+
+            manager.delete_provider_secret(provider).await.unwrap();
+            assert_eq!(stored(), None);
+            assert!(!manager.should_sync_on_exit().await);
+            assert!(matches!(
+                manager.sync_configured().await,
+                Err(StorageError::SyncNotConfigured(_))
+            ));
+        }
+    }
+
+    #[tokio::test]
+    async fn unconfigured_sync_and_unknown_provider_are_rejected() {
+        let (_, _, manager) = sync_manager(SqliteRepository::connect_in_memory().await.unwrap());
+        assert!(matches!(
+            manager.sync_configured().await,
+            Err(StorageError::SyncNotConfigured(_))
+        ));
+        assert!(matches!(
+            manager.delete_provider_secret("icloud").await,
+            Err(StorageError::SyncNotConfigured(_))
+        ));
+        for config in [
+            CloudBackendConfig::LocalFs {
+                root: "  ".to_string(),
+            },
+            cloud_config("google_drive", "synced_folder", " ", ""),
+            cloud_config("one_drive", "api_key", "/", " "),
+        ] {
+            assert!(matches!(
+                manager.sync_with_config(&config).await,
+                Err(StorageError::SyncNotConfigured(_))
+            ));
+        }
+        for provider in ["google_drive", "one_drive", "dropbox"] {
+            let config = cloud_config(provider, "api_key", "", "tok");
+            assert!(CloudSyncService::build_operator(&config).is_ok());
+        }
+    }
+
+    /// `sync_with_config` must fill a blank secret from the vault before contacting the remote.
+    #[tokio::test]
+    async fn explicit_sync_reuses_stored_secret_when_left_blank() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 4096];
+            let n = stream.read(&mut buf).await.unwrap();
+            stream
+                .write_all(
+                    b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .await
+                .unwrap();
+            String::from_utf8_lossy(&buf[..n]).to_lowercase()
         });
 
-        let repo = std::sync::Arc::new(SqliteRepository::connect_in_memory().await.unwrap());
-        let secrets = std::sync::Arc::new(MemorySecretStore::new());
-        let endpoints = GoogleOAuthEndpoints {
-            auth_url: "http://127.0.0.1/mock-auth".to_string(),
-            token_url: format!("{base_url}/token"),
-            drive_api_base: format!("{base_url}/drive/v3"),
-            drive_upload_base: format!("{base_url}/upload/drive/v3"),
-            strict_google_auth_host: false,
-        };
-        let manager = SyncManager::new(std::sync::Arc::clone(&repo), secrets.clone(), endpoints);
-
-        let status = manager
-            .save_google_credentials(cofestory_core::SaveGoogleCredentialsRequest {
-                client_id: "test-oauth-client-id.example.invalid".to_string(),
-                client_secret: "mock_secret_xyz".to_string(),
-            })
-            .await
-            .unwrap();
-        assert!(status.configured);
-        assert!(status.has_client_secret);
-        assert!(!status.connected);
-
-        // Run loopback OAuth flow with simulated browser redirect callback
-        let captured_auth_url: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
-        let auth_clone = Arc::clone(&captured_auth_url);
-        let overview = manager
-            .connect_google_drive(move |url| {
-                *auth_clone.lock().unwrap() = Some(url.to_string());
-                let parsed = url::Url::parse(url).unwrap();
-                let params: std::collections::HashMap<_, _> =
-                    parsed.query_pairs().into_owned().collect();
-                assert_eq!(
-                    params.get("scope").map(String::as_str),
-                    Some(DRIVE_APPDATA_SCOPE)
-                );
-                assert_eq!(
-                    params.get("code_challenge_method").map(String::as_str),
-                    Some("S256")
-                );
-                let redirect_uri = params.get("redirect_uri").unwrap().clone();
-                let state = params.get("state").unwrap().clone();
-                std::thread::spawn(move || {
-                    let rt = tokio::runtime::Runtime::new().unwrap();
-                    rt.block_on(async move {
-                        let _ = reqwest::get(format!(
-                            "{redirect_uri}?code=test_auth_code&state={state}"
-                        ))
-                        .await;
-                    });
-                });
-                Ok(())
-            })
-            .await
-            .unwrap();
-        assert!(overview.google_drive.connected);
-
-        // First sync creates snapshot in appDataFolder
-        let _r = repo
-            .create_recipe(sample_recipe_req("Drive Iced"))
-            .await
-            .unwrap();
-        let sync1 = manager
-            .sync_configured_for_date("2026-12-26")
-            .await
-            .unwrap();
-        assert_eq!(
-            sync1.remote_path,
-            format!("appDataFolder/{APPDATA_SNAPSHOT_NAME}")
-        );
-        assert_eq!(sync1.report.recipes_total, 1);
-
-        // Expire access token to verify silent refresh, then run second sync (PATCH update)
+        let (_, secrets, manager) =
+            sync_manager(SqliteRepository::connect_in_memory().await.unwrap());
         secrets
-            .set(
-                crate::secrets::KEY_GOOGLE_TOKEN_EXPIRES_AT,
-                "2020-01-01T00:00:00Z",
-            )
+            .set(crate::secrets::KEY_WEBDAV_PASSWORD, "pass")
             .unwrap();
-        let sync2 = manager
-            .sync_configured_for_date("2026-12-26")
-            .await
-            .unwrap();
-        assert_eq!(sync2.report.recipes_total, 1);
-        assert_eq!(
-            secrets
-                .get(crate::secrets::KEY_GOOGLE_ACCESS_TOKEN)
-                .unwrap()
-                .unwrap()
-                .as_str(),
-            "tok_2"
+        let result = manager
+            .sync_with_config(&CloudBackendConfig::WebDav {
+                endpoint,
+                root: "/".to_string(),
+                username: Some("user".to_string()),
+                password: None,
+            })
+            .await;
+        assert!(matches!(result, Err(StorageError::Cloud(_))));
+        // base64("user:pass"), lowercased.
+        let request = server.await.unwrap();
+        assert!(
+            request.contains("authorization: basic dxnlcjpwyxnz"),
+            "{request}"
         );
+    }
 
-        server_task.abort();
+    #[test]
+    fn detect_cloud_sync_folders_smoke() {
+        let found = detect_cloud_sync_folders();
+        for path in found
+            .google_drive
+            .iter()
+            .chain(&found.one_drive)
+            .chain(&found.dropbox)
+        {
+            let path = std::path::Path::new(path);
+            assert!(path.ends_with("CofeStory"));
+            assert!(path.parent().unwrap().is_dir());
+        }
     }
 
     #[tokio::test]
@@ -806,33 +814,19 @@ mod tests {
 
         let repo = std::sync::Arc::new(SqliteRepository::connect_in_memory().await.unwrap());
         let secrets = std::sync::Arc::new(MemorySecretStore::new());
-        secrets
-            .set(crate::secrets::KEY_GOOGLE_CLIENT_ID, "cid")
+        let manager = SyncManager::new(std::sync::Arc::clone(&repo), secrets);
+        manager
+            .update_settings(cofestory_core::UpdateSyncSettingsRequest {
+                backend_config: Some(Some(CloudBackendConfig::WebDav {
+                    endpoint: base_url,
+                    root: "/".to_string(),
+                    username: None,
+                    password: None,
+                })),
+                ..Default::default()
+            })
+            .await
             .unwrap();
-        secrets
-            .set(crate::secrets::KEY_GOOGLE_CLIENT_SECRET, "csec")
-            .unwrap();
-        secrets
-            .set(crate::secrets::KEY_GOOGLE_REFRESH_TOKEN, "rtok")
-            .unwrap();
-        secrets
-            .set(crate::secrets::KEY_GOOGLE_ACCESS_TOKEN, "atok")
-            .unwrap();
-        secrets
-            .set(
-                crate::secrets::KEY_GOOGLE_TOKEN_EXPIRES_AT,
-                "2099-01-01T00:00:00Z",
-            )
-            .unwrap();
-
-        let endpoints = GoogleOAuthEndpoints {
-            auth_url: "http://127.0.0.1/mock-auth".to_string(),
-            token_url: format!("{base_url}/token"),
-            drive_api_base: format!("{base_url}/drive/v3"),
-            drive_upload_base: format!("{base_url}/upload/drive/v3"),
-            strict_google_auth_host: false,
-        };
-        let manager = SyncManager::new(std::sync::Arc::clone(&repo), secrets, endpoints);
 
         // First call gets HTTP 429 -> QuotaExceeded & pauses today
         let err1 = manager.sync_configured_for_date("2026-12-26").await;
@@ -2244,5 +2238,148 @@ mod tests {
         )
         .await;
         assert_eq!(out.result_json["display_name"], "Ethiopia");
+    }
+
+    fn milk() -> RecipeAdditive {
+        RecipeAdditive {
+            name: "우유".to_string(),
+            amount: 120.0,
+            unit: "ml".to_string(),
+            temp_c: Some(60.0),
+            timing: AdditiveTiming::AfterBrew,
+            note: Some("스팀".to_string()),
+        }
+    }
+
+    #[tokio::test]
+    async fn variation_recipe_crud_and_snapshot_round_trip() {
+        let repo = SqliteRepository::connect_in_memory().await.unwrap();
+        let plain = repo
+            .create_recipe(sample_recipe_req("Plain"))
+            .await
+            .unwrap();
+        assert_eq!(plain.recipe_category, RecipeCategory::Filter);
+
+        let created = repo
+            .create_recipe(CreateRecipeRequest {
+                additives: vec![milk()],
+                ..sample_recipe_req("Latte")
+            })
+            .await
+            .unwrap();
+        assert_eq!(created.recipe_category, RecipeCategory::Variation);
+        assert_eq!(repo.get_recipe(created.id).await.unwrap(), created);
+
+        let mut req: UpdateRecipeRequest =
+            serde_json::from_value(serde_json::to_value(&created).unwrap()).unwrap();
+        req.additives.push(RecipeAdditive {
+            name: "시럽".to_string(),
+            timing: AdditiveTiming::BeforeBrew,
+            temp_c: None,
+            ..milk()
+        });
+        let updated = repo.update_recipe(created.id, req.clone()).await.unwrap();
+        assert_eq!(updated.additives.len(), 2);
+        assert_eq!(repo.get_recipe(created.id).await.unwrap(), updated);
+
+        // LWW sync: insert on a new device, then overwrite the older copy.
+        let dir = tempfile::tempdir().unwrap();
+        let backend = CloudBackendConfig::LocalFs {
+            root: dir.path().to_string_lossy().to_string(),
+        };
+        let other = SqliteRepository::connect_in_memory().await.unwrap();
+        CloudSyncService::sync(&repo, &backend).await.unwrap();
+        CloudSyncService::sync(&other, &backend).await.unwrap();
+        assert_eq!(other.get_recipe(created.id).await.unwrap(), updated);
+
+        req.additives.clear();
+        req.recipe_category = RecipeCategory::Filter;
+        let reverted = other.update_recipe(created.id, req).await.unwrap();
+        assert!(!reverted.is_variation());
+        CloudSyncService::sync(&other, &backend).await.unwrap();
+        CloudSyncService::sync(&repo, &backend).await.unwrap();
+        assert_eq!(repo.get_recipe(created.id).await.unwrap(), reverted);
+    }
+
+    #[tokio::test]
+    async fn ai_tools_support_recipe_category_and_additives() {
+        let repo = SqliteRepository::connect_in_memory().await.unwrap();
+        repo.create_recipe(sample_recipe_req("Plain"))
+            .await
+            .unwrap();
+        let run = async |tool: &str, args: serde_json::Value| {
+            execute_cofestory_tool(&repo, false, tool, &args).await
+        };
+        let create_args = |additives: serde_json::Value| {
+            serde_json::json!({
+                "name": "Latte", "dripper": "V60", "ref_coffee_g": 15.0,
+                "pours": [{ "water_g": 200.0 }], "additives": additives
+            })
+        };
+
+        let out = run(
+            "create_recipe",
+            create_args(serde_json::json!([
+                { "name": "우유", "amount": 120, "unit": "ml", "temp_c": 60 },
+                { "name": "시럽", "amount": 10, "timing": "before_brew" }
+            ])),
+        )
+        .await;
+        assert!(!out.is_error, "{}", out.summary);
+        assert_eq!(out.result_json["recipe_category"], "variation");
+        assert_eq!(out.result_json["additives"][0]["timing"], "after_brew");
+        assert_eq!(out.result_json["additives"][1]["unit"], "g");
+        let id = out.result_json["id"].clone();
+
+        for (category, name) in [("variation", "Latte"), ("filter", "Plain")] {
+            let out = run(
+                "list_recipes",
+                serde_json::json!({ "recipe_category": category }),
+            )
+            .await;
+            let recipes = out.result_json["recipes"].as_array().unwrap();
+            assert_eq!(recipes.len(), 1);
+            assert_eq!(recipes[0]["name"], name);
+            assert_eq!(recipes[0]["recipe_category"], category);
+            assert!(recipes[0]["additives"].is_array());
+        }
+
+        // Unrelated updates keep the additives; an explicit empty list removes them.
+        let out = run(
+            "update_recipe",
+            serde_json::json!({ "id": id, "memo": "hi" }),
+        )
+        .await;
+        assert_eq!(out.result_json["additives"].as_array().unwrap().len(), 2);
+        let out = run(
+            "update_recipe",
+            serde_json::json!({ "id": id, "recipe_category": "filter", "additives": [] }),
+        )
+        .await;
+        assert_eq!(out.result_json["recipe_category"], "filter");
+        assert_eq!(out.result_json["additives"], serde_json::json!([]));
+
+        for additives in [
+            serde_json::json!([{ "amount": 1 }]),
+            serde_json::json!([{ "name": "우유" }]),
+            serde_json::json!([{ "name": "우유", "amount": 0 }]),
+            serde_json::json!([{ "name": "우유", "amount": 1, "timing": "later" }]),
+            serde_json::json!("우유"),
+        ] {
+            let out = run("create_recipe", create_args(additives.clone())).await;
+            assert!(out.is_error, "{additives}");
+        }
+        let out = run(
+            "list_recipes",
+            serde_json::json!({ "recipe_category": "tea" }),
+        )
+        .await;
+        assert!(out.is_error);
+
+        let spec = build_openapi_spec("https://coffee.example.com", false, true);
+        let props = &spec["paths"]["/api/ai/v1/recipes"]["post"]["requestBody"]["content"]["application/json"]
+            ["schema"]["properties"];
+        assert_eq!(props["recipe_category"]["enum"][1], "variation");
+        assert_eq!(props["additives"]["type"], "array");
     }
 }

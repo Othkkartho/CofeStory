@@ -383,6 +383,9 @@ pub struct RecipeFilterState {
     /// `""` | `"cone"` | `"flat_bottom"` | `"hybrid"` | `"switch"`
     #[serde(default)]
     pub filter_dripper_type: String,
+    /// `""` | `"filter"` | `"variation"`
+    #[serde(default)]
+    pub filter_category: String,
     pub sort_by: RecipeSortBy,
     pub custom_order: Vec<Uuid>,
 }
@@ -637,6 +640,7 @@ mod tests {
         assert_eq!(legacy.filter_style, "hot");
         assert_eq!(legacy.filter_dripper, "");
         assert_eq!(legacy.filter_dripper_type, "");
+        assert_eq!(legacy.filter_category, "");
     }
 
     #[test]

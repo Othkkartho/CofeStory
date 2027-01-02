@@ -1,10 +1,10 @@
 use cofestory_core::{
-    Bean, BeanType, BlendComponent, BrewStyle, CoeScores, CreateBeanRequest,
+    AdditiveTiming, Bean, BeanType, BlendComponent, BrewStyle, CoeScores, CreateBeanRequest,
     CreateCuppingNoteRequest, CreateEquipmentRequest, CreateRecipeRequest, CuppingScores,
     DripperShape, EquipmentKind, FilterShape, GrindSpec, NoteFilter, PourMethod, PourStep, Recipe,
-    RoastLevel, ScoreSystem, SwitchState, UpdateBeanRequest, UpdateCuppingNoteRequest,
-    UpdateEquipmentRequest, UpdateRecipeRequest, WaterRecommendation, WaterRecommendationKind,
-    parse_archive_number_query,
+    RecipeAdditive, RecipeCategory, RoastLevel, ScoreSystem, SwitchState, UpdateBeanRequest,
+    UpdateCuppingNoteRequest, UpdateEquipmentRequest, UpdateRecipeRequest, WaterRecommendation,
+    WaterRecommendationKind, parse_archive_number_query,
 };
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -45,6 +45,21 @@ fn pour_step_schema() -> Value {
             "agitation_note": { "type": "string" },
             "switch_state": { "type": "string", "enum": ["open", "closed"] },
             "switch_open_after_sec": { "type": "integer" }
+        }
+    })
+}
+
+fn additive_schema() -> Value {
+    json!({
+        "type": "object",
+        "required": ["name", "amount"],
+        "properties": {
+            "name": { "type": "string", "description": "Ingredient name, e.g. milk, syrup, tonic water." },
+            "amount": { "type": "number" },
+            "unit": { "type": "string", "description": "Unit of amount such as g or ml (default g)." },
+            "temp_c": { "type": "number" },
+            "timing": { "type": "string", "enum": ["before_brew", "after_brew"], "description": "When to add it (default after_brew)." },
+            "note": { "type": "string" }
         }
     })
 }
@@ -154,7 +169,8 @@ fn all_tool_specs() -> Vec<ToolSpec> {
                 "type": "object",
                 "properties": {
                     "query": { "type": "string", "description": "Optional search keyword (name, dripper, description)." },
-                    "brew_style": { "type": "string", "enum": ["hot", "iced"] }
+                    "brew_style": { "type": "string", "enum": ["hot", "iced"] },
+                    "recipe_category": { "type": "string", "enum": ["filter", "variation"] }
                 }
             }),
         },
@@ -256,6 +272,8 @@ fn all_tool_specs() -> Vec<ToolSpec> {
                     "grinder": { "type": "string" },
                     "filter": { "type": "string" },
                     "brew_style": { "type": "string", "enum": ["hot", "iced"] },
+                    "recipe_category": { "type": "string", "enum": ["filter", "variation"], "description": "Becomes variation automatically when additives are given." },
+                    "additives": { "type": "array", "items": additive_schema() },
                     "ice_g": { "type": "number" },
                     "is_switch_dripper": { "type": "boolean" },
                     "grind_min_setting": { "type": "string" },
@@ -296,6 +314,8 @@ fn all_tool_specs() -> Vec<ToolSpec> {
                     "grinder": { "type": ["string", "null"] },
                     "filter": { "type": ["string", "null"] },
                     "brew_style": { "type": "string", "enum": ["hot", "iced"] },
+                    "recipe_category": { "type": "string", "enum": ["filter", "variation"], "description": "To change a variation back to filter, also pass an empty additives array." },
+                    "additives": { "type": ["array", "null"], "items": additive_schema(), "description": "Replaces the whole additive list; an empty array removes all additives." },
                     "ice_g": { "type": ["number", "null"] },
                     "is_switch_dripper": { "type": "boolean" },
                     "grind_min_setting": { "type": ["string", "null"] },
@@ -590,6 +610,52 @@ fn parse_pours(arr: &[Value]) -> Result<Vec<PourStep>, String> {
     Ok(pours)
 }
 
+fn parse_additives(arr: &[Value]) -> Result<Vec<RecipeAdditive>, String> {
+    arr.iter()
+        .enumerate()
+        .map(|(idx, a)| {
+            let n = idx + 1;
+            let name = opt_str(a, "name")
+                .ok_or_else(|| format!("Additive #{n} is missing required string 'name'."))?;
+            let amount = a
+                .get("amount")
+                .and_then(Value::as_f64)
+                .ok_or_else(|| format!("Additive #{n} is missing required number 'amount'."))?;
+            let timing = match opt_str(a, "timing") {
+                Some(t) => t
+                    .parse::<AdditiveTiming>()
+                    .map_err(|e| format!("Additive #{n}: {e}"))?,
+                None => AdditiveTiming::default(),
+            };
+            Ok(RecipeAdditive {
+                name,
+                amount,
+                // A blank unit is normalized to grams by the domain model.
+                unit: opt_str(a, "unit").unwrap_or_default(),
+                temp_c: a.get("temp_c").and_then(Value::as_f64),
+                timing,
+                note: opt_str(a, "note"),
+            })
+        })
+        .collect()
+}
+
+/// Reads the optional `additives` argument; `null` means an empty list.
+fn arg_additives(args: &Value) -> Result<Option<Vec<RecipeAdditive>>, String> {
+    match args.get("additives") {
+        None => Ok(None),
+        Some(Value::Null) => Ok(Some(Vec::new())),
+        Some(Value::Array(arr)) => parse_additives(arr).map(Some),
+        Some(_) => Err("Field 'additives' must be an array.".to_string()),
+    }
+}
+
+fn arg_recipe_category(args: &Value) -> Result<Option<RecipeCategory>, String> {
+    opt_str(args, "recipe_category")
+        .map(|s| s.parse::<RecipeCategory>().map_err(|e| e.to_string()))
+        .transpose()
+}
+
 fn recipe_detail_json(r: &Recipe) -> Value {
     let mut val = serde_json::to_value(r).unwrap_or_else(|_| json!({}));
     if let Some(obj) = val.as_object_mut() {
@@ -698,11 +764,16 @@ pub async fn execute_cofestory_tool(
 async fn exec_list_recipes(repo: &SqliteRepository, args: &Value) -> ToolExecutionOutcome {
     let query = opt_str(args, "query").map(|s| s.to_lowercase());
     let style_filter = opt_str(args, "brew_style").and_then(|s| s.parse::<BrewStyle>().ok());
+    let category_filter = match arg_recipe_category(args) {
+        Ok(c) => c,
+        Err(e) => return err_outcome("list_recipes", e),
+    };
     match repo.list_recipes().await {
         Ok(list) => {
             let items: Vec<Value> = list
                 .into_iter()
                 .filter(|r| style_filter.is_none_or(|st| r.brew_style == st))
+                .filter(|r| category_filter.is_none_or(|c| r.recipe_category == c))
                 .filter(|r| {
                     query.as_ref().is_none_or(|q| {
                         r.name.to_lowercase().contains(q)
@@ -718,6 +789,8 @@ async fn exec_list_recipes(repo: &SqliteRepository, args: &Value) -> ToolExecuti
                         "name": r.name,
                         "dripper": r.dripper,
                         "brew_style": r.brew_style,
+                        "recipe_category": r.recipe_category,
+                        "additives": r.additives,
                         "ref_coffee_g": r.ref_coffee_g,
                         "ref_total_water_g": r.ref_total_water_g(),
                         "ref_ratio": r.ref_ratio_formatted(),
@@ -976,12 +1049,19 @@ async fn exec_create_recipe(repo: &SqliteRepository, args: &Value) -> ToolExecut
         .unwrap_or(BrewStyle::Hot);
     let water_recommendation = args.get("water_recommendation").and_then(parse_water_rec);
 
+    let (category_arg, additives_arg) = match (arg_recipe_category(args), arg_additives(args)) {
+        (Ok(c), Ok(a)) => (c, a),
+        (Err(e), _) | (_, Err(e)) => return err_outcome("create_recipe", e),
+    };
+
     let req = CreateRecipeRequest {
         name,
         grinder: opt_str(args, "grinder"),
         dripper,
         filter: opt_str(args, "filter"),
         brew_style,
+        recipe_category: category_arg.unwrap_or_default(),
+        additives: additives_arg.unwrap_or_default(),
         ice_g: args.get("ice_g").and_then(Value::as_f64),
         is_switch_dripper: args
             .get("is_switch_dripper")
@@ -1060,12 +1140,19 @@ async fn exec_update_recipe(repo: &SqliteRepository, args: &Value) -> ToolExecut
         Some(v) => parse_water_rec(v).or_else(|| existing.water_recommendation.clone()),
     };
 
+    let (category_arg, additives_arg) = match (arg_recipe_category(args), arg_additives(args)) {
+        (Ok(c), Ok(a)) => (c, a),
+        (Err(e), _) | (_, Err(e)) => return err_outcome("update_recipe", e),
+    };
+
     let req = UpdateRecipeRequest {
         name: opt_str(args, "name").unwrap_or(existing.name),
         grinder: patch_opt_str(args, "grinder", &existing.grinder),
         dripper: opt_str(args, "dripper").unwrap_or(existing.dripper),
         filter: patch_opt_str(args, "filter", &existing.filter),
         brew_style,
+        recipe_category: category_arg.unwrap_or(existing.recipe_category),
+        additives: additives_arg.unwrap_or(existing.additives),
         ice_g: patch_opt_f64(args, "ice_g", existing.ice_g),
         is_switch_dripper: args
             .get("is_switch_dripper")

@@ -11,8 +11,7 @@ use axum::extract::DefaultBodyLimit;
 use axum::http::header::HeaderName;
 use axum::routing::{delete, get, post, put};
 use cofestory_storage::{
-    AiProviderEndpoints, AiService, GoogleOAuthEndpoints, MemorySecretStore, SqliteRepository,
-    SyncManager,
+    AiProviderEndpoints, AiService, MemorySecretStore, SqliteRepository, SyncManager,
 };
 use tower_http::cors::{Any, CorsLayer};
 use tower_http::trace::TraceLayer;
@@ -72,7 +71,6 @@ pub fn build_router(repo: Arc<SqliteRepository>) -> Router {
     let sync = Arc::new(SyncManager::new(
         Arc::clone(&repo),
         Arc::new(MemorySecretStore::new()),
-        GoogleOAuthEndpoints::default(),
     ));
     build_router_with_options(repo, sync, ServerMode::Web)
 }
@@ -206,18 +204,8 @@ pub fn build_router_with_security(
         .route("/api/sync/trigger", post(routes::run_configured_sync))
         .route("/api/sync/overview", get(routes::get_sync_overview))
         .route("/api/sync/settings", put(routes::update_sync_settings))
-        .route(
-            "/api/sync/google/credentials",
-            post(routes::save_google_credentials).delete(routes::delete_google_credentials),
-        )
-        .route(
-            "/api/sync/google/connect",
-            post(routes::connect_google_drive),
-        )
-        .route(
-            "/api/sync/google/disconnect",
-            post(routes::disconnect_google_drive),
-        )
+        .route("/api/sync/cloud-folders", get(routes::detect_cloud_folders))
+        .route("/api/sync/secret", delete(routes::delete_sync_secret))
         .route(
             "/api/sync/quota/override",
             post(routes::approve_quota_override),
@@ -301,9 +289,10 @@ mod tests {
     use axum::body::Body;
     use axum::http::{Request, StatusCode, header};
     use cofestory_core::{
-        Bean, BrewStyle, CloudBackendConfig, CreateBeanRequest, CreateCuppingNoteRequest,
-        CreateRecipeRequest, CuppingNote, CuppingScores, EquipmentItem, GrindSpec, PourStep,
-        Recipe, RoastLevel, SyncResultDto,
+        AdditiveTiming, Bean, BrewStyle, CloudBackendConfig, CloudConnectionMode,
+        CreateBeanRequest, CreateCuppingNoteRequest, CreateRecipeRequest, CuppingNote,
+        CuppingScores, EquipmentItem, GrindSpec, PourStep, Recipe, RecipeAdditive, RecipeCategory,
+        RoastLevel, SyncOverviewDto, SyncResultDto, SyncTriggerMode, UpdateSyncSettingsRequest,
     };
     use http_body_util::BodyExt;
     use tower::ServiceExt;
@@ -356,6 +345,8 @@ mod tests {
             dripper: "Hario V60".to_string(),
             filter: Some("Cafec Abaca".to_string()),
             brew_style: BrewStyle::Hot,
+            recipe_category: RecipeCategory::Filter,
+            additives: Vec::new(),
             ice_g: None,
             is_switch_dripper: false,
             grind: GrindSpec {
@@ -508,92 +499,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn api_sync_settings_and_google_credentials_never_leak_secret() {
-        let app = test_app().await;
-
-        let res = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .uri("/api/sync/overview")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(res.status(), StatusCode::OK);
-        let overview: cofestory_core::SyncOverviewDto = read_json(res).await;
-        assert_eq!(
-            overview.settings.trigger_mode,
-            cofestory_core::SyncTriggerMode::Manual
-        );
-        assert!(!overview.google_drive.configured);
-
-        let update_req = cofestory_core::UpdateSyncSettingsRequest {
-            trigger_mode: Some(cofestory_core::SyncTriggerMode::OnExit),
-            active_provider: None,
-            backend_config: None,
-        };
-        let res = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("PUT")
-                    .uri("/api/sync/settings")
-                    .header(header::CONTENT_TYPE, "application/json")
-                    .body(Body::from(serde_json::to_vec(&update_req).unwrap()))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(res.status(), StatusCode::OK);
-        let updated: cofestory_core::SyncOverviewDto = read_json(res).await;
-        assert_eq!(
-            updated.settings.trigger_mode,
-            cofestory_core::SyncTriggerMode::OnExit
-        );
-
-        let secret = "test-never-leak-secret-placeholder";
-        let cred_req = cofestory_core::SaveGoogleCredentialsRequest {
-            client_id: "test-server-client-id.example.invalid".to_string(),
-            client_secret: secret.to_string(),
-        };
-        let res = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/sync/google/credentials")
-                    .header(header::CONTENT_TYPE, "application/json")
-                    .body(Body::from(serde_json::to_vec(&cred_req).unwrap()))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(res.status(), StatusCode::OK);
-        let raw_bytes = res.into_body().collect().await.unwrap().to_bytes();
-        let raw_str = String::from_utf8_lossy(&raw_bytes);
-        assert!(!raw_str.contains(secret));
-        let status: cofestory_core::GoogleDriveAuthStatus =
-            serde_json::from_slice(&raw_bytes).unwrap();
-        assert!(status.configured);
-        assert!(status.has_client_secret);
-
-        let res = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .uri("/api/sync/overview")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        let raw_bytes = res.into_body().collect().await.unwrap().to_bytes();
-        assert!(!String::from_utf8_lossy(&raw_bytes).contains(secret));
-    }
-
-    #[tokio::test]
     async fn api_db_export_and_import_supports_large_payloads_and_both_modes() {
         let app = test_app().await;
 
@@ -732,7 +637,6 @@ mod tests {
         let sync = Arc::new(SyncManager::new(
             Arc::clone(&repo),
             Arc::new(MemorySecretStore::new()),
-            GoogleOAuthEndpoints::default(),
         ));
         let app = build_router_with_options(repo, sync, ServerMode::Api);
 
@@ -816,11 +720,7 @@ mod tests {
     async fn api_mcp_https_bearer_read_only_and_ai_v1_rest() {
         let repo = Arc::new(SqliteRepository::connect_in_memory().await.unwrap());
         let secrets = Arc::new(MemorySecretStore::new());
-        let sync = Arc::new(SyncManager::new(
-            Arc::clone(&repo),
-            secrets.clone(),
-            GoogleOAuthEndpoints::default(),
-        ));
+        let sync = Arc::new(SyncManager::new(Arc::clone(&repo), secrets.clone()));
         let ai = Arc::new(AiService::new(
             Arc::clone(&repo),
             secrets,
@@ -1092,7 +992,6 @@ mod tests {
         let sync = Arc::new(SyncManager::new(
             Arc::clone(&repo),
             Arc::clone(&secrets) as Arc<dyn cofestory_storage::SecretStore>,
-            cofestory_storage::GoogleOAuthEndpoints::default(),
         ));
         let ai = Arc::new(AiService::new(
             Arc::clone(&repo),
@@ -1382,5 +1281,219 @@ mod tests {
         assert_eq!(read_json::<Vec<Bean>>(res).await, vec![two]);
         let res = get(&app, "/api/ai/v1/beans").await;
         assert_eq!(read_json::<Vec<Bean>>(res).await.len(), 2);
+    }
+
+    async fn send_json(
+        app: &Router,
+        method: &str,
+        uri: &str,
+        body: &impl serde::Serialize,
+    ) -> axum::response::Response {
+        app.clone()
+            .oneshot(
+                Request::builder()
+                    .method(method)
+                    .uri(uri)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(serde_json::to_vec(body).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+    }
+
+    async fn delete_secret(app: &Router, provider: &str) -> axum::response::Response {
+        app.clone()
+            .oneshot(
+                Request::builder()
+                    .method("DELETE")
+                    .uri(format!("/api/sync/secret?provider={provider}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+    }
+
+    fn backend_settings(config: &CloudBackendConfig) -> UpdateSyncSettingsRequest {
+        UpdateSyncSettingsRequest {
+            backend_config: Some(Some(config.clone())),
+            ..UpdateSyncSettingsRequest::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn api_sync_cloud_folders_returns_provider_arrays() {
+        let app = test_app().await;
+
+        let res = get(&app, "/api/sync/cloud-folders").await;
+        assert_eq!(res.status(), StatusCode::OK);
+        let folders: serde_json::Value = read_json(res).await;
+        for provider in ["google_drive", "one_drive", "dropbox"] {
+            let paths = folders[provider].as_array().unwrap();
+            assert!(paths.iter().all(serde_json::Value::is_string), "{provider}");
+        }
+    }
+
+    #[tokio::test]
+    async fn api_sync_settings_update_trigger_mode() {
+        let app = test_app().await;
+
+        let res = get(&app, "/api/sync/overview").await;
+        assert_eq!(res.status(), StatusCode::OK);
+        let overview: SyncOverviewDto = read_json(res).await;
+        assert_eq!(overview.settings.trigger_mode, SyncTriggerMode::Manual);
+
+        let req = UpdateSyncSettingsRequest {
+            trigger_mode: Some(SyncTriggerMode::OnExit),
+            ..UpdateSyncSettingsRequest::default()
+        };
+        let res = send_json(&app, "PUT", "/api/sync/settings", &req).await;
+        assert_eq!(res.status(), StatusCode::OK);
+        let updated: SyncOverviewDto = read_json(res).await;
+        assert_eq!(updated.settings.trigger_mode, SyncTriggerMode::OnExit);
+    }
+
+    #[tokio::test]
+    async fn api_sync_google_drive_synced_folder_end_to_end() {
+        let source = test_app().await;
+        let res = send_json(&source, "POST", "/api/beans", &bean_req("Synced Bean")).await;
+        assert_eq!(res.status(), StatusCode::CREATED);
+        let bean: Bean = read_json(res).await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let config = CloudBackendConfig::GoogleDrive {
+            mode: CloudConnectionMode::SyncedFolder,
+            root: dir.path().to_string_lossy().to_string(),
+            api_key: String::new(),
+        };
+        let res = send_json(
+            &source,
+            "PUT",
+            "/api/sync/settings",
+            &backend_settings(&config),
+        )
+        .await;
+        assert_eq!(res.status(), StatusCode::OK);
+        let overview: SyncOverviewDto = read_json(res).await;
+        assert_eq!(
+            overview.settings.active_provider.as_deref(),
+            Some("google_drive")
+        );
+        assert!(!overview.secrets.has_google_drive_key);
+
+        let res = send_json(&source, "POST", "/api/sync/run", &config).await;
+        assert_eq!(res.status(), StatusCode::OK);
+        let result: SyncResultDto = read_json(res).await;
+        assert_eq!(result.report.beans_total, 1);
+        assert!(dir.path().join(cofestory_storage::SNAPSHOT_PATH).is_file());
+
+        // A second device pulls the data using only its saved settings.
+        let target = test_app().await;
+        let res = send_json(
+            &target,
+            "PUT",
+            "/api/sync/settings",
+            &backend_settings(&config),
+        )
+        .await;
+        assert_eq!(res.status(), StatusCode::OK);
+        let res = send_json(&target, "POST", "/api/sync/trigger", &()).await;
+        assert_eq!(res.status(), StatusCode::OK);
+        let beans: Vec<Bean> = read_json(get(&target, "/api/beans").await).await;
+        assert_eq!(beans.len(), 1);
+        assert_eq!(beans[0].id, bean.id);
+    }
+
+    #[tokio::test]
+    async fn api_sync_api_key_is_stored_without_leaking_and_can_be_deleted() {
+        let app = test_app().await;
+        let secret = "test-never-leak-secret-placeholder";
+        let config = CloudBackendConfig::GoogleDrive {
+            mode: CloudConnectionMode::ApiKey,
+            root: "/CofeStory".to_string(),
+            api_key: secret.to_string(),
+        };
+
+        let res = send_json(
+            &app,
+            "PUT",
+            "/api/sync/settings",
+            &backend_settings(&config),
+        )
+        .await;
+        assert_eq!(res.status(), StatusCode::OK);
+        let updated = res.into_body().collect().await.unwrap().to_bytes();
+        let res = get(&app, "/api/sync/overview").await;
+        assert_eq!(res.status(), StatusCode::OK);
+        let fetched = res.into_body().collect().await.unwrap().to_bytes();
+        for raw in [updated, fetched] {
+            assert!(!String::from_utf8_lossy(&raw).contains(secret));
+            let overview: SyncOverviewDto = serde_json::from_slice(&raw).unwrap();
+            assert!(overview.secrets.has_google_drive_key);
+        }
+
+        let res = delete_secret(&app, "google_drive").await;
+        assert_eq!(res.status(), StatusCode::OK);
+        let cleared: SyncOverviewDto = read_json(res).await;
+        assert!(!cleared.secrets.has_google_drive_key);
+        let overview: SyncOverviewDto = read_json(get(&app, "/api/sync/overview").await).await;
+        assert!(!overview.secrets.has_google_drive_key);
+    }
+
+    #[tokio::test]
+    async fn api_sync_configuration_errors_are_bad_requests() {
+        let app = test_app().await;
+
+        let res = send_json(&app, "POST", "/api/sync/trigger", &()).await;
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+        let res = delete_secret(&app, "unknown").await;
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn api_variation_recipe_round_trip() {
+        let app = test_app().await;
+        let additive = RecipeAdditive {
+            name: "우유".to_string(),
+            amount: 120.0,
+            unit: "ml".to_string(),
+            temp_c: Some(60.0),
+            timing: AdditiveTiming::AfterBrew,
+            note: Some("스팀".to_string()),
+        };
+        let req = CreateRecipeRequest {
+            name: "Cafe au Lait".to_string(),
+            grinder: None,
+            dripper: "Hario V60".to_string(),
+            filter: None,
+            brew_style: BrewStyle::Hot,
+            recipe_category: RecipeCategory::Variation,
+            additives: vec![additive.clone()],
+            ice_g: None,
+            is_switch_dripper: false,
+            grind: GrindSpec::default(),
+            water_temp_min_c: Some(92.0),
+            water_temp_max_c: None,
+            ref_coffee_g: 20.0,
+            ref_yield_g: None,
+            ref_yield_max_g: None,
+            total_time_min_sec: None,
+            total_time_max_sec: None,
+            pours: vec![simple_pour(1, 200.0, 0)],
+            description: None,
+            water_recommendation: None,
+            memo: None,
+        };
+
+        let res = send_json(&app, "POST", "/api/recipes", &req).await;
+        assert_eq!(res.status(), StatusCode::CREATED);
+        let created: Recipe = read_json(res).await;
+        assert_eq!(created.recipe_category, RecipeCategory::Variation);
+        assert_eq!(created.additives, vec![additive]);
+
+        let res = get(&app, &format!("/api/recipes/{}", created.id)).await;
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(read_json::<Recipe>(res).await, created);
     }
 }

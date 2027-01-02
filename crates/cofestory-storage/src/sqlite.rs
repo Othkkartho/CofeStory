@@ -9,10 +9,10 @@ use cofestory_core::{
     CreateEquipmentRequest, CreateRecipeRequest, CreateRoasteryRequest, CuppingNote, CuppingScores,
     DbImportMode, DbImportRequest, DbImportResultDto, DripperShape, EquipmentItem, EquipmentKind,
     FilterShape, GrindSpec, GrinderClickCalibration, NoteFilter, NoteSortBy, PourStep, Recipe,
-    RoastLevel, Roastery, SyncQuotaState, SyncSettings, SyncSnapshot, SyncTriggerMode,
-    UpdateBeanRequest, UpdateCuppingNoteRequest, UpdateEquipmentRequest, UpdateRecipeRequest,
-    UpdateRoasteryRequest, UserPreferences, WaterRecommendation, WaterRecommendationKind,
-    merge_lww,
+    RecipeCategory, RoastLevel, Roastery, SyncQuotaState, SyncSettings, SyncSnapshot,
+    SyncTriggerMode, UpdateBeanRequest, UpdateCuppingNoteRequest, UpdateEquipmentRequest,
+    UpdateRecipeRequest, UpdateRoasteryRequest, UserPreferences, WaterRecommendation,
+    WaterRecommendationKind, merge_lww,
 };
 use sqlx::Row;
 use sqlx::migrate::{Migration, Migrator};
@@ -186,7 +186,7 @@ impl SqliteRepository {
             "SELECT id, name, grinder, dripper, filter, brew_style, ice_g, is_switch_dripper, grind_json, \
                     water_temp_min_c, water_temp_max_c, ref_coffee_g, ref_yield_g, ref_yield_max_g, \
                     total_time_min_sec, total_time_max_sec, pours_json, description, water_rec_kind, water_rec_value, memo, \
-                    created_at, updated_at, is_deleted \
+                    recipe_category, additives_json, created_at, updated_at, is_deleted \
              FROM recipes WHERE id = ?1",
         )
         .bind(id.to_string())
@@ -271,7 +271,7 @@ impl StorageRepository for SqliteRepository {
             "SELECT id, name, grinder, dripper, filter, brew_style, ice_g, is_switch_dripper, grind_json, \
                     water_temp_min_c, water_temp_max_c, ref_coffee_g, ref_yield_g, ref_yield_max_g, \
                     total_time_min_sec, total_time_max_sec, pours_json, description, water_rec_kind, water_rec_value, memo, \
-                    created_at, updated_at, is_deleted \
+                    recipe_category, additives_json, created_at, updated_at, is_deleted \
              FROM recipes \
              WHERE is_deleted = 0 \
              ORDER BY updated_at DESC, name ASC",
@@ -293,6 +293,7 @@ impl StorageRepository for SqliteRepository {
         let recipe = Recipe::from_create_request(req, Utc::now())?;
         let pours_json = serde_json::to_string(&recipe.pours)?;
         let grind_json = serde_json::to_string(&recipe.grind)?;
+        let additives_json = serde_json::to_string(&recipe.additives)?;
 
         sqlx::query(
             "INSERT INTO recipes \
@@ -300,8 +301,8 @@ impl StorageRepository for SqliteRepository {
               water_temp_min_c, water_temp_max_c, ref_coffee_g, ref_yield_g, ref_yield_max_g, \
               total_time_min_sec, total_time_max_sec, pours_json, pour_interval_v2, \
               description, water_rec_kind, water_rec_value, memo, \
-              created_at, updated_at, is_deleted) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, 1, ?18, ?19, ?20, ?21, ?22, ?23, ?24)",
+              created_at, updated_at, is_deleted, recipe_category, additives_json) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, 1, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)",
         )
         .bind(recipe.id.to_string())
         .bind(&recipe.name)
@@ -327,6 +328,8 @@ impl StorageRepository for SqliteRepository {
         .bind(recipe.created_at.to_rfc3339())
         .bind(recipe.updated_at.to_rfc3339())
         .bind(i64::from(recipe.is_deleted))
+        .bind(recipe.recipe_category.as_str())
+        .bind(additives_json)
         .execute(&self.pool)
         .await?;
 
@@ -342,6 +345,7 @@ impl StorageRepository for SqliteRepository {
         recipe.apply_update(req, Utc::now())?;
         let pours_json = serde_json::to_string(&recipe.pours)?;
         let grind_json = serde_json::to_string(&recipe.grind)?;
+        let additives_json = serde_json::to_string(&recipe.additives)?;
 
         sqlx::query(
             "UPDATE recipes \
@@ -350,8 +354,9 @@ impl StorageRepository for SqliteRepository {
                  ref_coffee_g = ?11, ref_yield_g = ?12, ref_yield_max_g = ?13, \
                  total_time_min_sec = ?14, total_time_max_sec = ?15, \
                  pours_json = ?16, pour_interval_v2 = 1, description = ?17, \
-                 water_rec_kind = ?18, water_rec_value = ?19, memo = ?20, updated_at = ?21 \
-             WHERE id = ?22 AND is_deleted = 0",
+                 water_rec_kind = ?18, water_rec_value = ?19, memo = ?20, updated_at = ?21, \
+                 recipe_category = ?22, additives_json = ?23 \
+             WHERE id = ?24 AND is_deleted = 0",
         )
         .bind(&recipe.name)
         .bind(recipe.grinder.as_deref().unwrap_or(""))
@@ -374,6 +379,8 @@ impl StorageRepository for SqliteRepository {
         .bind(recipe.water_recommendation.as_ref().map(|w| w.value.as_str()))
         .bind(&recipe.memo)
         .bind(recipe.updated_at.to_rfc3339())
+        .bind(recipe.recipe_category.as_str())
+        .bind(additives_json)
         .bind(id.to_string())
         .execute(&self.pool)
         .await?;
@@ -1127,7 +1134,7 @@ impl StorageRepository for SqliteRepository {
             "SELECT id, name, grinder, dripper, filter, brew_style, ice_g, is_switch_dripper, grind_json, \
                     water_temp_min_c, water_temp_max_c, ref_coffee_g, ref_yield_g, ref_yield_max_g, \
                     total_time_min_sec, total_time_max_sec, pours_json, description, water_rec_kind, water_rec_value, memo, \
-                    created_at, updated_at, is_deleted \
+                    recipe_category, additives_json, created_at, updated_at, is_deleted \
              FROM recipes ORDER BY created_at ASC",
         )
         .fetch_all(&self.pool)
@@ -1620,6 +1627,15 @@ fn row_to_recipe(row: SqliteRow) -> Result<Recipe, StorageError> {
                 message: err.to_string(),
             })?;
 
+    let recipe_category_str: String = row.try_get("recipe_category")?;
+    let recipe_category = recipe_category_str
+        .parse::<RecipeCategory>()
+        .map_err(|err| StorageError::DataCorruption {
+            field: "recipes.recipe_category",
+            message: err.to_string(),
+        })?;
+    let additives_json: String = row.try_get("additives_json")?;
+
     let water_rec_kind_opt: Option<String> = row.try_get("water_rec_kind")?;
     let water_rec_val_opt: Option<String> = row.try_get("water_rec_value")?;
     let water_recommendation = match (
@@ -1647,6 +1663,8 @@ fn row_to_recipe(row: SqliteRow) -> Result<Recipe, StorageError> {
         dripper: row.try_get("dripper")?,
         filter: row.try_get("filter")?,
         brew_style,
+        recipe_category,
+        additives: serde_json::from_str(&additives_json)?,
         ice_g,
         is_switch_dripper: is_switch_int != 0,
         grind,
@@ -2056,14 +2074,15 @@ async fn upsert_snapshot_in_tx(
     for recipe in &snapshot.recipes {
         let pours_json = serde_json::to_string(&recipe.pours)?;
         let grind_json = serde_json::to_string(&recipe.grind)?;
+        let additives_json = serde_json::to_string(&recipe.additives)?;
         sqlx::query(
             "INSERT INTO recipes \
              (id, name, grinder, dripper, filter, brew_style, ice_g, is_switch_dripper, grind_json, \
               water_temp_min_c, water_temp_max_c, ref_coffee_g, ref_yield_g, ref_yield_max_g, \
               total_time_min_sec, total_time_max_sec, pours_json, pour_interval_v2, \
               description, water_rec_kind, water_rec_value, memo, \
-              created_at, updated_at, is_deleted) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, 1, ?18, ?19, ?20, ?21, ?22, ?23, ?24) \
+              created_at, updated_at, is_deleted, recipe_category, additives_json) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, 1, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26) \
              ON CONFLICT(id) DO UPDATE SET \
                name = excluded.name, \
                grinder = excluded.grinder, \
@@ -2088,7 +2107,9 @@ async fn upsert_snapshot_in_tx(
                memo = excluded.memo, \
                created_at = excluded.created_at, \
                updated_at = excluded.updated_at, \
-               is_deleted = excluded.is_deleted",
+               is_deleted = excluded.is_deleted, \
+               recipe_category = excluded.recipe_category, \
+               additives_json = excluded.additives_json",
         )
         .bind(recipe.id.to_string())
         .bind(&recipe.name)
@@ -2114,6 +2135,8 @@ async fn upsert_snapshot_in_tx(
         .bind(recipe.created_at.to_rfc3339())
         .bind(recipe.updated_at.to_rfc3339())
         .bind(i64::from(recipe.is_deleted))
+        .bind(recipe.recipe_category.as_str())
+        .bind(additives_json)
         .execute(&mut **tx)
         .await?;
     }

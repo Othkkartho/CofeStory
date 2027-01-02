@@ -1,4 +1,6 @@
-use cofestory_core::{BrewPhase, BrewStyle, Recipe, SwitchState, format_duration_mmss};
+use cofestory_core::{
+    BrewPhase, BrewStyle, Recipe, RecipeAdditive, SwitchState, TimerTickKind, format_duration_mmss,
+};
 use leptos::prelude::*;
 use uuid::Uuid;
 
@@ -7,6 +9,67 @@ fn fmt_num(v: f64) -> String {
         format!("{:.0}", v.round())
     } else {
         format!("{v:.1}")
+    }
+}
+
+/// Smallest distance between two axis labels in the same lane, in percent of the axis width.
+const AXIS_LABEL_GAP_PCT: f64 = 11.0;
+/// Track label column and its gap. Matches the desktop `.timer-track-row` grid.
+const TRACK_GUTTER_PX: u32 = 52;
+
+const fn tick_kind_class(kind: TimerTickKind) -> &'static str {
+    match kind {
+        TimerTickKind::Start => "tick-start",
+        TimerTickKind::PourEnd => "tick-pour-end",
+        TimerTickKind::StepStart => "tick-step-start",
+        TimerTickKind::SwitchTransition => "tick-switch",
+        TimerTickKind::End => "tick-end",
+    }
+}
+
+/// Keeps labels at either end of the axis inside the track.
+fn tick_align_class(pct: f64) -> &'static str {
+    if pct <= 4.0 {
+        "align-start"
+    } else if pct >= 96.0 {
+        "align-end"
+    } else {
+        "align-center"
+    }
+}
+
+fn recipe_option_label(recipe: &Recipe) -> String {
+    let style = recipe.brew_style.label_ko();
+    let variation = if recipe.is_variation() {
+        " · 바리에이션"
+    } else {
+        ""
+    };
+    format!("[{style}{variation}] {} — {}", recipe.name, recipe.dripper)
+}
+
+fn formatted_additives(additives: Vec<&RecipeAdditive>) -> Vec<String> {
+    additives.into_iter().map(|a| a.formatted()).collect()
+}
+
+/// Guide entry for additives combined before or after the timed pours.
+fn additive_guide_item(
+    title: &'static str,
+    labels: Vec<String>,
+    class: &'static str,
+) -> impl IntoView {
+    view! {
+        <li class=class>
+            <div class="stack" style="gap: 0.25rem;">
+                <span>{title}</span>
+                <div class="metric-strip">
+                    {labels
+                        .into_iter()
+                        .map(|label| view! { <span class="metric-chip chip-variation">{label}</span> })
+                        .collect_view()}
+                </div>
+            </div>
+        </li>
     }
 }
 
@@ -91,7 +154,14 @@ pub fn BrewTimerView(
                     .flatten()
                     .filter(|&v| v > 0.0);
                 let water_rec = recipe.water_recommendation.as_ref().map(|w| w.formatted());
+                let is_variation = recipe.is_variation();
+                let before_brew = formatted_additives(recipe.before_brew_additives());
+                let after_brew = formatted_additives(recipe.after_brew_additives());
                 let pts = schedule.get();
+                let axis = plan.build_axis_layout(AXIS_LABEL_GAP_PCT);
+                let tracks_style = (axis.recommended_min_width_px > 0).then(|| {
+                    format!("min-width: {}px;", axis.recommended_min_width_px + TRACK_GUTTER_PX)
+                });
                 let total_dur = plan.total_duration_sec.max(1);
                 let elapsed = elapsed_sec.get();
                 let playhead_pct = (f64::from(elapsed.min(total_dur)) / f64::from(total_dur) * 100.0).clamp(0.0, 100.0);
@@ -127,12 +197,7 @@ pub fn BrewTimerView(
                                         .into_iter()
                                         .map(|r| {
                                             let is_selected = r.id == recipe_id;
-                                            let label = format!(
-                                                "[{}] {} — {}",
-                                                r.brew_style.label_ko(),
-                                                r.name,
-                                                r.dripper
-                                            );
+                                            let label = recipe_option_label(&r);
                                             view! {
                                                 <option value=r.id.to_string() selected=is_selected>
                                                     {label}
@@ -151,6 +216,12 @@ pub fn BrewTimerView(
                                 }>
                                     {recipe_style.label_ko()}
                                 </span>
+                                {is_variation.then(|| view! {
+                                    <span class="metric-chip chip-variation">"바리에이션"</span>
+                                })}
+                                {before_brew.iter().map(|label| view! {
+                                    <span class="metric-chip chip-variation">{format!("준비: {label}")}</span>
+                                }).collect_view()}
                                 {recipe_ice_g.map(|ice| view! {
                                     <span class="metric-chip chip-iced">{format!("서버에 얼음 {}g 준비", fmt_num(ice))}</span>
                                 })}
@@ -265,65 +336,36 @@ pub fn BrewTimerView(
                                 })}
 
                                 // Synchronized 2-row timeline driven by the single master clock
-                                <div class="timer-tracks" aria-label="브루잉 진행 타임라인">
-                                    <div class="timer-track-row">
-                                        <span class="timer-track-label">"드립"</span>
-                                        <div class="timer-track-bar">
-                                            {plan.segments.iter().map(|seg| {
-                                                let width_pct = f64::from(seg.duration_sec().max(1)) / f64::from(total_dur) * 100.0;
-                                                let seg_cls = match seg.phase {
-                                                    BrewPhase::Pour => "timer-seg timer-seg-pour",
-                                                    BrewPhase::Wait => "timer-seg timer-seg-wait",
-                                                    BrewPhase::Step => "timer-seg timer-seg-step",
-                                                };
-                                                let title = format!(
-                                                    "{}차 {} ({}~{})",
-                                                    seg.step_order,
-                                                    seg.phase.label_ko(),
-                                                    format_duration_mmss(seg.start_sec),
-                                                    format_duration_mmss(seg.end_sec)
-                                                );
-                                                view! {
-                                                    <span
-                                                        class=seg_cls
-                                                        style=format!("width: {width_pct:.3}%;")
-                                                        title=title
-                                                    ></span>
-                                                }
-                                            }).collect_view()}
-                                            <span
-                                                class="timer-playhead"
-                                                style=format!("left: {playhead_pct:.2}%;")
-                                                aria-hidden="true"
-                                            ></span>
-                                        </div>
-                                    </div>
-
-                                    {plan.is_switch_dripper.then(|| view! {
+                                <div
+                                    class="timer-tracks-scroll"
+                                    role="region"
+                                    tabindex="0"
+                                    aria-label="브루잉 진행 타임라인"
+                                >
+                                    <div class="timer-tracks" style=tracks_style>
                                         <div class="timer-track-row">
-                                            <span class="timer-track-label">"스위치"</span>
+                                            <span class="timer-track-label">"드립"</span>
                                             <div class="timer-track-bar">
-                                                {plan.switch_intervals.iter().map(|iv| {
-                                                    let width_pct = f64::from(iv.duration_sec().max(1)) / f64::from(total_dur) * 100.0;
-                                                    let cls = if iv.state == SwitchState::Closed {
-                                                        "timer-seg timer-seg-sw-closed"
-                                                    } else {
-                                                        "timer-seg timer-seg-sw-open"
+                                                {plan.segments.iter().map(|seg| {
+                                                    let width_pct = f64::from(seg.duration_sec().max(1)) / f64::from(total_dur) * 100.0;
+                                                    let seg_cls = match seg.phase {
+                                                        BrewPhase::Pour => "timer-seg timer-seg-pour",
+                                                        BrewPhase::Wait => "timer-seg timer-seg-wait",
+                                                        BrewPhase::Step => "timer-seg timer-seg-step",
                                                     };
-                                                    let lbl = if iv.state == SwitchState::Closed { "닫힘" } else { "열림" };
                                                     let title = format!(
-                                                        "스위치 {lbl} ({}~{})",
-                                                        format_duration_mmss(iv.start_sec),
-                                                        format_duration_mmss(iv.end_sec)
+                                                        "{}차 {} ({}~{})",
+                                                        seg.step_order,
+                                                        seg.phase.label_ko(),
+                                                        format_duration_mmss(seg.start_sec),
+                                                        format_duration_mmss(seg.end_sec)
                                                     );
                                                     view! {
                                                         <span
-                                                            class=cls
+                                                            class=seg_cls
                                                             style=format!("width: {width_pct:.3}%;")
                                                             title=title
-                                                        >
-                                                            {(width_pct >= 14.0).then_some(lbl)}
-                                                        </span>
+                                                        ></span>
                                                     }
                                                 }).collect_view()}
                                                 <span
@@ -333,10 +375,73 @@ pub fn BrewTimerView(
                                                 ></span>
                                             </div>
                                         </div>
-                                    })}
-                                    <div class="timer-track-axis">
-                                        <span>"00:00"</span>
-                                        <span>{format!("목표 {}", format_duration_mmss(total_dur))}</span>
+
+                                        {plan.is_switch_dripper.then(|| view! {
+                                            <div class="timer-track-row">
+                                                <span class="timer-track-label">"스위치"</span>
+                                                <div class="timer-track-bar">
+                                                    {plan.switch_intervals.iter().map(|iv| {
+                                                        let width_pct = f64::from(iv.duration_sec().max(1)) / f64::from(total_dur) * 100.0;
+                                                        let cls = if iv.state == SwitchState::Closed {
+                                                            "timer-seg timer-seg-sw-closed"
+                                                        } else {
+                                                            "timer-seg timer-seg-sw-open"
+                                                        };
+                                                        let lbl = if iv.state == SwitchState::Closed { "닫힘" } else { "열림" };
+                                                        let title = format!(
+                                                            "스위치 {lbl} ({}~{})",
+                                                            format_duration_mmss(iv.start_sec),
+                                                            format_duration_mmss(iv.end_sec)
+                                                        );
+                                                        view! {
+                                                            <span
+                                                                class=cls
+                                                                style=format!("width: {width_pct:.3}%;")
+                                                                title=title
+                                                            >
+                                                                {(width_pct >= 14.0).then_some(lbl)}
+                                                            </span>
+                                                        }
+                                                    }).collect_view()}
+                                                    <span
+                                                        class="timer-playhead"
+                                                        style=format!("left: {playhead_pct:.2}%;")
+                                                        aria-hidden="true"
+                                                    ></span>
+                                                </div>
+                                            </div>
+                                        })}
+                                        <div class="timer-track-axis-rich">
+                                            <div
+                                                class="timer-axis-rail"
+                                                style=format!("--axis-lanes: {};", axis.lane_count)
+                                                role="list"
+                                                aria-label="타임라인 주요 시점"
+                                            >
+                                                {axis.ticks.into_iter().map(|tick| {
+                                                    let reached = if elapsed >= tick.sec { " reached" } else { "" };
+                                                    let marks = format!("lane-{} {}{reached}", tick.lane, tick_kind_class(tick.kind));
+                                                    let left = format!("left: {:.3}%;", tick.pct);
+                                                    view! {
+                                                        <span
+                                                            class=format!("timer-axis-stem {marks}")
+                                                            style=left.clone()
+                                                            aria-hidden="true"
+                                                        ></span>
+                                                        <span
+                                                            class=format!("timer-axis-label {marks} {}", tick_align_class(tick.pct))
+                                                            style=left
+                                                            role="listitem"
+                                                            title=tick.detail_label.clone()
+                                                            aria-label=tick.detail_label
+                                                        >
+                                                            <span class="timer-axis-time">{tick.time_label}</span>
+                                                            <span class="timer-axis-tag">{tick.short_label}</span>
+                                                        </span>
+                                                    }
+                                                }).collect_view()}
+                                            </div>
+                                        </div>
                                     </div>
                                 </div>
                             </div>
@@ -375,6 +480,11 @@ pub fn BrewTimerView(
                         <div class="card stack">
                             <h2 class="card-title">"차수별 가이드"</h2>
                             <ol class="step-list">
+                                {(!before_brew.is_empty()).then(|| additive_guide_item(
+                                    "준비 · 바리에이션 재료",
+                                    before_brew,
+                                    if elapsed > 0 { "step-item done" } else { "step-item" },
+                                ))}
                                 {pts.clone().into_iter().enumerate().map(|(idx, pt)| {
                                     let total_steps = pts.len();
                                     let step_end = if pt.interval_sec > 0 {
@@ -450,6 +560,11 @@ pub fn BrewTimerView(
                                         </li>
                                     }
                                 }).collect_view()}
+                                {(!after_brew.is_empty()).then(|| additive_guide_item(
+                                    "완성 · 바리에이션 추가",
+                                    after_brew,
+                                    if elapsed >= total_dur { "step-item active" } else { "step-item" },
+                                ))}
                             </ol>
                         </div>
                     </div>
@@ -457,5 +572,24 @@ pub fn BrewTimerView(
                 .into_any()
             }}
         </section>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn edge_labels_stay_inside_the_track() {
+        for (pct, class) in [
+            (0.0, "align-start"),
+            (4.0, "align-start"),
+            (4.1, "align-center"),
+            (95.9, "align-center"),
+            (96.0, "align-end"),
+            (100.0, "align-end"),
+        ] {
+            assert_eq!(tick_align_class(pct), class, "{pct}");
+        }
     }
 }

@@ -59,6 +59,12 @@ pub enum CoreError {
     #[error("Invalid brew style value: '{value}'.")]
     InvalidBrewStyle { value: String },
 
+    #[error("Invalid recipe category value: '{value}'.")]
+    InvalidRecipeCategory { value: String },
+
+    #[error("Invalid additive timing value: '{value}'.")]
+    InvalidAdditiveTiming { value: String },
+
     #[error("Invalid pour method value: '{value}'.")]
     InvalidPourMethod { value: String },
 

@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use cofestory_storage::{
-    AiProviderEndpoints, AiService, GoogleOAuthEndpoints, PlatformSecretStore, SqliteRepository,
-    SyncManager, run_mcp_stdio,
+    AiProviderEndpoints, AiService, PlatformSecretStore, SqliteRepository, SyncManager,
+    run_mcp_stdio,
 };
 use tauri::Manager;
 
@@ -73,7 +73,6 @@ pub fn run_mcp_stdio_cli(db_override: Option<PathBuf>) -> anyhow::Result<()> {
         let sync = Arc::new(SyncManager::new(
             Arc::clone(&repo),
             Arc::clone(&secrets) as Arc<dyn cofestory_storage::SecretStore>,
-            GoogleOAuthEndpoints::default(),
         ));
         let ai = Arc::new(AiService::new(
             Arc::clone(&repo),
@@ -114,7 +113,6 @@ pub fn run() {
             let sync = Arc::new(SyncManager::new(
                 Arc::clone(&repo),
                 Arc::clone(&secrets) as Arc<dyn cofestory_storage::SecretStore>,
-                GoogleOAuthEndpoints::default(),
             ));
             let ai = Arc::new(AiService::new(
                 Arc::clone(&repo),
@@ -122,11 +120,6 @@ pub fn run() {
                 AiProviderEndpoints::default(),
             ));
             let local_mcp = Arc::new(LocalMcpManager::new());
-
-            let sync_warm = Arc::clone(&sync);
-            tauri::async_runtime::spawn(async move {
-                sync_warm.warm_google_token_in_background().await;
-            });
 
             // Auto-start loopback MCP HTTP bridge if previously enabled in Settings.
             let (mcp_enabled, mcp_port) = tauri::async_runtime::block_on(ai.local_mcp_settings());
@@ -209,10 +202,9 @@ pub fn run() {
             commands::run_configured_sync,
             commands::get_sync_overview,
             commands::update_sync_settings,
-            commands::save_google_credentials,
-            commands::delete_google_credentials,
-            commands::connect_google_drive,
-            commands::disconnect_google_drive,
+            commands::detect_cloud_sync_folders,
+            commands::delete_sync_secret,
+            commands::pick_sync_folder,
             commands::approve_quota_override,
             commands::open_external_url,
             commands::get_user_preferences,
@@ -235,7 +227,7 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cofestory_core::{BrewStyle, CreateRecipeRequest, GrindSpec, PourStep};
+    use cofestory_core::{BrewStyle, CreateRecipeRequest, GrindSpec, PourStep, RecipeCategory};
     use cofestory_storage::StorageRepository;
 
     #[test]
@@ -267,7 +259,6 @@ mod tests {
         let sync = Arc::new(SyncManager::new(
             Arc::clone(&repo),
             Arc::clone(&secrets) as Arc<dyn cofestory_storage::SecretStore>,
-            GoogleOAuthEndpoints::default(),
         ));
         let ai = Arc::new(AiService::new(
             Arc::clone(&repo),
@@ -284,6 +275,8 @@ mod tests {
                 dripper: "Origami M".to_string(),
                 filter: None,
                 brew_style: BrewStyle::Hot,
+                recipe_category: RecipeCategory::Filter,
+                additives: Vec::new(),
                 ice_g: None,
                 is_switch_dripper: false,
                 grind: GrindSpec::default(),
@@ -332,7 +325,6 @@ mod tests {
         let sync = Arc::new(SyncManager::new(
             Arc::clone(&repo),
             Arc::clone(&secrets) as Arc<dyn cofestory_storage::SecretStore>,
-            GoogleOAuthEndpoints::default(),
         ));
         let ai = Arc::new(AiService::new(
             Arc::clone(&repo),
@@ -403,6 +395,8 @@ mod tests {
             dripper: "Hario V60".to_string(),
             filter: None,
             brew_style: BrewStyle::Hot,
+            recipe_category: RecipeCategory::Filter,
+            additives: Vec::new(),
             ice_g: None,
             is_switch_dripper: false,
             grind: GrindSpec::default(),

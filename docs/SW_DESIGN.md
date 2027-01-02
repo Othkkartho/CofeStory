@@ -12,10 +12,10 @@
 2. **서버 실행 → 브라우저 접속을 기본 사용 방식으로 제공**:
    * **셀프호스팅 웹 서버 (기본)**: Windows / macOS / Linux 단일 실행 파일 또는 Docker로 `cofestory-server`를 띄우고 PC·모바일 브라우저로 접속. `--open` 플래그(또는 `COFESTORY_OPEN_BROWSER=true`)로 기본 브라우저를 자동 실행.
    * **네이티브 앱**: Tauri v2 데스크톱 앱으로 로컬에서 독립 실행 (v0.4.5부터 릴리즈에 포함하지 않으며 소스에서 빌드).
-3. **유연한 데이터 저장소**: 로컬 SQLite(Local-First)뿐만 아니라 Google Drive `drive.appdata` 전용 루프백 OAuth 동기화 및 Apache OpenDAL(Local FS, WebDAV, OneDrive, Dropbox) 양방향 LWW 동기화를 지원.
+3. **유연한 데이터 저장소**: 로컬 SQLite(Local-First)뿐만 아니라 Apache OpenDAL 기반 양방향 LWW 동기화(Google Drive, OneDrive, Dropbox, Local FS, WebDAV)를 지원.
    * **동기화 시점**: `수동(Manual)` / `데이터 저장 시(OnSave)` / `앱 종료 시(OnExit)` 선택 가능 (`sync_settings` 테이블, 클라우드 스냅샷 비포함).
    * **할당량 보호(Quota Guard)**: HTTP `403`(할당량 초과) 또는 `429`(Too Many Requests) 발생 시 당일 동기화를 자동 중지하며, 사용자가 비용 발생 경고에 명시적으로 동의할 때만 당일 동기화를 다시 활성화합니다.
-   * **Google Drive 최소 권한 및 보안 저장소**: `https://www.googleapis.com/auth/drive.appdata` 단일 스코프, 임시 루프백(`127.0.0.1:0`) + PKCE(`S256`) 인증, `refresh_token` 백그라운드 자동 갱신. 개인 `client_secret` 및 토큰은 SQLite에 저장하지 않고 OS 보안 저장소(Windows Credential Manager / macOS Keychain / Linux AES-256-GCM 암호화 볼트 `0600`)에 저장하며, 배포 시 7일 만료 방지를 위해 Google Cloud Console OAuth 동의 화면을 `프로덕션(In production)`으로 전환해야 합니다.
+   * **개인 클라우드 연결 방식 (v0.5.0)**: Google Drive, OneDrive, Dropbox는 `동기화 폴더 지정`(권장, 데스크톱 클라이언트가 업로드)과 `API 키 연결` 중에서 선택합니다. API 키와 WebDAV 비밀번호는 SQLite에 저장하지 않고 보안 저장소(Windows Credential Manager / macOS Keychain / Linux AES-256-GCM 암호화 볼트 `0600`)에만 저장합니다.
 4. **멀티 플랫폼 지원**:
    * Desktop: macOS (Universal Binary: Apple Silicon + Intel), Windows (`x86_64`)
    * Mobile: Android, iOS
@@ -78,6 +78,8 @@ CofeStoryProject/
 | `dripper` | `String` | 드리퍼 모델명 | 필수 (기물 선택 또는 임의 입력, 자동 등록 안 함) |
 | `filter` | `Option<String>` | 필터명 | 선택 (기물 선택 또는 임의 입력, 자동 등록 안 함) |
 | `brew_style` | `BrewStyle` | 추출 방식 (`hot` / `iced`) | 기본 `hot` |
+| `recipe_category` | `RecipeCategory` | 레시피 분류 (`filter` / `variation`) | 기본 `filter`, 재료가 있으면 `variation`으로 정규화 |
+| `additives` | `Vec<RecipeAdditive>` | 바리에이션 재료 목록 | 기본 빈 목록, SQLite JSON 컬럼 |
 | `ice_g` | `Option<f64>` | 얼음 양 (g, 아이스 레시피 전용) | 선택, `> 0` (`hot`일 때 `None` 정규화) |
 | `is_switch_dripper` | `bool` | 스위치/침출식 밸브 드리퍼 여부 | 기본 `false` |
 | `grind` | `GrindSpec` | 분쇄도 최소/최대 및 마이크론(µm) 최소/최대 | 선택 |
@@ -104,6 +106,13 @@ CofeStoryProject/
 * `agitate: bool` (교반 진행 여부, 기본 `false`) 및 `agitation_note: Option<String>`
 * `switch_state: Option<SwitchState>` (`open` / `closed`) 및 `switch_open_after_sec: Option<u32>`
 * `water_temp_c: Option<f64>` (특정 구간 물 온도 변경, 선택)
+
+**`RecipeAdditive` 구조체 (v0.5.0, `0015_v0_5_0_recipe_variations.sql`):**
+
+* `name: String` (필수), `amount: f64` (`> 0`), `unit: String` (기본 `g`, UI는 `g`/`ml`/`스푼`/`샷`/`개` 제공)
+* `temp_c: Option<f64>` (`0..=100`), `note: Option<String>`
+* `timing: AdditiveTiming` (`before_brew` 추출 전 서버/컵, `after_brew` 추출 후 완성, 기본 `after_brew`)
+* 재료는 기준 물량·비율 계산에 포함하지 않습니다.
 
 **자동 계산 파생 필드 (Core 로직, DB 비저장):**
 
@@ -192,6 +201,10 @@ CofeStoryProject/
 
 * 선택한 `Recipe`의 `cumulative_water_schedule()`을 기반으로 차수별 시작 시간과 누적 목표 물량을 실시간 안내합니다.
 * 진행률(`<progress>`), 현재/다음 차수 하이라이트, 시작/일시정지/초기화 제어, **"이 추출로 커핑 노트 작성"** 액션(선택된 `recipe_id`와 측정된 `total_time_sec`, 기준 커피/물량 프리필)을 제공합니다.
+* **바리에이션 재료 (v0.5.0)**: `before_brew` 재료는 상단 준비 칩과 차수별 가이드의 첫 항목으로, `after_brew` 재료는 가이드의 마지막 완성 항목으로 표시합니다.
+* **타임라인 시각 눈금 (v0.5.0)**: `BrewTimerPlan::build_axis_layout(min_gap_pct)`가 시작, 푸어 완료, 차수 시작, 스위치 전환, 목표 시각을 `TimerAxisTick`으로 만들고 같은 시각의 이벤트는 하나로 합칩니다.
+  * 라벨은 최대 3개 레인에 나눠 배치해 겹침을 피합니다. UI는 트랙 막대와 같은 열에 `pct` 위치로 눈금선을 그리고, 지난 눈금을 강조합니다.
+  * 간격이 좁아 라벨이 겹칠 수 있으면 `recommended_min_width_px`에 트랙 라벨 열 너비를 더해 최소 너비로 적용하고, 좁은 화면에서는 가로로 스크롤합니다.
 
 ---
 
@@ -222,6 +235,12 @@ CofeStoryProject/
 | `POST` | `/api/db/import` | JSON 백업 가져오기 (`merge` LWW 병합 / `replace` 트랜잭션 전체 덮어쓰기, 최대 `64 MiB`) |
 | `GET` | `/api/sync/export` | 동기화 스냅샷(JSON, Tombstone 포함) 내보내기 |
 | `POST` | `/api/sync/run` | 지정된 `CloudBackendConfig`로 OpenDAL 양방향 LWW 동기화 실행 |
+| `POST` | `/api/sync/trigger` | 저장된 설정으로 동기화 실행 |
+| `GET` | `/api/sync/overview` | 동기화 설정, 보안 저장소의 키 저장 여부, 할당량 상태 조회 (키 값은 반환하지 않음) |
+| `PUT` | `/api/sync/settings` | 동기화 시점 및 저장소 설정 저장 (동기화는 실행하지 않음) |
+| `GET` | `/api/sync/cloud-folders` | 서버가 실행 중인 컴퓨터에서 감지한 클라우드 동기화 폴더 조회 |
+| `DELETE` | `/api/sync/secret?provider=` | 지정된 저장소의 API 키 또는 비밀번호 삭제 |
+| `POST` | `/api/sync/quota/override` | 비용 경고 동의 후 당일 동기화 재개 |
 | `GET` / `PUT` | `/api/ai/config` | AI 설정(활성 제공자, 모델, 로컬 LLM URL, `read_only`, 로컬 MCP 브리지, 런타임 메타데이터) 조회·수정 |
 | `DELETE` | `/api/ai/key?provider=` | 지정된 AI 제공자의 보안 저장소 API 키 삭제 |
 | `POST` / `DELETE` | `/api/ai/token/generate`, `/api/ai/token` | 원격 AI/MCP Bearer 토큰 발급(1회 반환) 및 삭제 |
@@ -235,7 +254,7 @@ CofeStoryProject/
 
 ### 4.2 Tauri v2 IPC 커맨드 (`cofestory-app`)
 
-`health_check`, `get_db_revision`, `list_recipes`, `get_recipe`, `create_recipe`, `update_recipe`, `delete_recipe`, `list_cupping_notes`, `get_cupping_note`, `create_cupping_note`, `update_cupping_note`, `delete_cupping_note`, `list_equipment`, `create_equipment`, `update_equipment`, `delete_equipment`, `list_beans`, `create_bean`, `update_bean`, `delete_bean`, `list_roasteries`, `create_roastery`, `update_roastery`, `delete_roastery`, `export_sync_snapshot`, `export_database`, `import_database`, `run_cloud_sync`, `run_configured_sync`, `get_sync_overview`, `update_sync_settings`, `save_google_credentials`, `delete_google_credentials`, `connect_google_drive`, `disconnect_google_drive`, `approve_quota_override`, `open_external_url`, `get_user_preferences`, `save_user_preferences`, `get_ai_config`, `update_ai_config`, `delete_ai_key`, `generate_ai_remote_token`, `delete_ai_remote_token`, `probe_local_llm`, `ai_chat`.
+`health_check`, `get_db_revision`, `list_recipes`, `get_recipe`, `create_recipe`, `update_recipe`, `delete_recipe`, `list_cupping_notes`, `get_cupping_note`, `create_cupping_note`, `update_cupping_note`, `delete_cupping_note`, `list_equipment`, `create_equipment`, `update_equipment`, `delete_equipment`, `list_beans`, `create_bean`, `update_bean`, `delete_bean`, `list_roasteries`, `create_roastery`, `update_roastery`, `delete_roastery`, `export_sync_snapshot`, `export_database`, `import_database`, `run_cloud_sync`, `run_configured_sync`, `get_sync_overview`, `update_sync_settings`, `detect_cloud_sync_folders`, `delete_sync_secret`, `pick_sync_folder`, `approve_quota_override`, `open_external_url`, `get_user_preferences`, `save_user_preferences`, `get_ai_config`, `update_ai_config`, `delete_ai_key`, `generate_ai_remote_token`, `delete_ai_remote_token`, `probe_local_llm`, `ai_chat`.
 
 ### 4.3 v0.4.0 AI 연동 아키텍처 (PC 로컬 + 외부 클라우드 + 앱 내 어시스턴트)
 
@@ -278,7 +297,10 @@ CofeStoryProject/
 
 * **데이터 직렬화**: 레시피와 커핑 노드를 `SyncSnapshot` JSON(`/CofeStoryData/snapshot.json`, Tombstone 포함)으로 직렬화하여 업로드/다운로드합니다.
 * **충돌 해결 (LWW)**: 레코드별 `updated_at` 타임스탬프 기반의 **Last-Write-Wins** 전략을 사용합니다. 동일 타임스탬프 충돌 시에는 결정론적으로 `is_deleted = true`(Tombstone)를 우선 유지하여 삭제 누락을 방지합니다.
-* **인증 (향후 확장)**: 데스크톱/모바일 환경의 OAuth2 PKCE + OS 보안 저장소(Keychain, Windows Credential Manager, Android Keystore) 토큰 관리를 후속 마일스톤에서 통합합니다. 현재 MVP는 사용자가 제공한 토큰/엔드포인트 기반 OpenDAL 구성을 지원합니다.
+* **개인 클라우드 연결 (`CloudConnectionMode`, v0.5.0)**: `GoogleDrive`, `OneDrive`, `Dropbox`는 두 방식을 지원하며 앱 자체 OAuth 로그인은 제공하지 않습니다.
+  * `synced_folder`: `root`를 로컬 폴더로 열어 `CofeStoryData/snapshot.json`을 읽고 씁니다. 업로드는 제공자의 데스크톱 클라이언트가 담당합니다. `detect_cloud_sync_folders`가 설치된 클라이언트의 폴더를 찾아 제안하며, 경로는 서버(또는 네이티브 앱)가 실행 중인 컴퓨터 기준입니다.
+  * `api_key`: 사용자가 입력한 API 키(액세스 토큰)로 OpenDAL 백엔드에 직접 연결하며 `root`는 원격 루트 경로입니다. `mode`가 없는 기존 설정은 이 방식으로 읽습니다.
+* **보안 정보**: API 키와 WebDAV 비밀번호는 쓰기 전용으로 보안 저장소에만 보관합니다. 요청의 값이 비어 있으면 동기화 직전에 저장된 값을 사용합니다.
 
 ---
 
@@ -291,6 +313,8 @@ CofeStoryProject/
 * **반응형 레이아웃 & 내비게이션**: 데스크톱 좌측 사이드바는 접이식 3대 그룹(**`브루잉`**: `레시피`, `타이머`, `브루잉 노트` / **`관리`**: `기물 관리`, `원두 관리` / **`유틸`**: `플레이버 휠`, `커피 품종`, `AI 어시스턴트`) + **`설정`**으로 구성됩니다. 초기 화면은 데스크톱·모바일 모두 **홈 대시보드**(등록 현황 + 전체 기능 바로가기)입니다(v0.4.5). 모바일(`<= 820px`)은 고정 **하단 5탭**(`홈`/`브루잉`/`관리`/`유틸`/`설정`)과 현재 섹션의 화면을 전환하는 **상단 서브탭**을 제공합니다. `viewport-fit=cover`와 `env(safe-area-inset-*)`로 노치·홈 인디케이터 영역을 처리합니다.
 * **튜토리얼 & 매뉴얼 모달 (v0.4.4)**: 첫 접속 시 5단계 튜토리얼을 표시하고 완료 여부를 `UserPreferences.tutorial_completed`에 저장합니다(서버 단위로 공유). `?` 버튼은 기능별 요약 매뉴얼을 열며, 두 모달 모두 `설정 → 일반`에서 다시 열 수 있습니다.
 * **설정 화면 (v0.4.4)**: `일반` / `동기화` / `백업` / `AI 연동` 4개 탭으로 구성하고 실행 모드 UI를 제거했습니다. Google Drive와 OpenDAL 저장소(Local FS, WebDAV, OneDrive, Dropbox)는 하나의 **클라우드 동기화** 카드에서 저장소 방식만 선택하도록 통합했습니다.
+* **동기화 설정 (v0.5.0)**: 개인 클라우드는 `연결 방식` 토글로 동기화 폴더와 API 키를 전환합니다. 입력값은 저장소별로 유지되며, `설정 저장`(저장만)과 `지금 동기화`(실행 후 저장)를 분리했습니다. 네이티브 앱은 `폴더 찾아보기`를 추가로 제공합니다.
+* **바리에이션 레시피 UI (v0.5.0)**: 레시피 폼에서 `일반 브루잉`/`바리에이션`을 선택하고 프리셋 5종 또는 직접 입력으로 재료를 편집합니다. `일반 브루잉`으로 저장하면 재료를 저장하지 않습니다. 분류 필터는 `RecipeFilterState.filter_category`에 저장합니다.
 * **레시피 검색 & 필터 (v0.4.5, `cofestory-core::search`)**:
   * `matches_recipe_query`는 이름·드리퍼·그라인더·필터·설명·물 추천·메모를 대상으로 공백으로 나눈 모든 토큰의 부분 일치(LIKE, AND)와 한글 초성 일치를 대소문자 구분 없이 검사합니다.
   * `recipe_matches_dripper_type`은 드리퍼 종류(`cone`/`flat_bottom`/`hybrid`/`switch`)를 등록된 기물의 형태로 판정하고, 형태가 없으면 드리퍼 이름으로 추정합니다.

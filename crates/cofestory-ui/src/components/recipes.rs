@@ -1,9 +1,9 @@
 use cofestory_core::{
-    BrewStyle, CreateRecipeRequest, DripperShape, EquipmentItem, EquipmentKind, GrindSpec,
-    PourMethod, PourSchedulePoint, PourStep, Recipe, RecipeFieldConfig, RecipeFilterState,
-    RecipeSortBy, SwitchState, UpdateRecipeRequest, UserPreferences, WaterRecommendation,
-    WaterRecommendationKind, format_duration_mmss, matches_recipe_query,
-    recipe_matches_dripper_type, reorder_custom_ids, sort_recipes,
+    AdditiveTiming, BrewStyle, CreateRecipeRequest, DripperShape, EquipmentItem, EquipmentKind,
+    GrindSpec, PourMethod, PourSchedulePoint, PourStep, Recipe, RecipeAdditive, RecipeCategory,
+    RecipeFieldConfig, RecipeFilterState, RecipeSortBy, SwitchState, UpdateRecipeRequest,
+    UserPreferences, WaterRecommendation, WaterRecommendationKind, format_duration_mmss,
+    matches_recipe_query, recipe_matches_dripper_type, reorder_custom_ids, sort_recipes,
 };
 use leptos::prelude::*;
 use uuid::Uuid;
@@ -65,6 +65,224 @@ struct PourRowDraft {
     water_temp_c: String,
 }
 
+/// Recipe category filter choices as `(stored value, label)`.
+const CATEGORY_FILTERS: [(&str, &str); 3] = [
+    ("", "전체"),
+    (RecipeCategory::Filter.as_str(), "일반"),
+    (
+        RecipeCategory::Variation.as_str(),
+        RecipeCategory::Variation.label_ko(),
+    ),
+];
+
+const ADDITIVE_NAME_SUGGESTIONS: [&str; 10] = [
+    "우유",
+    "오트밀크",
+    "두유",
+    "연유",
+    "생크림",
+    "토닉워터",
+    "바닐라 시럽",
+    "오렌지 주스",
+    "유자청",
+    "바이패스 물",
+];
+
+const ADDITIVE_UNITS: [&str; 5] = ["g", "ml", "스푼", "샷", "개"];
+
+const fn category_form_label(category: RecipeCategory) -> &'static str {
+    match category {
+        RecipeCategory::Filter => "일반 브루잉",
+        RecipeCategory::Variation => "바리에이션",
+    }
+}
+
+const fn additive_timing_label(timing: AdditiveTiming) -> &'static str {
+    match timing {
+        AdditiveTiming::BeforeBrew => "추출 전 (서버/컵)",
+        AdditiveTiming::AfterBrew => "추출 후 (완성)",
+    }
+}
+
+fn matches_category_filter(recipe: &Recipe, filter: &str) -> bool {
+    match filter.parse::<RecipeCategory>() {
+        Ok(RecipeCategory::Filter) => !recipe.is_variation(),
+        Ok(RecipeCategory::Variation) => recipe.is_variation(),
+        Err(_) => true,
+    }
+}
+
+/// Editable additive row. Keys are never reused, so rows keep their DOM inputs while edited.
+#[derive(Debug, Clone, PartialEq)]
+struct AdditiveRowDraft {
+    key: u64,
+    name: String,
+    amount: String,
+    unit: String,
+    temp_c: String,
+    timing: AdditiveTiming,
+    note: String,
+}
+
+impl AdditiveRowDraft {
+    fn blank(key: u64) -> Self {
+        Self {
+            key,
+            name: String::new(),
+            amount: String::new(),
+            unit: ADDITIVE_UNITS[0].to_string(),
+            temp_c: String::new(),
+            timing: AdditiveTiming::AfterBrew,
+            note: String::new(),
+        }
+    }
+
+    fn from_additive(key: u64, additive: RecipeAdditive) -> Self {
+        Self {
+            key,
+            name: additive.name,
+            // `to_string` keeps the exact value, so saving an untouched row never rounds it.
+            amount: additive.amount.to_string(),
+            unit: additive.unit,
+            temp_c: additive.temp_c.map(|t| t.to_string()).unwrap_or_default(),
+            timing: additive.timing,
+            note: additive.note.unwrap_or_default(),
+        }
+    }
+
+    /// Validates the row. `position` is its 1-based number used in error messages.
+    fn parse(&self, position: usize) -> Result<RecipeAdditive, String> {
+        let name = self.name.trim();
+        if name.is_empty() {
+            return Err(format!(
+                "바리에이션 재료 {position}의 이름을 입력해 주세요."
+            ));
+        }
+        let amount = match parse_opt_f64(&self.amount) {
+            Ok(Some(v)) if v > 0.0 => v,
+            _ => {
+                return Err(format!("'{name}'의 양은 0보다 큰 숫자여야 합니다."));
+            }
+        };
+        let temp_c = match parse_opt_f64(&self.temp_c) {
+            Ok(None) => None,
+            Ok(Some(t)) if (0.0..=100.0).contains(&t) => Some(t),
+            _ => {
+                return Err(format!("'{name}'의 온도는 0~100 사이의 숫자여야 합니다."));
+            }
+        };
+        Ok(RecipeAdditive {
+            name: name.to_string(),
+            amount,
+            unit: self.unit.clone(),
+            temp_c,
+            timing: self.timing,
+            note: non_empty(self.note.clone()),
+        })
+    }
+}
+
+/// Additives to save: none for a plain recipe, so leftover drafts never turn it into a variation.
+fn parse_additive_rows(
+    category: RecipeCategory,
+    rows: &[AdditiveRowDraft],
+) -> Result<Vec<RecipeAdditive>, String> {
+    match category {
+        RecipeCategory::Filter => Ok(Vec::new()),
+        RecipeCategory::Variation => rows
+            .iter()
+            .enumerate()
+            .map(|(idx, row)| row.parse(idx + 1))
+            .collect(),
+    }
+}
+
+/// One-click starting point for a common variation beverage.
+struct VariationPreset {
+    label: &'static str,
+    /// Serving style to switch to, or `None` to keep the current one.
+    brew_style: Option<BrewStyle>,
+    /// Ice amount filled in only while the field is blank.
+    default_ice_g: Option<&'static str>,
+    name: &'static str,
+    amount: f64,
+    unit: &'static str,
+    temp_c: Option<f64>,
+    timing: AdditiveTiming,
+    note: Option<&'static str>,
+}
+
+impl VariationPreset {
+    fn additive(&self) -> RecipeAdditive {
+        RecipeAdditive {
+            name: self.name.to_string(),
+            amount: self.amount,
+            unit: self.unit.to_string(),
+            temp_c: self.temp_c,
+            timing: self.timing,
+            note: self.note.map(str::to_string),
+        }
+    }
+}
+
+const VARIATION_PRESETS: [VariationPreset; 5] = [
+    VariationPreset {
+        label: "카페오레",
+        brew_style: Some(BrewStyle::Hot),
+        default_ice_g: None,
+        name: "우유",
+        amount: 120.0,
+        unit: "ml",
+        temp_c: Some(60.0),
+        timing: AdditiveTiming::AfterBrew,
+        note: Some("스팀 또는 따뜻하게"),
+    },
+    VariationPreset {
+        label: "아이스 카페오레",
+        brew_style: Some(BrewStyle::Iced),
+        default_ice_g: Some("80"),
+        name: "우유",
+        amount: 120.0,
+        unit: "ml",
+        temp_c: None,
+        timing: AdditiveTiming::AfterBrew,
+        note: Some("차갑게"),
+    },
+    VariationPreset {
+        label: "연유 드립",
+        brew_style: None,
+        default_ice_g: None,
+        name: "연유",
+        amount: 25.0,
+        unit: "g",
+        temp_c: None,
+        timing: AdditiveTiming::BeforeBrew,
+        note: Some("서버/컵 바닥에"),
+    },
+    VariationPreset {
+        label: "드립 토닉",
+        brew_style: Some(BrewStyle::Iced),
+        default_ice_g: Some("100"),
+        name: "토닉워터",
+        amount: 120.0,
+        unit: "ml",
+        temp_c: None,
+        timing: AdditiveTiming::BeforeBrew,
+        note: None,
+    },
+    VariationPreset {
+        label: "아인슈페너",
+        brew_style: None,
+        default_ice_g: None,
+        name: "생크림",
+        amount: 40.0,
+        unit: "g",
+        temp_c: None,
+        timing: AdditiveTiming::AfterBrew,
+        note: Some("설탕 약간 올려 휘핑"),
+    },
+];
+
 #[component]
 pub fn RecipesView(
     api: RwSignal<ApiClient>,
@@ -86,6 +304,7 @@ pub fn RecipesView(
     });
     let filter_dripper = RwSignal::new(initial_rf.filter_dripper);
     let filter_dripper_type = RwSignal::new(initial_rf.filter_dripper_type);
+    let filter_category = RwSignal::new(initial_rf.filter_category);
     let sort_by = RwSignal::new(initial_rf.sort_by);
     let custom_order = RwSignal::new(initial_rf.custom_order);
     let filter_hydrated = RwSignal::new(prefs_loaded.get_untracked());
@@ -101,6 +320,7 @@ pub fn RecipesView(
             });
             let _ = filter_dripper.try_set(rf.filter_dripper);
             let _ = filter_dripper_type.try_set(rf.filter_dripper_type);
+            let _ = filter_category.try_set(rf.filter_category);
             let _ = sort_by.try_set(rf.sort_by);
             let _ = custom_order.try_set(rf.custom_order);
             let _ = filter_hydrated.try_set(true);
@@ -116,6 +336,7 @@ pub fn RecipesView(
                 .unwrap_or_default(),
             filter_dripper: filter_dripper.get(),
             filter_dripper_type: filter_dripper_type.get(),
+            filter_category: filter_category.get(),
             sort_by: sort_by.get(),
             custom_order: custom_order.get(),
         };
@@ -144,8 +365,39 @@ pub fn RecipesView(
     let dripper = RwSignal::new(String::new());
     let filter = RwSignal::new(String::new());
     let brew_style = RwSignal::new(BrewStyle::Hot);
+    let recipe_category = RwSignal::new(RecipeCategory::Filter);
+    let additives = RwSignal::new(Vec::<AdditiveRowDraft>::new());
+    let next_additive_key = StoredValue::new(1u64);
+    let take_additive_key = move || {
+        let key = next_additive_key.get_value();
+        next_additive_key.set_value(key + 1);
+        key
+    };
+    let set_additives = move |list: Vec<RecipeAdditive>| {
+        additives.set(
+            list.into_iter()
+                .map(|a| AdditiveRowDraft::from_additive(take_additive_key(), a))
+                .collect(),
+        );
+    };
+    let add_additive = move |_| {
+        let row = AdditiveRowDraft::blank(take_additive_key());
+        additives.update(|rows| rows.push(row));
+    };
     let ice_g = RwSignal::new(String::new());
     let is_switch_dripper = RwSignal::new(false);
+    let apply_preset = move |preset: &VariationPreset| {
+        recipe_category.set(RecipeCategory::Variation);
+        if let Some(style) = preset.brew_style {
+            brew_style.set(style);
+        }
+        if let Some(ice) = preset.default_ice_g
+            && ice_g.with_untracked(|v| v.trim().is_empty())
+        {
+            ice_g.set(ice.to_string());
+        }
+        set_additives(vec![preset.additive()]);
+    };
 
     let grind_min_setting = RwSignal::new(String::new());
     let grind_max_setting = RwSignal::new(String::new());
@@ -386,6 +638,12 @@ pub fn RecipesView(
     };
 
     let fill_from_recipe = move |recipe: Recipe| {
+        recipe_category.set(if recipe.is_variation() {
+            RecipeCategory::Variation
+        } else {
+            RecipeCategory::Filter
+        });
+        set_additives(recipe.additives);
         name.set(recipe.name);
         grinder.set(recipe.grinder.unwrap_or_default());
         dripper.set(recipe.dripper);
@@ -524,6 +782,8 @@ pub fn RecipesView(
         dripper.set(String::new());
         filter.set(String::new());
         brew_style.set(BrewStyle::Hot);
+        recipe_category.set(RecipeCategory::Filter);
+        additives.set(Vec::new());
         ice_g.set(String::new());
         is_switch_dripper.set(false);
         grind_min_setting.set(String::new());
@@ -627,6 +887,18 @@ pub fn RecipesView(
             });
         });
     };
+
+    // Rows that are still incomplete are left out of the live preview.
+    let preview_additives = Memo::new(move |_| {
+        if recipe_category.get() == RecipeCategory::Filter {
+            return Vec::new();
+        }
+        additives.with(|rows| {
+            rows.iter()
+                .filter_map(|row| row.parse(0).ok())
+                .collect::<Vec<_>>()
+        })
+    });
 
     let preview_summary = Memo::new(move |_| {
         let coffee = ref_coffee_g.get().trim().parse::<f64>().unwrap_or(0.0);
@@ -896,6 +1168,16 @@ pub fn RecipesView(
         } else {
             None
         };
+
+        let category_val = recipe_category.get_untracked();
+        let additives_val =
+            match additives.with_untracked(|rows| parse_additive_rows(category_val, rows)) {
+                Ok(list) => list,
+                Err(msg) => {
+                    on_notify.run((msg, true));
+                    return;
+                }
+            };
 
         let yield_min_opt = match parse_opt_f64(&ref_yield_min_g.get_untracked()) {
             Ok(Some(v)) if v <= 0.0 => {
@@ -1187,6 +1469,8 @@ pub fn RecipesView(
                         dripper: dripper_val,
                         filter: filter_opt,
                         brew_style: style_val,
+                        recipe_category: category_val,
+                        additives: additives_val,
                         ice_g: ice_val,
                         is_switch_dripper: switch_enabled,
                         grind,
@@ -1213,6 +1497,8 @@ pub fn RecipesView(
                             dripper: dripper_val,
                             filter: filter_opt,
                             brew_style: style_val,
+                            recipe_category: category_val,
+                            additives: additives_val,
                             ice_g: ice_val,
                             is_switch_dripper: switch_enabled,
                             grind,
@@ -1272,6 +1558,7 @@ pub fn RecipesView(
             || filter_style.get().is_some()
             || !filter_dripper.get().trim().is_empty()
             || !filter_dripper_type.get().trim().is_empty()
+            || !filter_category.get().trim().is_empty()
     });
 
     let filtered_recipes = Memo::new(move |_| {
@@ -1279,6 +1566,7 @@ pub fn RecipesView(
         let style_f = filter_style.get();
         let dripper_f = filter_dripper.get().trim().to_lowercase();
         let dtype = filter_dripper_type.get();
+        let category_f = filter_category.get();
         let eq_list = equipment.get();
         let sort = sort_by.get();
         let order = custom_order.get();
@@ -1288,6 +1576,7 @@ pub fn RecipesView(
             .filter(|r| {
                 style_f.is_none_or(|st| r.brew_style == st)
                     && (dripper_f.is_empty() || r.dripper.trim().to_lowercase() == dripper_f)
+                    && matches_category_filter(r, &category_f)
                     && recipe_matches_dripper_type(r, &dtype, &eq_list)
                     && matches_recipe_query(r, &q)
             })
@@ -1376,6 +1665,27 @@ pub fn RecipesView(
                                         </button>
                                     </div>
                                 </div>
+                                <div class="field recipe-style-field">
+                                    <label>"레시피 분류"</label>
+                                    <div class="time-mode-toggle" role="group" aria-label="레시피 분류 필터">
+                                        {CATEGORY_FILTERS
+                                            .into_iter()
+                                            .map(|(value, label)| {
+                                                let is_active = move || filter_category.with(|c| c == value);
+                                                view! {
+                                                    <button
+                                                        type="button"
+                                                        class=move || if is_active() { "time-mode-btn active" } else { "time-mode-btn" }
+                                                        aria-pressed=move || if is_active() { "true" } else { "false" }
+                                                        on:click=move |_| filter_category.set(value.to_string())
+                                                    >
+                                                        {label}
+                                                    </button>
+                                                }
+                                            })
+                                            .collect_view()}
+                                    </div>
+                                </div>
                             </div>
                             <div class="recipe-filter-row">
                                 <div class="field">
@@ -1446,6 +1756,7 @@ pub fn RecipesView(
                                             filter_style.set(None);
                                             filter_dripper.set(String::new());
                                             filter_dripper_type.set(String::new());
+                                            filter_category.set(String::new());
                                         }
                                     >
                                         "초기화"
@@ -1496,6 +1807,8 @@ pub fn RecipesView(
                                             let recipe_name_for_del = recipe.name.clone();
                                             let dripper_label = recipe.dripper.clone();
                                             let desc_opt = recipe.description.clone();
+                                            let is_variation = recipe.is_variation();
+                                            let additives_label = recipe.additives_summary();
                                             view! {
                                                 <article class="card recipe-card-minimal stack">
                                                     <div class="row-between" style="align-items: flex-start; gap: 0.5rem;">
@@ -1530,6 +1843,14 @@ pub fn RecipesView(
                                                         })}
                                                     </div>
                                                     <p class="recipe-card-dripper">{dripper_label}</p>
+                                                    {is_variation.then(|| view! {
+                                                        <div class="recipe-card-variation">
+                                                            <span class="metric-chip chip-variation">"바리에이션"</span>
+                                                            {additives_label.map(|label| view! {
+                                                                <span class="recipe-card-additives" title=label.clone()>{label.clone()}</span>
+                                                            })}
+                                                        </div>
+                                                    })}
                                                     {desc_opt.map(|d| view! {
                                                         <p class="recipe-card-desc">{d}</p>
                                                     })}
@@ -1646,6 +1967,28 @@ pub fn RecipesView(
                                         </button>
                                     </div>
                                 </div>
+                                <div class="field" style="flex: 0 0 auto;">
+                                    <label>"레시피 분류 *"</label>
+                                    <div class="time-mode-toggle" role="group" aria-label="레시피 분류">
+                                        {RecipeCategory::all()
+                                            .into_iter()
+                                            .map(|category| {
+                                                let is_active = move || recipe_category.get() == category;
+                                                view! {
+                                                    <button
+                                                        id=format!("recipe-category-{category}")
+                                                        type="button"
+                                                        class=move || if is_active() { "time-mode-btn active" } else { "time-mode-btn" }
+                                                        aria-pressed=move || if is_active() { "true" } else { "false" }
+                                                        on:click=move |_| recipe_category.set(category)
+                                                    >
+                                                        {category_form_label(category)}
+                                                    </button>
+                                                }
+                                            })
+                                            .collect_view()}
+                                    </div>
+                                </div>
                                 <Show when=move || brew_style.get() == BrewStyle::Iced>
                                     <div class="field" style="min-width: 180px; max-width: 240px;">
                                         <label for="recipe-ice-g">"얼음 양 (g, 선택)"</label>
@@ -1687,6 +2030,180 @@ pub fn RecipesView(
                             />
                         </div>
                     </div>
+
+                    <Show when=move || {
+                        recipe_category.get() == RecipeCategory::Filter && !additives.with(Vec::is_empty)
+                    }>
+                        <p class="hint" role="status" style="margin: 0;">
+                            {move || format!(
+                                "'일반 브루잉'으로 저장하면 바리에이션 재료 {}개가 제거됩니다. '바리에이션'으로 되돌리면 그대로 유지됩니다.",
+                                additives.with(Vec::len)
+                            )}
+                        </p>
+                    </Show>
+
+                    <Show when=move || recipe_category.get() == RecipeCategory::Variation>
+                        <div class="sub-panel stack" role="group" aria-labelledby="variation-panel-title" style="gap: 0.75rem;">
+                            <div class="label-with-tip">
+                                <strong id="variation-panel-title">"바리에이션 재료"</strong>
+                                <InfoTip
+                                    id="tip-recipe-variation"
+                                    label="바리에이션 재료 설명"
+                                    text="추출 전후에 더하는 우유, 시럽, 토닉워터 등을 적습니다. 기준 비율과 물량 계산에는 포함되지 않습니다. 프리셋을 누르면 현재 재료 목록이 바뀝니다."
+                                />
+                            </div>
+                            <div class="variation-preset-row" role="group" aria-label="바리에이션 프리셋">
+                                {VARIATION_PRESETS
+                                    .iter()
+                                    .map(|preset| view! {
+                                        <button type="button" class="chip-btn" on:click=move |_| apply_preset(preset)>
+                                            {preset.label}
+                                        </button>
+                                    })
+                                    .collect_view()}
+                            </div>
+                            <datalist id="additive-name-suggestions">
+                                {ADDITIVE_NAME_SUGGESTIONS
+                                    .into_iter()
+                                    .map(|name| view! { <option value=name></option> })
+                                    .collect_view()}
+                            </datalist>
+                            <For
+                                each=move || additives.get()
+                                key=|row| row.key
+                                children=move |row| {
+                                    let key = row.key;
+                                    let read = move |get: fn(&AdditiveRowDraft) -> String| {
+                                        additives.with(|rows| {
+                                            rows.iter().find(|r| r.key == key).map(get).unwrap_or_default()
+                                        })
+                                    };
+                                    let edit = move |set: fn(&mut AdditiveRowDraft, String), value: String| {
+                                        additives.update(|rows| {
+                                            if let Some(row) = rows.iter_mut().find(|r| r.key == key) {
+                                                set(row, value);
+                                            }
+                                        });
+                                    };
+                                    // A unit outside the list (e.g. created by AI) stays selectable.
+                                    let custom_unit = (!ADDITIVE_UNITS.contains(&row.unit.as_str()))
+                                        .then(|| row.unit.clone());
+                                    let units = ADDITIVE_UNITS.into_iter().map(str::to_string).chain(custom_unit);
+                                    view! {
+                                        <fieldset class="additive-row-card">
+                                            <legend class="visually-hidden">"바리에이션 재료 항목"</legend>
+                                            <div class="field additive-name-field">
+                                                <label for=format!("additive-name-{key}")>"재료 *"</label>
+                                                <input
+                                                    id=format!("additive-name-{key}")
+                                                    type="text"
+                                                    list="additive-name-suggestions"
+                                                    autocomplete="off"
+                                                    required
+                                                    placeholder="예: 우유"
+                                                    prop:value=move || read(|r| r.name.clone())
+                                                    on:input=move |ev| edit(|r, v| r.name = v, event_target_value(&ev))
+                                                />
+                                            </div>
+                                            <div class="field">
+                                                <label for=format!("additive-amount-{key}")>"양 *"</label>
+                                                <input
+                                                    id=format!("additive-amount-{key}")
+                                                    type="number"
+                                                    autocomplete="off"
+                                                    step="any"
+                                                    min="0"
+                                                    required
+                                                    placeholder="예: 120"
+                                                    prop:value=move || read(|r| r.amount.clone())
+                                                    on:input=move |ev| edit(|r, v| r.amount = v, event_target_value(&ev))
+                                                />
+                                            </div>
+                                            <div class="field">
+                                                <label for=format!("additive-unit-{key}")>"단위"</label>
+                                                <select
+                                                    id=format!("additive-unit-{key}")
+                                                    on:change=move |ev| edit(|r, v| r.unit = v, event_target_value(&ev))
+                                                >
+                                                    {units
+                                                        .map(|unit| {
+                                                            let value = unit.clone();
+                                                            let label = unit.clone();
+                                                            view! {
+                                                                <option value=value prop:selected=move || read(|r| r.unit.clone()) == unit>
+                                                                    {label}
+                                                                </option>
+                                                            }
+                                                        })
+                                                        .collect_view()}
+                                                </select>
+                                            </div>
+                                            <div class="field additive-temp-field">
+                                                <label for=format!("additive-temp-{key}")>"온도 (°C)"</label>
+                                                <input
+                                                    id=format!("additive-temp-{key}")
+                                                    type="number"
+                                                    autocomplete="off"
+                                                    step="any"
+                                                    min="0"
+                                                    max="100"
+                                                    placeholder="선택"
+                                                    prop:value=move || read(|r| r.temp_c.clone())
+                                                    on:input=move |ev| edit(|r, v| r.temp_c = v, event_target_value(&ev))
+                                                />
+                                            </div>
+                                            <div class="field additive-timing-field">
+                                                <label for=format!("additive-timing-{key}")>"넣는 시점"</label>
+                                                <select
+                                                    id=format!("additive-timing-{key}")
+                                                    on:change=move |ev| edit(
+                                                        |r, v| r.timing = v.parse().unwrap_or_default(),
+                                                        event_target_value(&ev),
+                                                    )
+                                                >
+                                                    {AdditiveTiming::all()
+                                                        .into_iter()
+                                                        .map(|timing| view! {
+                                                            <option
+                                                                value=timing.as_str()
+                                                                prop:selected=move || read(|r| r.timing.to_string()) == timing.as_str()
+                                                            >
+                                                                {additive_timing_label(timing)}
+                                                            </option>
+                                                        })
+                                                        .collect_view()}
+                                                </select>
+                                            </div>
+                                            <div class="field additive-note-field">
+                                                <label for=format!("additive-note-{key}")>"메모"</label>
+                                                <input
+                                                    id=format!("additive-note-{key}")
+                                                    type="text"
+                                                    autocomplete="off"
+                                                    placeholder="선택 (예: 스팀)"
+                                                    prop:value=move || read(|r| r.note.clone())
+                                                    on:input=move |ev| edit(|r, v| r.note = v, event_target_value(&ev))
+                                                />
+                                            </div>
+                                            <button
+                                                type="button"
+                                                class="btn btn-sm btn-danger additive-delete"
+                                                aria-label=move || format!("{} 재료 삭제", read(|r| r.name.clone()))
+                                                on:click=move |_| additives.update(|rows| rows.retain(|r| r.key != key))
+                                            >
+                                                "삭제"
+                                            </button>
+                                        </fieldset>
+                                    }
+                                }
+                            />
+                            <div>
+                                <button id="btn-additive-add" type="button" class="btn btn-sm" on:click=add_additive>
+                                    "+ 재료 추가"
+                                </button>
+                            </div>
+                        </div>
+                    </Show>
 
                     // 4 Collapsible Recipe Categories (Equipment & Water, Brew Parameters, Pour Steps, Memo)
                     <details class="bean-category-details" open>
@@ -2506,6 +3023,18 @@ pub fn RecipesView(
                                     })}
                                 }
                             }}
+                            <Show when=move || recipe_category.get() == RecipeCategory::Variation>
+                                <span class="metric-chip chip-variation">"바리에이션"</span>
+                                {move || preview_additives
+                                    .get()
+                                    .into_iter()
+                                    .map(|a| view! {
+                                        <span class="metric-chip chip-variation">
+                                            {format!("{}: {}", a.timing.label_ko(), a.formatted())}
+                                        </span>
+                                    })
+                                    .collect_view()}
+                            </Show>
                         </div>
 
                         <Show when=move || user_prefs.get().recipe_fields.pour_timeline_preview>
@@ -2518,6 +3047,7 @@ pub fn RecipesView(
                                             schedule=schedule
                                             is_switch=is_switch_dripper.get()
                                             brew_style=style_val
+                                            additives=preview_additives.get()
                                             ice_g=ice_opt
                                             total_time_label=total_time_label
                                             yield_label=yield_label
@@ -2658,6 +3188,7 @@ pub fn RecipesView(
                     };
                     let schedule = r.cumulative_water_schedule();
                     let is_sw = r.is_switch_dripper;
+                    let is_variation = r.is_variation();
                     view! {
                         <div class="row-between" style="gap: 0.75rem; align-items: flex-start;">
                             <div class="row" style="gap: 0.5rem; align-items: center; flex-wrap: wrap;">
@@ -2665,6 +3196,9 @@ pub fn RecipesView(
                                     {r.name.clone()}
                                 </h2>
                                 <span class=style_cls>{style_val.label_ko()}</span>
+                                {is_variation.then(|| view! {
+                                    <span class="metric-chip chip-variation">"바리에이션"</span>
+                                })}
                                 {is_sw.then(|| view! { <span class="metric-chip positive">"스위치"</span> })}
                             </div>
                             <button type="button" class="btn btn-sm" on:click=move |_| close_detail()>
@@ -2693,6 +3227,12 @@ pub fn RecipesView(
                                 <div class="recipe-spec-kv">
                                     <span>"얼음"</span>
                                     <strong>{format!("{}g", format_input_num(ice))}</strong>
+                                </div>
+                            })}
+                            {is_variation.then(|| view! {
+                                <div class="recipe-spec-kv">
+                                    <span>"바리에이션 재료"</span>
+                                    <strong>{r.additives_summary().unwrap_or_else(|| "—".to_string())}</strong>
                                 </div>
                             })}
 
@@ -2765,6 +3305,7 @@ pub fn RecipesView(
                                 schedule=schedule
                                 is_switch=is_sw
                                 brew_style=style_val
+                                additives=r.additives.clone()
                                 ice_g=ice_opt
                                 default_temp=r.water_temp_min_c
                             />
@@ -2922,11 +3463,14 @@ fn PourTimeline(
     schedule: Vec<PourSchedulePoint>,
     is_switch: bool,
     brew_style: BrewStyle,
+    additives: Vec<RecipeAdditive>,
     ice_g: Option<f64>,
     total_time_label: Option<String>,
     yield_label: Option<String>,
     total_water_g: f64,
 ) -> impl IntoView {
+    let before_brew = additive_labels(&additives, AdditiveTiming::BeforeBrew);
+    let after_brew = additive_labels(&additives, AdditiveTiming::AfterBrew);
     let active_ice = (brew_style == BrewStyle::Iced)
         .then_some(ice_g)
         .flatten()
@@ -2963,6 +3507,7 @@ fn PourTimeline(
                     </div>
                 </li>
             })}
+            {(!before_brew.is_empty()).then(|| timeline_additive_item("준비", "바리에이션 재료", before_brew))}
             {schedule
                 .into_iter()
                 .enumerate()
@@ -3049,6 +3594,7 @@ fn PourTimeline(
                     </div>
                 </div>
             </li>
+            {(!after_brew.is_empty()).then(|| timeline_additive_item("완성", "바리에이션 추가", after_brew))}
         </ol>
     }
 }
@@ -3058,9 +3604,12 @@ fn RecipeDetailSteps(
     schedule: Vec<PourSchedulePoint>,
     is_switch: bool,
     brew_style: BrewStyle,
+    additives: Vec<RecipeAdditive>,
     ice_g: Option<f64>,
     default_temp: Option<f64>,
 ) -> impl IntoView {
+    let before_brew = additive_labels(&additives, AdditiveTiming::BeforeBrew);
+    let after_brew = additive_labels(&additives, AdditiveTiming::AfterBrew);
     let active_ice = (brew_style == BrewStyle::Iced)
         .then_some(ice_g)
         .flatten()
@@ -3079,6 +3628,7 @@ fn RecipeDetailSteps(
                     </div>
                 </li>
             })}
+            {(!before_brew.is_empty()).then(|| additive_step_row("준비 · 바리에이션 재료", before_brew))}
             {schedule.into_iter().enumerate().map(|(idx, pt)| {
                 let is_last = idx + 1 == total;
                 let prev_closed = is_switch && pt.switch_state == Some(SwitchState::Closed);
@@ -3153,7 +3703,57 @@ fn RecipeDetailSteps(
                     })}
                 }
             }).collect_view()}
+            {(!after_brew.is_empty()).then(|| additive_step_row("완성 · 바리에이션 추가", after_brew))}
         </ol>
+    }
+}
+
+fn additive_labels(additives: &[RecipeAdditive], timing: AdditiveTiming) -> Vec<String> {
+    additives
+        .iter()
+        .filter(|a| a.timing == timing)
+        .map(RecipeAdditive::formatted)
+        .collect()
+}
+
+fn additive_chips(labels: Vec<String>) -> impl IntoView {
+    labels
+        .into_iter()
+        .map(|label| view! { <span class="metric-chip chip-variation">{label}</span> })
+        .collect_view()
+}
+
+/// Preparation or completion entry of [`PourTimeline`].
+fn timeline_additive_item(
+    time: &'static str,
+    title: &'static str,
+    labels: Vec<String>,
+) -> impl IntoView {
+    view! {
+        <li class="pour-timeline-item pour-timeline-variation">
+            <span class="pour-timeline-time">{time}</span>
+            <span class="pour-timeline-rail" aria-hidden="true">
+                <span class="pour-timeline-dot variation"></span>
+            </span>
+            <div class="pour-timeline-content">
+                <div class="pour-timeline-head">
+                    <strong class="pour-timeline-title">{title}</strong>
+                    {additive_chips(labels)}
+                </div>
+            </div>
+        </li>
+    }
+}
+
+/// Preparation or completion entry of [`RecipeDetailSteps`].
+fn additive_step_row(title: &'static str, labels: Vec<String>) -> impl IntoView {
+    view! {
+        <li class="rstep-row rstep-variation">
+            <div class="rstep-main">
+                <strong>{title}</strong>
+            </div>
+            <div class="rstep-meta">{additive_chips(labels)}</div>
+        </li>
     }
 }
 
@@ -3254,4 +3854,78 @@ fn parse_mmss_opt(min_raw: &str, sec_raw: &str) -> Result<Option<u32>, &'static 
         return Err("총 추출 시간은 1초 이상이어야 합니다.");
     }
     Ok(Some(total))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(name: &str, amount: &str) -> AdditiveRowDraft {
+        AdditiveRowDraft {
+            name: name.to_string(),
+            amount: amount.to_string(),
+            ..AdditiveRowDraft::blank(1)
+        }
+    }
+
+    #[test]
+    fn additive_rows_round_trip_without_rounding() {
+        let additive = RecipeAdditive {
+            name: "바닐라 시럽".to_string(),
+            amount: 12.25,
+            unit: "oz".to_string(),
+            temp_c: Some(4.55),
+            timing: AdditiveTiming::BeforeBrew,
+            note: Some("잘 저어서".to_string()),
+        };
+        let row = AdditiveRowDraft::from_additive(1, additive.clone());
+        assert_eq!(row.parse(1), Ok(additive));
+    }
+
+    #[test]
+    fn additive_rows_reject_invalid_input() {
+        for (name, amount, temp) in [
+            (" ", "10", ""),
+            ("우유", "", ""),
+            ("우유", "0", ""),
+            ("우유", "-1", ""),
+            ("우유", "abc", ""),
+            ("우유", "10", "101"),
+            ("우유", "10", "hot"),
+        ] {
+            let row = AdditiveRowDraft {
+                temp_c: temp.to_string(),
+                ..row(name, amount)
+            };
+            assert!(row.parse(1).is_err(), "{name:?} {amount:?} {temp:?}");
+        }
+    }
+
+    #[test]
+    fn filter_recipes_drop_leftover_additive_drafts() {
+        let rows = [row("우유", "120"), row("", "")];
+        assert_eq!(
+            parse_additive_rows(RecipeCategory::Filter, &rows),
+            Ok(Vec::new())
+        );
+        assert!(parse_additive_rows(RecipeCategory::Variation, &rows).is_err());
+        assert!(
+            parse_additive_rows(RecipeCategory::Variation, &rows[..1])
+                .is_ok_and(|list| list.len() == 1)
+        );
+    }
+
+    #[test]
+    fn presets_are_valid_additives() {
+        for preset in &VARIATION_PRESETS {
+            let additive = preset.additive();
+            assert!(additive.validate().is_ok(), "{}", preset.label);
+            assert!(ADDITIVE_UNITS.contains(&additive.unit.as_str()));
+            assert!(ADDITIVE_NAME_SUGGESTIONS.contains(&additive.name.as_str()));
+        }
+        assert_eq!(
+            VARIATION_PRESETS[0].additive().formatted(),
+            "우유 120ml (60°C · 스팀 또는 따뜻하게)"
+        );
+    }
 }

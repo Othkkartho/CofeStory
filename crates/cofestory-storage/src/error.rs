@@ -53,14 +53,8 @@ pub enum StorageError {
     #[error("Explicit acknowledgment of potential API cost is required to re-enable sync today.")]
     QuotaOverrideNotAcknowledged,
 
-    #[error("Google Drive OAuth Client ID and Client Secret are not configured.")]
-    OAuthNotConfigured,
-
-    #[error("Google Drive is not connected yet. Please connect in Settings.")]
-    OAuthNotConnected,
-
-    #[error("Google Drive OAuth failed: {0}")]
-    OAuthFailed(String),
+    #[error("클라우드 동기화 저장소가 설정되지 않았습니다: {0}")]
+    SyncNotConfigured(String),
 
     #[error("Secret storage error: {0}")]
     SecretStore(String),

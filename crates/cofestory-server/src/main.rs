@@ -6,8 +6,8 @@ use std::time::Duration;
 use anyhow::Context;
 use cofestory_server::{ServerMode, ServerSecurityOptions, build_router_with_security, tls};
 use cofestory_storage::{
-    AiProviderEndpoints, AiService, GoogleOAuthEndpoints, PlatformSecretStore, SqliteRepository,
-    SyncManager, run_mcp_stdio,
+    AiProviderEndpoints, AiService, PlatformSecretStore, SqliteRepository, SyncManager,
+    run_mcp_stdio,
 };
 use tracing_subscriber::EnvFilter;
 
@@ -85,7 +85,6 @@ async fn main() -> anyhow::Result<()> {
     let sync = Arc::new(SyncManager::new(
         Arc::clone(&repo),
         Arc::clone(&secrets) as Arc<dyn cofestory_storage::SecretStore>,
-        GoogleOAuthEndpoints::default(),
     ));
     let ai = Arc::new(AiService::new(
         Arc::clone(&repo),

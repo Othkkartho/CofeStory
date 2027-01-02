@@ -29,6 +29,21 @@ fn pour_step_schema() -> Value {
     })
 }
 
+fn additive_schema() -> Value {
+    json!({
+        "type": "object",
+        "required": ["name", "amount"],
+        "properties": {
+            "name": { "type": "string" },
+            "amount": { "type": "number" },
+            "unit": { "type": "string", "default": "g" },
+            "temp_c": { "type": "number" },
+            "timing": { "type": "string", "enum": ["before_brew", "after_brew"], "default": "after_brew" },
+            "note": { "type": "string" }
+        }
+    })
+}
+
 fn recipe_body_schema(require_core: bool) -> Value {
     let mut obj = json!({
         "type": "object",
@@ -38,6 +53,8 @@ fn recipe_body_schema(require_core: bool) -> Value {
             "grinder": { "type": "string" },
             "filter": { "type": "string" },
             "brew_style": { "type": "string", "enum": ["hot", "iced"] },
+            "recipe_category": { "type": "string", "enum": ["filter", "variation"] },
+            "additives": { "type": "array", "items": additive_schema() },
             "ice_g": { "type": "number" },
             "is_switch_dripper": { "type": "boolean" },
             "ref_coffee_g": { "type": "number" },

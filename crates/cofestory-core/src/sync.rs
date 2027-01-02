@@ -124,7 +124,7 @@ impl SyncQuotaState {
 }
 
 /// Non-secret persisted cloud sync settings stored locally in SQLite.
-/// Secrets (client secret, tokens, passwords) are NEVER stored in this struct or SQLite.
+/// Secrets (API keys, tokens, passwords) are NEVER stored in this struct or SQLite.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncSettings {
     #[serde(default)]
@@ -156,34 +156,32 @@ impl SyncSettings {
     }
 }
 
-/// Sanitized Google Drive OAuth status returned to the UI.
-/// Never contains `client_secret`, `access_token`, or `refresh_token`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct GoogleDriveAuthStatus {
-    pub configured: bool,
-    pub client_id_masked: Option<String>,
-    pub has_client_secret: bool,
-    pub from_env: bool,
-    pub connected: bool,
+/// Presence flags for write-only sync secrets; the secret values are never returned to the UI.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncSecretStatus {
     pub secret_storage_backend: String,
-    pub token_expires_at: Option<DateTime<Utc>>,
+    pub has_google_drive_key: bool,
+    pub has_one_drive_key: bool,
+    pub has_dropbox_key: bool,
+    pub has_webdav_password: bool,
 }
 
-/// Combined sync settings and sanitized Google Drive auth status returned to the UI.
+/// Suggested `CofeStory` folders inside locally installed cloud sync clients.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DetectedCloudFolders {
+    pub google_drive: Vec<String>,
+    pub one_drive: Vec<String>,
+    pub dropbox: Vec<String>,
+}
+
+/// Combined sync settings and secret presence flags returned to the UI.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncOverviewDto {
     pub settings: SyncSettings,
-    pub google_drive: GoogleDriveAuthStatus,
+    pub secrets: SyncSecretStatus,
     pub today_date: String,
     pub quota_blocked_today: bool,
     pub quota_override_active_today: bool,
-}
-
-/// Write-only request to persist personal Google OAuth Desktop client credentials.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SaveGoogleCredentialsRequest {
-    pub client_id: String,
-    pub client_secret: String,
 }
 
 /// Request to update sync trigger mode and/or active provider settings.
@@ -406,7 +404,46 @@ pub struct SyncMergeReport {
     pub roasteries_updated_from_local: usize,
 }
 
+/// How a consumer cloud drive (Google Drive, OneDrive, Dropbox) is accessed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CloudConnectionMode {
+    /// Local folder kept in sync by the provider's desktop client.
+    SyncedFolder,
+    /// Direct provider API access with a user-supplied API key / access token.
+    ApiKey,
+}
+
+impl CloudConnectionMode {
+    pub const fn all() -> [Self; 2] {
+        [Self::SyncedFolder, Self::ApiKey]
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::SyncedFolder => "synced_folder",
+            Self::ApiKey => "api_key",
+        }
+    }
+
+    pub const fn label_ko(self) -> &'static str {
+        match self {
+            Self::SyncedFolder => "동기화 폴더 지정",
+            Self::ApiKey => "API 키 연결",
+        }
+    }
+}
+
+/// Configs saved before `mode` existed always used a provider access token.
+fn default_legacy_cloud_mode() -> CloudConnectionMode {
+    CloudConnectionMode::ApiKey
+}
+
 /// Supported cloud/remote synchronization backends backed by Apache OpenDAL.
+///
+/// For Google Drive, OneDrive, and Dropbox, `root` is a local folder path in
+/// [`CloudConnectionMode::SyncedFolder`] and a remote root path in
+/// [`CloudConnectionMode::ApiKey`]. `api_key` is write-only and used only by the latter.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "provider", rename_all = "snake_case")]
 pub enum CloudBackendConfig {
@@ -420,18 +457,28 @@ pub enum CloudBackendConfig {
         password: Option<String>,
     },
     GoogleDrive {
+        #[serde(default = "default_legacy_cloud_mode")]
+        mode: CloudConnectionMode,
         #[serde(default)]
         root: String,
-        #[serde(default)]
-        access_token: String,
+        #[serde(default, alias = "access_token")]
+        api_key: String,
     },
     OneDrive {
+        #[serde(default = "default_legacy_cloud_mode")]
+        mode: CloudConnectionMode,
+        #[serde(default)]
         root: String,
-        access_token: String,
+        #[serde(default, alias = "access_token")]
+        api_key: String,
     },
     Dropbox {
+        #[serde(default = "default_legacy_cloud_mode")]
+        mode: CloudConnectionMode,
+        #[serde(default)]
         root: String,
-        access_token: String,
+        #[serde(default, alias = "access_token")]
+        api_key: String,
     },
 }
 
