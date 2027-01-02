@@ -3481,13 +3481,107 @@ dialog.confirm-dialog p {
   pointer-events: none;
 }
 
-.timer-track-axis {
-  display: flex;
-  justify-content: space-between;
+.timer-tracks-scroll {
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  padding-bottom: 0.25rem;
+  scrollbar-width: thin;
+}
+
+/* The start padding matches the label column and gap of `.timer-track-row`. */
+.timer-track-axis-rich {
   padding-inline-start: 52px;
-  font-size: 0.74rem;
-  color: var(--text-muted);
+}
+
+/* The 1px margins match the border of `.timer-track-bar`, so stems meet segment boundaries. */
+.timer-axis-rail {
+  position: relative;
+  height: calc(var(--axis-lanes, 1) * 34px + 10px);
+  margin-inline: 1px;
+}
+
+.timer-axis-stem,
+.timer-axis-label {
+  --tick-color: var(--text-muted);
+  --lane-top: 8px;
+
+  position: absolute;
+}
+
+.timer-axis-rail .lane-1 {
+  --lane-top: 42px;
+}
+
+.timer-axis-rail .lane-2 {
+  --lane-top: 76px;
+}
+
+.timer-axis-rail .tick-pour-end {
+  --tick-color: var(--pour-blue);
+}
+
+.timer-axis-rail .tick-switch {
+  --tick-color: var(--sw-closed);
+}
+
+.timer-axis-rail .tick-end {
+  --tick-color: var(--text-primary);
+}
+
+.timer-axis-stem {
+  top: -0.45rem;
+  width: 1px;
+  height: calc(var(--lane-top) + 0.45rem);
+  margin-inline-start: -0.5px;
+  background: var(--tick-color);
+  opacity: 0.55;
+  pointer-events: none;
+}
+
+.timer-axis-stem.reached {
+  opacity: 1;
+}
+
+.timer-axis-label {
+  top: var(--lane-top);
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  line-height: 1.25;
+  white-space: nowrap;
+}
+
+.timer-axis-label.align-start {
+  align-items: flex-start;
+}
+
+.timer-axis-label.align-center {
+  align-items: center;
+  transform: translateX(-50%);
+}
+
+.timer-axis-label.align-end {
+  align-items: flex-end;
+  transform: translateX(-100%);
+}
+
+.timer-axis-time {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 700;
   font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+}
+
+.timer-axis-tag {
+  font-size: 0.66rem;
+  font-weight: 600;
+  color: var(--tick-color);
+}
+
+.timer-axis-label.reached .timer-axis-tag {
+  font-weight: 800;
 }
 
 /* Collapsible 4-Category Bean Accordion & Field Editor */
@@ -4445,6 +4539,9 @@ dialog.confirm-dialog.grinder-detail-dialog {
   .timer-track-row {
     grid-template-columns: 38px minmax(0, 1fr);
   }
+  .timer-track-axis-rich {
+    padding-inline-start: 46px;
+  }
 }
 
 /* =========================================================
@@ -5323,5 +5420,139 @@ dialog.confirm-dialog.manual-dialog {
 
   .pour-extra-row > .pour-agitate-field {
     flex-basis: 100%;
+  }
+}
+
+/* =========================================================
+   v0.5.0: Variation recipes & synced folder settings
+   ========================================================= */
+:root {
+  --variation: light-dark(#8a3470, #e9a6d3);
+  --variation-bg: light-dark(#fae9f4, #3a1f33);
+}
+
+.chip-variation {
+  background: var(--variation-bg);
+  color: var(--variation);
+  border: 1px solid color-mix(in srgb, var(--variation) 35%, transparent);
+}
+
+.recipe-card-variation {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  min-width: 0;
+}
+
+.recipe-card-variation > .metric-chip {
+  flex: 0 0 auto;
+}
+
+.recipe-card-additives {
+  min-width: 0;
+  overflow: hidden;
+  font-size: 0.85rem;
+  color: var(--text-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.variation-preset-row,
+.sync-detect-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.sync-detect-chips .chip-btn {
+  max-width: 100%;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+
+.sync-folder-row {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.sync-folder-row > input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.sync-folder-row > .btn {
+  flex: 0 0 auto;
+}
+
+.additive-row-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1.3fr) repeat(3, minmax(0, 0.9fr)) 190px minmax(0, 1.3fr) auto;
+  gap: 0.6rem;
+  align-items: end;
+  min-width: 0;
+  margin: 0;
+  padding: 0.85rem;
+  border: 1px solid var(--border);
+  border-inline-start: 4px solid var(--variation);
+  border-radius: var(--radius-md);
+  background: var(--bg-canvas);
+}
+
+.additive-delete {
+  min-height: 48px;
+}
+
+.pour-timeline-dot.variation {
+  background: var(--variation);
+  box-shadow: 0 0 0 2px var(--variation);
+}
+
+.pour-timeline-variation .pour-timeline-content {
+  border-color: color-mix(in srgb, var(--variation) 40%, var(--border));
+  background: color-mix(in srgb, var(--variation-bg) 42%, var(--bg-canvas));
+}
+
+.rstep-row.rstep-variation {
+  border-inline-start-color: var(--variation);
+  background: color-mix(in srgb, var(--variation-bg) 42%, var(--bg-canvas));
+}
+
+@media (max-width: 1100px) {
+  .additive-row-card {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .additive-note-field {
+    grid-column: span 2;
+  }
+}
+
+@media (max-width: 820px) {
+  .sync-mode-toggle {
+    display: flex;
+  }
+
+  .sync-mode-toggle > .time-mode-btn {
+    flex: 1 1 0;
+    min-height: 40px;
+  }
+}
+
+@media (max-width: 520px) {
+  .additive-row-card {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .additive-name-field,
+  .additive-temp-field,
+  .additive-timing-field,
+  .additive-note-field,
+  .additive-delete {
+    grid-column: 1 / -1;
+  }
+
+  .sync-folder-row {
+    flex-direction: column;
   }
 }

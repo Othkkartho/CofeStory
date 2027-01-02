@@ -1,8 +1,8 @@
 use cofestory_core::{
-    CloudBackendConfig, DbImportMode, DbImportRequest, DbImportResultDto, DbSnapshotCounts,
-    HealthStatus, QuotaOverrideRequest, SaveGoogleCredentialsRequest, ScoreSystem, SyncOverviewDto,
-    SyncResultDto, SyncSettings, SyncSnapshot, SyncTriggerMode, UpdateSyncSettingsRequest,
-    UserPreferences,
+    CloudBackendConfig, CloudConnectionMode, DbImportMode, DbImportRequest, DbImportResultDto,
+    DbSnapshotCounts, DetectedCloudFolders, HealthStatus, QuotaOverrideRequest, ScoreSystem,
+    SyncOverviewDto, SyncResultDto, SyncSecretStatus, SyncSettings, SyncSnapshot, SyncTriggerMode,
+    UpdateSyncSettingsRequest, UserPreferences,
 };
 use leptos::prelude::*;
 
@@ -130,8 +130,40 @@ impl SyncProvider {
         }
     }
 
-    const fn uses_access_token(self) -> bool {
-        matches!(self, Self::OneDrive | Self::Dropbox)
+    /// Consumer cloud drives reachable through a synced folder or an API key.
+    const fn is_personal_cloud(self) -> bool {
+        matches!(self, Self::GoogleDrive | Self::OneDrive | Self::Dropbox)
+    }
+
+    const fn folder_placeholder(self) -> &'static str {
+        match self {
+            Self::GoogleDrive => {
+                r"예: G:\내 드라이브\CofeStory 또는 /Users/.../Google Drive/CofeStory"
+            }
+            Self::OneDrive => r"예: C:\Users\...\OneDrive\CofeStory",
+            Self::Dropbox => r"예: C:\Users\...\Dropbox\CofeStory",
+            Self::LocalFs | Self::WebDav => "",
+        }
+    }
+
+    /// Whether the API key or password of this provider is stored.
+    const fn has_stored_secret(self, secrets: &SyncSecretStatus) -> bool {
+        match self {
+            Self::GoogleDrive => secrets.has_google_drive_key,
+            Self::OneDrive => secrets.has_one_drive_key,
+            Self::Dropbox => secrets.has_dropbox_key,
+            Self::WebDav => secrets.has_webdav_password,
+            Self::LocalFs => false,
+        }
+    }
+
+    fn detected_folders(self, folders: &DetectedCloudFolders) -> Vec<String> {
+        match self {
+            Self::GoogleDrive => folders.google_drive.clone(),
+            Self::OneDrive => folders.one_drive.clone(),
+            Self::Dropbox => folders.dropbox.clone(),
+            Self::LocalFs | Self::WebDav => Vec::new(),
+        }
     }
 
     fn from_active(active: Option<&str>) -> Self {
@@ -150,12 +182,159 @@ const fn trigger_mode_label(mode: SyncTriggerMode) -> &'static str {
     }
 }
 
-/// Persisted non-secret backend config, if a non-Google provider is the active sync target.
-fn saved_backend_config(settings: &SyncSettings) -> Option<CloudBackendConfig> {
-    if settings.active_provider.as_deref() == Some(SyncProvider::GoogleDrive.as_str()) {
-        return None;
+/// Sync form input of a single provider. Every provider keeps its own draft, so switching
+/// providers neither loses input nor sends one provider's secret to another.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SyncDraft {
+    mode: CloudConnectionMode,
+    /// Local folder used by [`CloudConnectionMode::SyncedFolder`].
+    folder: String,
+    /// Remote root path, or the local path for [`SyncProvider::LocalFs`].
+    root: String,
+    endpoint: String,
+    username: String,
+    /// API key or WebDAV password. Blank keeps the stored value.
+    secret: String,
+}
+
+impl Default for SyncDraft {
+    fn default() -> Self {
+        Self {
+            mode: CloudConnectionMode::SyncedFolder,
+            folder: String::new(),
+            root: "/".to_string(),
+            endpoint: String::new(),
+            username: String::new(),
+            secret: String::new(),
+        }
     }
-    serde_json::from_str(settings.backend_config_json.as_deref()?).ok()
+}
+
+impl SyncDraft {
+    /// Splits a saved config into its provider and form input.
+    fn from_config(config: CloudBackendConfig) -> (SyncProvider, Self) {
+        let cloud = |mode, root: String| {
+            let mut draft = Self {
+                mode,
+                ..Self::default()
+            };
+            match mode {
+                CloudConnectionMode::SyncedFolder => draft.folder = root,
+                CloudConnectionMode::ApiKey if root.trim().is_empty() => {}
+                CloudConnectionMode::ApiKey => draft.root = root,
+            }
+            draft
+        };
+        match config {
+            CloudBackendConfig::LocalFs { root } => (
+                SyncProvider::LocalFs,
+                Self {
+                    root,
+                    ..Self::default()
+                },
+            ),
+            CloudBackendConfig::WebDav {
+                endpoint,
+                root,
+                username,
+                ..
+            } => (
+                SyncProvider::WebDav,
+                Self {
+                    endpoint,
+                    root,
+                    username: username.unwrap_or_default(),
+                    ..Self::default()
+                },
+            ),
+            CloudBackendConfig::GoogleDrive { mode, root, .. } => {
+                (SyncProvider::GoogleDrive, cloud(mode, root))
+            }
+            CloudBackendConfig::OneDrive { mode, root, .. } => {
+                (SyncProvider::OneDrive, cloud(mode, root))
+            }
+            CloudBackendConfig::Dropbox { mode, root, .. } => {
+                (SyncProvider::Dropbox, cloud(mode, root))
+            }
+        }
+    }
+
+    /// Validates the input and builds the backend config. A blank secret is accepted only when
+    /// `has_stored_secret` is set or the provider does not need one.
+    fn to_config(
+        &self,
+        provider: SyncProvider,
+        has_stored_secret: bool,
+    ) -> Result<CloudBackendConfig, &'static str> {
+        let secret = self.secret.trim();
+        let folder_mode =
+            provider.is_personal_cloud() && self.mode == CloudConnectionMode::SyncedFolder;
+        let root = if folder_mode {
+            &self.folder
+        } else {
+            &self.root
+        };
+        let root = root.trim().to_string();
+        if folder_mode && root.is_empty() {
+            return Err("동기화 폴더 경로를 입력해 주세요.");
+        }
+        if root.is_empty() && !provider.is_personal_cloud() {
+            return Err("루트 경로를 입력해 주세요.");
+        }
+        if provider == SyncProvider::WebDav && self.endpoint.trim().is_empty() {
+            return Err("WebDAV 엔드포인트 URL을 입력해 주세요.");
+        }
+        if provider.is_personal_cloud() && !folder_mode && secret.is_empty() && !has_stored_secret {
+            return Err("API 키 또는 액세스 토큰을 입력해 주세요.");
+        }
+
+        let mode = self.mode;
+        let api_key = if folder_mode {
+            String::new()
+        } else {
+            secret.to_string()
+        };
+        Ok(match provider {
+            SyncProvider::LocalFs => CloudBackendConfig::LocalFs { root },
+            SyncProvider::WebDav => CloudBackendConfig::WebDav {
+                endpoint: self.endpoint.trim().to_string(),
+                root,
+                username: non_empty(self.username.clone()),
+                // Kept verbatim because a password may contain surrounding spaces.
+                password: Some(self.secret.clone()).filter(|p| !p.is_empty()),
+            },
+            SyncProvider::GoogleDrive => CloudBackendConfig::GoogleDrive {
+                mode,
+                root,
+                api_key,
+            },
+            SyncProvider::OneDrive => CloudBackendConfig::OneDrive {
+                mode,
+                root,
+                api_key,
+            },
+            SyncProvider::Dropbox => CloudBackendConfig::Dropbox {
+                mode,
+                root,
+                api_key,
+            },
+        })
+    }
+}
+
+/// Saved provider and form input, or the defaults of the active provider.
+fn restore_sync_draft(settings: &SyncSettings) -> (SyncProvider, SyncDraft) {
+    settings
+        .backend_config_json
+        .as_deref()
+        .and_then(|raw| serde_json::from_str(raw).ok())
+        .map(SyncDraft::from_config)
+        .unwrap_or_else(|| {
+            (
+                SyncProvider::from_active(settings.active_provider.as_deref()),
+                SyncDraft::default(),
+            )
+        })
 }
 
 fn sync_result_message(dto: &SyncResultDto) -> String {
@@ -223,10 +402,6 @@ pub fn SettingsView(
 
     let sync_overview = RwSignal::new(Option::<SyncOverviewDto>::None);
     let trigger_mode = RwSignal::new(SyncTriggerMode::Manual);
-    let g_client_id = RwSignal::new(String::new());
-    let g_client_secret = RwSignal::new(String::new());
-    let g_busy = RwSignal::new(false);
-    let g_connecting = RwSignal::new(false);
 
     let override_dialog_ref = NodeRef::<leptos::html::Dialog>::new();
     let override_ack = RwSignal::new(false);
@@ -234,11 +409,32 @@ pub fn SettingsView(
 
     let provider = RwSignal::new(SyncProvider::default());
     let provider_restored = StoredValue::new(false);
-    let root = RwSignal::new("/".to_string());
-    let endpoint = RwSignal::new(String::new());
-    let username = RwSignal::new(String::new());
-    let password = RwSignal::new(String::new());
-    let access_token = RwSignal::new(String::new());
+    let drafts = SyncProvider::ALL.map(|p| (p, RwSignal::new(SyncDraft::default())));
+    let draft_of = move |target: SyncProvider| {
+        drafts
+            .iter()
+            .find(|(p, _)| *p == target)
+            .map_or(drafts[0].1, |(_, draft)| *draft)
+    };
+    let draft = move || draft_of(provider.get());
+    let edit_draft = move |mutate: fn(&mut SyncDraft, String), value: String| {
+        draft_of(provider.get_untracked()).update(|d| mutate(d, value));
+    };
+    let has_stored_secret = move || {
+        let provider = provider.get();
+        sync_overview.with(|ov| {
+            ov.as_ref()
+                .is_some_and(|ov| provider.has_stored_secret(&ov.secrets))
+        })
+    };
+    let is_folder_mode = move || {
+        provider.get().is_personal_cloud()
+            && draft().with(|d| d.mode == CloudConnectionMode::SyncedFolder)
+    };
+    let detected_folders = RwSignal::new(Option::<DetectedCloudFolders>::None);
+    let detecting_folders = RwSignal::new(false);
+    let sync_saving = RwSignal::new(false);
+    let secret_deleting = RwSignal::new(false);
     let syncing = RwSignal::new(false);
     let last_sync = RwSignal::new(Option::<SyncResultDto>::None);
 
@@ -249,31 +445,9 @@ pub fn SettingsView(
             return;
         }
         provider_restored.set_value(true);
-        provider.set(SyncProvider::from_active(
-            settings.active_provider.as_deref(),
-        ));
-        match saved_backend_config(settings) {
-            Some(CloudBackendConfig::WebDav {
-                endpoint: saved_endpoint,
-                root: saved_root,
-                username: saved_username,
-                ..
-            }) => {
-                endpoint.set(saved_endpoint);
-                root.set(saved_root);
-                username.set(saved_username.unwrap_or_default());
-            }
-            Some(
-                CloudBackendConfig::LocalFs { root: saved_root }
-                | CloudBackendConfig::OneDrive {
-                    root: saved_root, ..
-                }
-                | CloudBackendConfig::Dropbox {
-                    root: saved_root, ..
-                },
-            ) => root.set(saved_root),
-            Some(CloudBackendConfig::GoogleDrive { .. }) | None => {}
-        }
+        let (saved_provider, saved_draft) = restore_sync_draft(settings);
+        draft_of(saved_provider).set(saved_draft);
+        provider.set(saved_provider);
     };
 
     let load_overview = move || {
@@ -290,10 +464,31 @@ pub fn SettingsView(
         });
     };
 
+    let detect_folders = move |report_error: bool| {
+        if detecting_folders.get_untracked() {
+            return;
+        }
+        let client = api.get_untracked();
+        detecting_folders.set(true);
+        leptos::task::spawn_local(async move {
+            let res = client.detect_cloud_sync_folders().await;
+            let _ = detecting_folders.try_set(false);
+            match res {
+                Ok(found) => {
+                    let _ = detected_folders.try_set(Some(found));
+                }
+                // Suggestions are optional, so only an explicit refresh reports a failure.
+                Err(err) if report_error => on_notify.run((err, true)),
+                Err(_) => {}
+            }
+        });
+    };
+
     Effect::new(move |_| {
         let _ = api.get();
         let _ = last_import.try_set(None);
         load_overview();
+        detect_folders(false);
     });
 
     let clear_import_selection = move || {
@@ -580,149 +775,103 @@ pub fn SettingsView(
         });
     };
 
-    let on_save_google_creds = move |ev: leptos::ev::SubmitEvent| {
-        ev.prevent_default();
-        if g_busy.get_untracked() {
-            return;
-        }
-        let cid = g_client_id.get_untracked();
-        let csec = g_client_secret.get_untracked();
-        if cid.trim().is_empty() || csec.trim().is_empty() {
-            on_notify.run((
-                "Client ID와 Client Secret을 모두 입력해 주세요.".to_string(),
-                true,
-            ));
-            return;
-        }
-        let client = api.get_untracked();
-        g_busy.set(true);
-        leptos::task::spawn_local(async move {
-            let res = client
-                .save_google_credentials(&SaveGoogleCredentialsRequest {
-                    client_id: cid,
-                    client_secret: csec,
-                })
-                .await;
-            let _ = g_busy.try_set(false);
-            match res {
-                Ok(_) => {
-                    // Scrub write-only secret input immediately after storing in OS vault.
-                    let _ = g_client_secret.try_set(String::new());
-                    let _ = g_client_id.try_set(String::new());
-                    load_overview();
-                    on_notify.run((
-                        "Google OAuth 자격 증명을 보안 저장소에 저장했습니다.".to_string(),
-                        false,
-                    ));
-                }
-                Err(err) => on_notify.run((err, true)),
+    let read_sync_config = move || {
+        let config = draft_of(provider.get_untracked())
+            .get_untracked()
+            .to_config(
+                provider.get_untracked(),
+                sync_overview.with_untracked(|ov| {
+                    ov.as_ref()
+                        .is_some_and(|ov| provider.get_untracked().has_stored_secret(&ov.secrets))
+                }),
+            );
+        match config {
+            Ok(config) => Some(config),
+            Err(msg) => {
+                on_notify.run((msg.to_string(), true));
+                None
             }
-        });
+        }
     };
 
-    let on_delete_google_creds = move |_| {
-        if g_busy.get_untracked() {
-            return;
-        }
-        let client = api.get_untracked();
-        g_busy.set(true);
-        leptos::task::spawn_local(async move {
-            let res = client.delete_google_credentials().await;
-            let _ = g_busy.try_set(false);
-            match res {
-                Ok(_) => {
-                    load_overview();
-                    on_notify.run((
-                        "저장된 Google OAuth 자격 증명을 삭제했습니다.".to_string(),
-                        false,
-                    ));
-                }
-                Err(err) => on_notify.run((err, true)),
-            }
-        });
+    // Write-only secrets are scrubbed from the form as soon as they are stored.
+    let clear_secret_input = move |target: SyncProvider| {
+        let _ = draft_of(target).try_update(|d| d.secret.clear());
     };
 
-    let on_connect_google = move |_| {
-        if g_connecting.get_untracked() {
+    let on_save_sync = move |_| {
+        if sync_saving.get_untracked() || syncing.get_untracked() {
             return;
         }
-        let client = api.get_untracked();
-        g_connecting.set(true);
-        on_notify.run((
-            "기본 웹 브라우저에서 Google 로그인 및 drive.appdata 권한 동의를 완료해 주세요."
-                .to_string(),
-            false,
-        ));
-        leptos::task::spawn_local(async move {
-            let res = client.connect_google_drive().await;
-            let _ = g_connecting.try_set(false);
-            match res {
-                Ok(ov) => {
-                    let _ = sync_overview.try_set(Some(ov));
-                    on_notify.run((
-                        "Google Drive(drive.appdata) 연결이 완료되었습니다.".to_string(),
-                        false,
-                    ));
-                }
-                Err(err) => {
-                    load_overview();
-                    on_notify.run((err, true));
-                }
-            }
-        });
-    };
-
-    let on_disconnect_google = move |_| {
-        if g_busy.get_untracked() {
+        let Some(config) = read_sync_config() else {
             return;
-        }
+        };
+        let target = provider.get_untracked();
         let client = api.get_untracked();
-        g_busy.set(true);
+        sync_saving.set(true);
         leptos::task::spawn_local(async move {
-            let res = client.disconnect_google_drive().await;
-            let _ = g_busy.try_set(false);
-            match res {
-                Ok(ov) => {
-                    let _ = sync_overview.try_set(Some(ov));
-                    on_notify.run(("Google Drive 연결을 해제했습니다.".to_string(), false));
-                }
-                Err(err) => on_notify.run((err, true)),
-            }
-        });
-    };
-
-    // `None` syncs the saved provider, letting the backend reuse its stored secret.
-    let start_sync = move |config: Option<CloudBackendConfig>| {
-        if syncing.get_untracked() {
-            return;
-        }
-        let client = api.get_untracked();
-        syncing.set(true);
-        leptos::task::spawn_local(async move {
-            let res = match &config {
-                Some(config) => client.run_sync(config).await,
-                None => client.run_configured_sync().await,
+            let req = UpdateSyncSettingsRequest {
+                trigger_mode: None,
+                active_provider: None,
+                backend_config: Some(Some(config)),
             };
-            let _ = syncing.try_set(false);
-            load_overview();
+            let res = client.update_sync_settings(&req).await;
+            let _ = sync_saving.try_set(false);
             match res {
-                Ok(dto) => {
-                    let msg = sync_result_message(&dto);
-                    let _ = last_sync.try_set(Some(dto));
-                    on_notify.run((msg, false));
-                    on_mode_changed.run(());
+                Ok(ov) => {
+                    clear_secret_input(target);
+                    let _ = sync_overview.try_set(Some(ov));
+                    on_notify.run((
+                        format!("{} 동기화 설정을 저장했습니다.", target.label()),
+                        false,
+                    ));
                 }
                 Err(err) => on_notify.run((err, true)),
             }
         });
     };
 
-    // Names Google Drive explicitly so another saved provider is never synced by mistake.
-    let on_sync_google_now = move |_| {
-        start_sync(Some(CloudBackendConfig::GoogleDrive {
-            root: String::new(),
-            access_token: String::new(),
-        }));
+    let on_delete_secret = move |_| {
+        if secret_deleting.get_untracked() {
+            return;
+        }
+        let target = provider.get_untracked();
+        let client = api.get_untracked();
+        secret_deleting.set(true);
+        leptos::task::spawn_local(async move {
+            let res = client.delete_sync_secret(target.as_str()).await;
+            let _ = secret_deleting.try_set(false);
+            match res {
+                Ok(ov) => {
+                    let _ = sync_overview.try_set(Some(ov));
+                    let what = if target == SyncProvider::WebDav {
+                        "비밀번호"
+                    } else {
+                        "API 키"
+                    };
+                    on_notify.run((
+                        format!("저장된 {} {what}를 삭제했습니다.", target.label()),
+                        false,
+                    ));
+                }
+                Err(err) => on_notify.run((err, true)),
+            }
+        });
+    };
+
+    #[cfg(feature = "tauri")]
+    let on_pick_folder = move |_| {
+        let target = provider.get_untracked();
+        let client = api.get_untracked();
+        leptos::task::spawn_local(async move {
+            match client.pick_sync_folder().await {
+                Ok(Some(path)) => {
+                    let _ = draft_of(target).try_update(|d| d.folder = path);
+                }
+                Ok(None) => {}
+                Err(err) => on_notify.run((err, true)),
+            }
+        });
     };
 
     let on_confirm_quota_override = move |_| {
@@ -754,30 +903,30 @@ pub fn SettingsView(
 
     let run_sync = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
-        let root = root.get_untracked();
-        let config = match provider.get_untracked() {
-            SyncProvider::GoogleDrive => return,
-            SyncProvider::LocalFs => CloudBackendConfig::LocalFs { root },
-            SyncProvider::WebDav => CloudBackendConfig::WebDav {
-                endpoint: endpoint.get_untracked(),
-                root,
-                username: non_empty(username.get_untracked()),
-                password: non_empty(password.get_untracked()),
-            },
-            SyncProvider::OneDrive => CloudBackendConfig::OneDrive {
-                root,
-                access_token: access_token.get_untracked(),
-            },
-            SyncProvider::Dropbox => CloudBackendConfig::Dropbox {
-                root,
-                access_token: access_token.get_untracked(),
-            },
+        if syncing.get_untracked() || sync_saving.get_untracked() {
+            return;
+        }
+        let Some(config) = read_sync_config() else {
+            return;
         };
-        let saved = sync_overview
-            .get_untracked()
-            .and_then(|ov| saved_backend_config(&ov.settings));
-        // Saved configs carry no secrets, so equality means the secret field was left blank.
-        start_sync((saved.as_ref() != Some(&config)).then_some(config));
+        let target = provider.get_untracked();
+        let client = api.get_untracked();
+        syncing.set(true);
+        leptos::task::spawn_local(async move {
+            let res = client.run_sync(&config).await;
+            let _ = syncing.try_set(false);
+            load_overview();
+            match res {
+                Ok(dto) => {
+                    clear_secret_input(target);
+                    let msg = sync_result_message(&dto);
+                    let _ = last_sync.try_set(Some(dto));
+                    on_notify.run((msg, false));
+                    on_mode_changed.run(());
+                }
+                Err(err) => on_notify.run((err, true)),
+            }
+        });
     };
 
     view! {
@@ -1016,7 +1165,7 @@ pub fn SettingsView(
                                 <InfoTip
                                     id="tip-sync-provider"
                                     label="저장소 방식 설명"
-                                    text="로컬 데이터와 저장소를 양방향으로 병합하며 최근 수정본이 우선합니다(LWW). 연결하거나 '지금 동기화'에 성공한 저장소가 자동 동기화 대상이 됩니다."
+                                    text="로컬 데이터와 저장소를 양방향으로 병합하며 최근 수정본이 우선합니다(LWW). '설정 저장'을 누르거나 '지금 동기화'에 성공한 저장소가 자동 동기화 대상이 됩니다."
                                 />
                             </span>
                         </legend>
@@ -1034,219 +1183,295 @@ pub fn SettingsView(
                         </div>
                     </fieldset>
 
-                    <Show when=move || provider.get() == SyncProvider::GoogleDrive>
-                        <div class="security-badge-strip">
-                            {move || match sync_overview.get().map(|ov| ov.google_drive) {
-                                Some(gd) if gd.connected => view! {
-                                    <span class="metric-chip positive">"연결됨"</span>
-                                }.into_any(),
-                                Some(gd) if gd.configured => view! {
-                                    <span class="metric-chip warn">"자격 증명 저장됨 · 로그인 필요"</span>
-                                }.into_any(),
-                                _ => view! {
-                                    <span class="metric-chip">"미연결"</span>
-                                }.into_any(),
-                            }}
-                            <span class="metric-chip">"drive.appdata"</span>
-                            {move || sync_overview.get().map(|ov| {
-                                let gd = ov.google_drive;
-                                view! {
-                                    {gd.client_id_masked.map(|masked| view! {
-                                        <span class="metric-chip">{format!("Client ID: {masked}")}</span>
-                                    })}
-                                    <span class="metric-chip">{format!("보안 저장소: {}", gd.secret_storage_backend)}</span>
-                                    {gd.from_env.then(|| view! {
-                                        <span class="metric-chip">"환경변수 자격 증명"</span>
-                                    })}
-                                }
-                            })}
-                        </div>
+                    <Show when=move || provider.get().is_personal_cloud()>
+                        <fieldset class="roast-fieldset">
+                            <legend>"연결 방식"</legend>
+                            <div class="time-mode-toggle sync-mode-toggle">
+                                {CloudConnectionMode::all()
+                                    .into_iter()
+                                    .map(|mode| {
+                                        let is_active = move || draft().with(|d| d.mode == mode);
+                                        let label = match mode {
+                                            CloudConnectionMode::SyncedFolder => {
+                                                format!("{} (권장)", mode.label_ko())
+                                            }
+                                            CloudConnectionMode::ApiKey => mode.label_ko().to_string(),
+                                        };
+                                        view! {
+                                            <button
+                                                id=format!("sync-mode-{}", mode.as_str())
+                                                type="button"
+                                                class=move || if is_active() { "time-mode-btn active" } else { "time-mode-btn" }
+                                                aria-pressed=move || if is_active() { "true" } else { "false" }
+                                                on:click=move |_| {
+                                                    draft_of(provider.get_untracked()).update(|d| d.mode = mode);
+                                                }
+                                            >
+                                                {label}
+                                            </button>
+                                        }
+                                    })
+                                    .collect_view()}
+                            </div>
+                        </fieldset>
+                    </Show>
 
-                        <div class="row">
-                            <button
-                                id="btn-google-connect"
-                                type="button"
-                                class="btn btn-primary"
-                                disabled=move || {
-                                    g_connecting.get()
-                                        || !sync_overview.get().is_some_and(|ov| ov.google_drive.configured)
+                    <Show when=move || {
+                        !is_folder_mode() && (provider.get().is_personal_cloud() || has_stored_secret())
+                    }>
+                        <div class="security-badge-strip" style="align-items: center;">
+                            {move || {
+                                let is_webdav = provider.get() == SyncProvider::WebDav;
+                                if has_stored_secret() {
+                                    view! {
+                                        <span class="metric-chip positive">
+                                            {if is_webdav { "비밀번호 저장됨" } else { "API 키 저장됨" }}
+                                        </span>
+                                    }
+                                    .into_any()
+                                } else {
+                                    view! { <span class="metric-chip">"API 키 없음"</span> }.into_any()
                                 }
-                                on:click=on_connect_google
-                            >
-                                {move || if g_connecting.get() { "브라우저 인증 대기 중..." } else { "연결" }}
-                            </button>
-                            <button
-                                id="btn-google-sync-now"
-                                type="button"
-                                class="btn"
-                                disabled=move || {
-                                    syncing.get()
-                                        || !sync_overview.get().is_some_and(|ov| ov.google_drive.connected)
-                                }
-                                on:click=on_sync_google_now
-                            >
-                                {move || if syncing.get() { "동기화 중..." } else { "지금 동기화" }}
-                            </button>
-                            <Show when=move || sync_overview.get().is_some_and(|ov| ov.google_drive.connected)>
+                            }}
+                            {move || sync_overview.get().map(|ov| view! {
+                                <span class="metric-chip">
+                                    {format!("보안 저장소: {}", ov.secrets.secret_storage_backend)}
+                                </span>
+                            })}
+                            <Show when=has_stored_secret>
                                 <button
+                                    id="btn-sync-secret-delete"
                                     type="button"
-                                    class="btn btn-danger"
-                                    disabled=move || g_busy.get()
-                                    on:click=on_disconnect_google
+                                    class="btn btn-sm btn-danger"
+                                    disabled=move || secret_deleting.get()
+                                    on:click=on_delete_secret
                                 >
-                                    "연결 해제"
+                                    {move || if provider.get() == SyncProvider::WebDav {
+                                        "저장된 비밀번호 삭제"
+                                    } else {
+                                        "저장된 키 삭제"
+                                    }}
                                 </button>
                             </Show>
                         </div>
+                    </Show>
 
-                        <form class="sub-panel stack" style="gap: 0.75rem;" autocomplete="off" on:submit=on_save_google_creds>
-                            <div class="row" style="gap: 0.35rem;">
-                                <strong>"Google OAuth 자격 증명"</strong>
-                                <InfoTip
-                                    id="tip-google-creds"
-                                    label="Google 자격 증명 설명"
-                                    text="쓰기 전용입니다. Client Secret과 토큰은 OS 보안 저장소 또는 암호화 볼트에만 보관되며, 내 드라이브의 앱 전용 숨김 폴더만 접근합니다."
-                                />
-                            </div>
-                            <div class="form-grid-2">
-                                <div class="field">
-                                    <label for="google-client-id">"Client ID"</label>
+                    <form class="stack" autocomplete="off" on:submit=run_sync>
+                        <Show
+                            when=is_folder_mode
+                            fallback=move || view! {
+                                <div class="form-grid">
+                                    <div class="field">
+                                        <label for="sync-root">
+                                            {move || if provider.get().is_personal_cloud() {
+                                                "원격 루트 경로"
+                                            } else {
+                                                "루트 경로 *"
+                                            }}
+                                        </label>
+                                        <input
+                                            id="sync-root"
+                                            type="text"
+                                            autocomplete="off"
+                                            autocapitalize="none"
+                                            spellcheck="false"
+                                            required=move || !provider.get().is_personal_cloud()
+                                            placeholder=move || if provider.get().is_personal_cloud() {
+                                                "/"
+                                            } else {
+                                                "예: /data/sync 또는 /"
+                                            }
+                                            prop:value=move || draft().with(|d| d.root.clone())
+                                            on:input=move |ev| edit_draft(|d, v| d.root = v, event_target_value(&ev))
+                                        />
+                                    </div>
+                                    <Show when=move || provider.get() == SyncProvider::WebDav>
+                                        <div class="field">
+                                            <label for="sync-endpoint">"WebDAV 엔드포인트 URL *"</label>
+                                            <input
+                                                id="sync-endpoint"
+                                                type="url"
+                                                autocomplete="off"
+                                                required
+                                                placeholder="https://dav.example.com/"
+                                                prop:value=move || draft().with(|d| d.endpoint.clone())
+                                                on:input=move |ev| edit_draft(|d, v| d.endpoint = v, event_target_value(&ev))
+                                            />
+                                        </div>
+                                        <div class="field">
+                                            <label for="sync-user">"사용자 이름"</label>
+                                            <input
+                                                id="sync-user"
+                                                type="text"
+                                                autocomplete="off"
+                                                prop:value=move || draft().with(|d| d.username.clone())
+                                                on:input=move |ev| edit_draft(|d, v| d.username = v, event_target_value(&ev))
+                                            />
+                                        </div>
+                                        <div class="field">
+                                            <label for="sync-pass">"비밀번호"</label>
+                                            <input
+                                                id="sync-pass"
+                                                type="password"
+                                                autocomplete="new-password"
+                                                placeholder=move || if has_stored_secret() {
+                                                    "저장된 비밀번호 유지 (변경 시 입력)"
+                                                } else {
+                                                    ""
+                                                }
+                                                prop:value=move || draft().with(|d| d.secret.clone())
+                                                on:input=move |ev| edit_draft(|d, v| d.secret = v, event_target_value(&ev))
+                                            />
+                                        </div>
+                                    </Show>
+                                    <Show when=move || provider.get().is_personal_cloud()>
+                                        <div class="field">
+                                            <div class="label-with-tip">
+                                                <label for="sync-api-key">"API 키 (액세스 토큰)"</label>
+                                                <InfoTip
+                                                    id="tip-sync-api-key"
+                                                    label="API 키 설명"
+                                                    text="클라우드 제공자가 발급한 액세스 토큰입니다. 보안 저장소에만 보관되며 화면이나 데이터베이스에는 남지 않습니다. 제공자에 따라 토큰이 만료될 수 있습니다."
+                                                />
+                                            </div>
+                                            <input
+                                                id="sync-api-key"
+                                                type="password"
+                                                autocomplete="new-password"
+                                                placeholder=move || if has_stored_secret() {
+                                                    "저장된 키 유지 (변경 시 입력)"
+                                                } else {
+                                                    "API 키 또는 액세스 토큰 입력"
+                                                }
+                                                prop:value=move || draft().with(|d| d.secret.clone())
+                                                on:input=move |ev| edit_draft(|d, v| d.secret = v, event_target_value(&ev))
+                                            />
+                                        </div>
+                                    </Show>
+                                </div>
+                            }
+                        >
+                            <div class="field">
+                                <div class="label-with-tip">
+                                    <label for="sync-folder-root">
+                                        {move || format!("{} 동기화 폴더 경로 *", provider.get().label())}
+                                    </label>
+                                    <InfoTip
+                                        id="tip-sync-folder"
+                                        label="동기화 폴더 설명"
+                                        text="지정한 폴더에 CofeStoryData/snapshot.json을 저장하면 Google Drive·OneDrive·Dropbox 데스크톱 앱이 자동으로 업로드합니다. 동기화 시점을 '저장 시'로 두면 변경할 때마다 반영됩니다."
+                                    />
+                                </div>
+                                <div class="sync-folder-row">
                                     <input
-                                        id="google-client-id"
+                                        id="sync-folder-root"
                                         type="text"
                                         autocomplete="off"
                                         autocapitalize="none"
                                         spellcheck="false"
-                                        placeholder="xxxx.apps.googleusercontent.com"
-                                        prop:value=move || g_client_id.get()
-                                        on:input=move |ev| g_client_id.set(event_target_value(&ev))
-                                    />
-                                </div>
-                                <div class="field">
-                                    <label for="google-client-secret">"Client Secret"</label>
-                                    <input
-                                        id="google-client-secret"
-                                        type="password"
-                                        autocomplete="new-password"
-                                        prop:value=move || g_client_secret.get()
-                                        on:input=move |ev| g_client_secret.set(event_target_value(&ev))
-                                    />
-                                </div>
-                            </div>
-                            <div class="row">
-                                <button type="submit" class="btn btn-sm" disabled=move || g_busy.get()>
-                                    "자격 증명 저장"
-                                </button>
-                                <Show when=move || sync_overview.get().is_some_and(|ov| ov.google_drive.has_client_secret && !ov.google_drive.from_env)>
-                                    <button
-                                        type="button"
-                                        class="btn btn-sm btn-danger"
-                                        disabled=move || g_busy.get()
-                                        on:click=on_delete_google_creds
-                                    >
-                                        "자격 증명 삭제"
-                                    </button>
-                                </Show>
-                            </div>
-                        </form>
-
-                        <details class="detail-disclosure">
-                            <summary>"Google Cloud 설정 안내"</summary>
-                            <div class="detail-disclosure-body" style="font-size: 0.9rem;">
-                                <ul style="margin: 0; padding-inline-start: 1.25rem; display: flex; flex-direction: column; gap: 0.35rem;">
-                                    <li>"Google Cloud Console에서 Google Drive API 사용 설정"</li>
-                                    <li>"OAuth 동의 화면 범위에 .../auth/drive.appdata만 추가"</li>
-                                    <li>"OAuth 클라이언트 ID를 '데스크톱 앱' 유형으로 발급"</li>
-                                    <li>
-                                        <strong>"7일 만료 주의: "</strong>
-                                        "게시 상태가 '테스트(Testing)'면 로그인이 7일마다 만료되므로 '프로덕션(In production)'으로 전환"
-                                    </li>
-                                </ul>
-                            </div>
-                        </details>
-                    </Show>
-
-                    <Show when=move || provider.get() != SyncProvider::GoogleDrive>
-                        <form class="stack" autocomplete="off" on:submit=run_sync>
-                            <div class="form-grid">
-                                <div class="field">
-                                    <label for="sync-root">"루트 경로 *"</label>
-                                    <input
-                                        id="sync-root"
-                                        type="text"
-                                        autocomplete="off"
                                         required
-                                        placeholder="예: /data/sync 또는 /"
-                                        prop:value=move || root.get()
-                                        on:input=move |ev| root.set(event_target_value(&ev))
+                                        aria-describedby="sync-folder-hint"
+                                        placeholder=move || provider.get().folder_placeholder()
+                                        prop:value=move || draft().with(|d| d.folder.clone())
+                                        on:input=move |ev| edit_draft(|d, v| d.folder = v, event_target_value(&ev))
                                     />
+                                    {
+                                        #[cfg(feature = "tauri")]
+                                        {
+                                            view! {
+                                                // The native picker only sees this device, not a remote server.
+                                                <Show when=move || api.with(|c| *c.mode() == crate::api::ApiMode::TauriLocal)>
+                                                    <button
+                                                        id="btn-sync-pick-folder"
+                                                        type="button"
+                                                        class="btn"
+                                                        on:click=on_pick_folder
+                                                    >
+                                                        "폴더 찾아보기"
+                                                    </button>
+                                                </Show>
+                                            }
+                                        }
+                                    }
                                 </div>
-                                <Show when=move || provider.get() == SyncProvider::WebDav>
-                                    <div class="field">
-                                        <label for="sync-endpoint">"WebDAV 엔드포인트 URL *"</label>
-                                        <input
-                                            id="sync-endpoint"
-                                            type="url"
-                                            autocomplete="off"
-                                            required
-                                            placeholder="https://dav.example.com/"
-                                            prop:value=move || endpoint.get()
-                                            on:input=move |ev| endpoint.set(event_target_value(&ev))
-                                        />
-                                    </div>
-                                    <div class="field">
-                                        <label for="sync-user">"사용자 이름"</label>
-                                        <input
-                                            id="sync-user"
-                                            type="text"
-                                            autocomplete="off"
-                                            prop:value=move || username.get()
-                                            on:input=move |ev| username.set(event_target_value(&ev))
-                                        />
-                                    </div>
-                                    <div class="field">
-                                        <label for="sync-pass">"비밀번호"</label>
-                                        <input
-                                            id="sync-pass"
-                                            type="password"
-                                            autocomplete="new-password"
-                                            prop:value=move || password.get()
-                                            on:input=move |ev| password.set(event_target_value(&ev))
-                                        />
-                                    </div>
-                                </Show>
-                                <Show when=move || provider.get().uses_access_token()>
-                                    <div class="field">
-                                        <div class="row" style="gap: 0.35rem;">
-                                            <label for="sync-token">"Access Token *"</label>
-                                            <InfoTip
-                                                id="tip-sync-token"
-                                                label="Access Token 설명"
-                                                text="OAuth2 Access Token입니다. 보안 저장소에만 보관되며 데이터베이스에는 저장되지 않습니다."
-                                            />
-                                        </div>
-                                        <input
-                                            id="sync-token"
-                                            type="password"
-                                            autocomplete="new-password"
-                                            prop:value=move || access_token.get()
-                                            on:input=move |ev| access_token.set(event_target_value(&ev))
-                                        />
-                                    </div>
-                                </Show>
+                                <p id="sync-folder-hint" class="hint" style="margin: 0;">
+                                    "웹·NAS·Docker에서는 CofeStory 서버가 실행 중인 컴퓨터에서 접근할 수 있는 폴더 경로입니다."
+                                </p>
                             </div>
-                            <div class="row">
+                            <div class="sync-detect-chips" role="group" aria-label="감지된 동기화 폴더">
+                                {move || {
+                                    let folders = detected_folders
+                                        .with(|f| f.as_ref().map(|f| provider.get().detected_folders(f)))
+                                        .unwrap_or_default();
+                                    if folders.is_empty() {
+                                        return view! {
+                                            <span class="hint">
+                                                {if detecting_folders.get() {
+                                                    "동기화 폴더를 찾는 중..."
+                                                } else {
+                                                    "감지된 폴더가 없습니다. 경로를 직접 입력해 주세요."
+                                                }}
+                                            </span>
+                                        }
+                                        .into_any();
+                                    }
+                                    view! {
+                                        <span class="hint">"감지된 폴더:"</span>
+                                        {folders
+                                            .into_iter()
+                                            .map(|path| {
+                                                let value = path.clone();
+                                                let current = path.clone();
+                                                let is_selected = Memo::new(move |_| {
+                                                    draft().with(|d| d.folder == current)
+                                                });
+                                                view! {
+                                                    <button
+                                                        type="button"
+                                                        class=move || if is_selected.get() { "chip-btn active" } else { "chip-btn" }
+                                                        aria-pressed=move || if is_selected.get() { "true" } else { "false" }
+                                                        on:click=move |_| edit_draft(|d, v| d.folder = v, value.clone())
+                                                    >
+                                                        {path}
+                                                    </button>
+                                                }
+                                            })
+                                            .collect_view()}
+                                    }
+                                    .into_any()
+                                }}
                                 <button
-                                    id="btn-sync-now"
-                                    type="submit"
-                                    class="btn btn-primary"
-                                    disabled=move || syncing.get()
+                                    id="btn-sync-detect"
+                                    type="button"
+                                    class="btn btn-sm"
+                                    disabled=move || detecting_folders.get()
+                                    on:click=move |_| detect_folders(true)
                                 >
-                                    {move || if syncing.get() { "동기화 중..." } else { "지금 동기화" }}
+                                    "다시 찾기"
                                 </button>
                             </div>
-                        </form>
-                    </Show>
+                        </Show>
+
+                        <div class="row">
+                            <button
+                                id="btn-sync-save"
+                                type="button"
+                                class="btn"
+                                disabled=move || sync_saving.get() || syncing.get()
+                                on:click=on_save_sync
+                            >
+                                {move || if sync_saving.get() { "저장 중..." } else { "설정 저장" }}
+                            </button>
+                            <button
+                                id="btn-sync-now"
+                                type="submit"
+                                class="btn btn-primary"
+                                disabled=move || syncing.get() || sync_saving.get()
+                            >
+                                {move || if syncing.get() { "동기화 중..." } else { "지금 동기화" }}
+                            </button>
+                        </div>
+                    </form>
 
                     {move || last_sync.get().map(|dto| view! {
                         <div role="status" class="status-banner success">
@@ -1444,7 +1669,7 @@ pub fn SettingsView(
                     "할당량 초과 경고 — 오늘 동기화 강제 재개"
                 </h2>
                 <p style="margin: 0;">
-                    "Google Drive API에서 403(Quota exceeded) 또는 429(Too Many Requests) 오류가 발생해 오늘 동기화가 일시 중지되었습니다. 유료 과금을 감수하더라도 오늘 동기화를 다시 켜면 Google Cloud 계정에 추가 비용이 발생하거나 요청이 계속 거부될 수 있습니다."
+                    "클라우드 저장소 API에서 403(Quota exceeded) 또는 429(Too Many Requests) 오류가 발생해 오늘 동기화가 일시 중지되었습니다. 유료 과금을 감수하더라도 오늘 동기화를 다시 켜면 해당 클라우드 계정에 추가 비용이 발생하거나 요청이 계속 거부될 수 있습니다."
                 </p>
                 <label class="checkbox-inline" for="quota-override-ack">
                     <input
@@ -1490,5 +1715,96 @@ fn non_empty(raw: String) -> Option<String> {
         None
     } else {
         Some(trimmed.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn settings(active: Option<&str>, config: Option<&str>) -> SyncSettings {
+        SyncSettings {
+            active_provider: active.map(str::to_string),
+            backend_config_json: config.map(str::to_string),
+            ..SyncSettings::default_at(chrono::Utc::now())
+        }
+    }
+
+    #[test]
+    fn restores_provider_mode_and_root() {
+        let (provider, draft) = restore_sync_draft(&settings(
+            Some("one_drive"),
+            Some(
+                r#"{"provider":"one_drive","mode":"synced_folder","root":"C:\\OneDrive\\CofeStory"}"#,
+            ),
+        ));
+        assert_eq!(provider, SyncProvider::OneDrive);
+        assert_eq!(draft.mode, CloudConnectionMode::SyncedFolder);
+        assert_eq!(draft.folder, r"C:\OneDrive\CofeStory");
+        assert_eq!(draft.root, "/");
+
+        let (provider, draft) = restore_sync_draft(&settings(
+            Some("google_drive"),
+            Some(r#"{"provider":"google_drive","mode":"api_key","root":"/apps"}"#),
+        ));
+        assert_eq!(provider, SyncProvider::GoogleDrive);
+        assert_eq!(draft.mode, CloudConnectionMode::ApiKey);
+        assert_eq!(draft.root, "/apps");
+        assert!(draft.folder.is_empty());
+    }
+
+    #[test]
+    fn unsaved_settings_default_to_synced_folder() {
+        let (provider, draft) = restore_sync_draft(&settings(Some("dropbox"), None));
+        assert_eq!(provider, SyncProvider::Dropbox);
+        assert_eq!(draft, SyncDraft::default());
+        assert_eq!(draft.mode, CloudConnectionMode::SyncedFolder);
+    }
+
+    #[test]
+    fn folder_mode_requires_a_path_and_never_sends_the_key() {
+        let mut draft = SyncDraft {
+            secret: "token".to_string(),
+            ..SyncDraft::default()
+        };
+        assert!(draft.to_config(SyncProvider::Dropbox, false).is_err());
+
+        draft.folder = " /home/me/Dropbox ".to_string();
+        assert_eq!(
+            draft.to_config(SyncProvider::Dropbox, false),
+            Ok(CloudBackendConfig::Dropbox {
+                mode: CloudConnectionMode::SyncedFolder,
+                root: "/home/me/Dropbox".to_string(),
+                api_key: String::new(),
+            })
+        );
+    }
+
+    #[test]
+    fn api_key_mode_accepts_a_blank_key_only_when_stored() {
+        let draft = SyncDraft {
+            mode: CloudConnectionMode::ApiKey,
+            ..SyncDraft::default()
+        };
+        assert!(draft.to_config(SyncProvider::GoogleDrive, false).is_err());
+        assert!(draft.to_config(SyncProvider::GoogleDrive, true).is_ok());
+    }
+
+    #[test]
+    fn webdav_and_local_fs_round_trip() {
+        let config = CloudBackendConfig::WebDav {
+            endpoint: "https://dav.example.com/".to_string(),
+            root: "/coffee".to_string(),
+            username: Some("me".to_string()),
+            password: None,
+        };
+        let (provider, draft) = SyncDraft::from_config(config.clone());
+        assert_eq!(draft.to_config(provider, true), Ok(config));
+
+        let config = CloudBackendConfig::LocalFs {
+            root: "/data/sync".to_string(),
+        };
+        let (provider, draft) = SyncDraft::from_config(config.clone());
+        assert_eq!(draft.to_config(provider, false), Ok(config));
     }
 }

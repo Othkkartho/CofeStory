@@ -2,12 +2,11 @@ use cofestory_core::{
     AiChatRequest, AiChatResponse, AiConfigDto, AiModelsRequest, AiModelsResponse, AiProvider,
     AiTokenGenerateResponse, Bean, CloudBackendConfig, CreateBeanRequest, CreateCuppingNoteRequest,
     CreateEquipmentRequest, CreateRecipeRequest, CuppingNote, DbImportRequest, DbImportResultDto,
-    EquipmentItem, EquipmentKind, GoogleDriveAuthStatus, HealthStatus, LocalLlmProbeRequest,
-    LocalLlmProbeResponse, NoteFilter, QuotaOverrideRequest, Recipe, Roastery,
-    SaveGoogleCredentialsRequest, ScoreSystem, SyncOverviewDto, SyncResultDto, SyncSnapshot,
-    UpdateAiConfigRequest, UpdateBeanRequest, UpdateCuppingNoteRequest, UpdateEquipmentRequest,
-    UpdateRecipeRequest, UpdateRoasteryRequest, UpdateSyncSettingsRequest, UserPreferences,
-    normalize_https_remote_origin,
+    DetectedCloudFolders, EquipmentItem, EquipmentKind, HealthStatus, LocalLlmProbeRequest,
+    LocalLlmProbeResponse, NoteFilter, QuotaOverrideRequest, Recipe, Roastery, ScoreSystem,
+    SyncOverviewDto, SyncResultDto, SyncSnapshot, UpdateAiConfigRequest, UpdateBeanRequest,
+    UpdateCuppingNoteRequest, UpdateEquipmentRequest, UpdateRecipeRequest, UpdateRoasteryRequest,
+    UpdateSyncSettingsRequest, UserPreferences, normalize_https_remote_origin,
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -497,18 +496,6 @@ impl ApiClient {
         }
     }
 
-    pub async fn run_configured_sync(&self) -> Result<SyncResultDto, String> {
-        match &self.mode {
-            #[cfg(not(feature = "tauri"))]
-            ApiMode::WebRelative => http_post("/api/sync/trigger", &serde_json::json!({})).await,
-            ApiMode::RemoteHttp(base) => {
-                http_post(&join_url(base, "/api/sync/trigger"), &serde_json::json!({})).await
-            }
-            #[cfg(feature = "tauri")]
-            ApiMode::TauriLocal => tauri_invoke("run_configured_sync", &EmptyArgs {}).await,
-        }
-    }
-
     pub async fn get_sync_overview(&self) -> Result<SyncOverviewDto, String> {
         match &self.mode {
             #[cfg(not(feature = "tauri"))]
@@ -538,72 +525,43 @@ impl ApiClient {
         }
     }
 
-    pub async fn save_google_credentials(
-        &self,
-        req: &SaveGoogleCredentialsRequest,
-    ) -> Result<GoogleDriveAuthStatus, String> {
+    /// Lists synced cloud drive folders found on the machine that stores the data.
+    pub async fn detect_cloud_sync_folders(&self) -> Result<DetectedCloudFolders, String> {
         match &self.mode {
             #[cfg(not(feature = "tauri"))]
-            ApiMode::WebRelative => http_post("/api/sync/google/credentials", req).await,
-            ApiMode::RemoteHttp(base) => {
-                http_post(&join_url(base, "/api/sync/google/credentials"), req).await
-            }
+            ApiMode::WebRelative => http_get("/api/sync/cloud-folders").await,
+            ApiMode::RemoteHttp(base) => http_get(&join_url(base, "/api/sync/cloud-folders")).await,
+            #[cfg(feature = "tauri")]
+            ApiMode::TauriLocal => tauri_invoke("detect_cloud_sync_folders", &EmptyArgs {}).await,
+        }
+    }
+
+    /// Deletes the stored API key or password of `provider` (a `SyncSettings::active_provider` id).
+    pub async fn delete_sync_secret(&self, provider: &str) -> Result<SyncOverviewDto, String> {
+        let path = format!("/api/sync/secret?provider={provider}");
+        match &self.mode {
+            #[cfg(not(feature = "tauri"))]
+            ApiMode::WebRelative => http_delete_json(&path).await,
+            ApiMode::RemoteHttp(base) => http_delete_json(&join_url(base, &path)).await,
             #[cfg(feature = "tauri")]
             ApiMode::TauriLocal => {
                 #[derive(Serialize)]
                 struct Args<'a> {
-                    req: &'a SaveGoogleCredentialsRequest,
+                    provider: &'a str,
                 }
-                tauri_invoke("save_google_credentials", &Args { req }).await
+                tauri_invoke("delete_sync_secret", &Args { provider }).await
             }
         }
     }
 
-    pub async fn delete_google_credentials(&self) -> Result<GoogleDriveAuthStatus, String> {
+    /// Opens the native folder picker. Returns `None` when the user cancels.
+    #[cfg(feature = "tauri")]
+    pub async fn pick_sync_folder(&self) -> Result<Option<String>, String> {
         match &self.mode {
-            #[cfg(not(feature = "tauri"))]
-            ApiMode::WebRelative => http_delete_json("/api/sync/google/credentials").await,
-            ApiMode::RemoteHttp(base) => {
-                http_delete_json(&join_url(base, "/api/sync/google/credentials")).await
+            ApiMode::RemoteHttp(_) => {
+                Err("원격 서버의 폴더는 경로를 직접 입력해 주세요.".to_string())
             }
-            #[cfg(feature = "tauri")]
-            ApiMode::TauriLocal => tauri_invoke("delete_google_credentials", &EmptyArgs {}).await,
-        }
-    }
-
-    pub async fn connect_google_drive(&self) -> Result<SyncOverviewDto, String> {
-        match &self.mode {
-            #[cfg(not(feature = "tauri"))]
-            ApiMode::WebRelative => {
-                http_post("/api/sync/google/connect", &serde_json::json!({})).await
-            }
-            ApiMode::RemoteHttp(base) => {
-                http_post(
-                    &join_url(base, "/api/sync/google/connect"),
-                    &serde_json::json!({}),
-                )
-                .await
-            }
-            #[cfg(feature = "tauri")]
-            ApiMode::TauriLocal => tauri_invoke("connect_google_drive", &EmptyArgs {}).await,
-        }
-    }
-
-    pub async fn disconnect_google_drive(&self) -> Result<SyncOverviewDto, String> {
-        match &self.mode {
-            #[cfg(not(feature = "tauri"))]
-            ApiMode::WebRelative => {
-                http_post("/api/sync/google/disconnect", &serde_json::json!({})).await
-            }
-            ApiMode::RemoteHttp(base) => {
-                http_post(
-                    &join_url(base, "/api/sync/google/disconnect"),
-                    &serde_json::json!({}),
-                )
-                .await
-            }
-            #[cfg(feature = "tauri")]
-            ApiMode::TauriLocal => tauri_invoke("disconnect_google_drive", &EmptyArgs {}).await,
+            ApiMode::TauriLocal => tauri_invoke("pick_sync_folder", &EmptyArgs {}).await,
         }
     }
 
