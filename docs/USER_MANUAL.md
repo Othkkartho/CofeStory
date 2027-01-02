@@ -1,5 +1,7 @@
 # CofeStory 사용 매뉴얼
 
+**한국어** | [English](USER_MANUAL.en.md)
+
 CofeStory는 내 컴퓨터나 NAS에서 서버를 실행하고 **웹 브라우저로 접속해** 쓰는 홈브루잉 기록 앱입니다. 기록은 모두 내 기기에 저장됩니다.
 
 1. [다운로드 및 서버 실행](#1-다운로드-및-서버-실행)
@@ -123,6 +125,10 @@ COFESTORY_BIND=0.0.0.0:8080 COFESTORY_DB_PATH="$HOME/cofestory/data/cofestory.db
 | 관리 | 원두 관리 · 기물 관리 |
 | 유틸 | 플레이버 휠 · 커피 품종 · AI 어시스턴트 |
 
+<img src="../crates/cofestory-ui/assets/manual/mobile-home.png" alt="등록 현황, 바로가기와 하단 5개 탭이 있는 모바일 홈 화면" width="260" />
+
+*모바일 홈 화면. 하단 탭으로 홈, 브루잉, 관리, 유틸, 설정을 오갑니다.*
+
 ---
 
 ## 3. 화면 둘러보기와 자동 갱신
@@ -131,6 +137,10 @@ COFESTORY_BIND=0.0.0.0:8080 COFESTORY_DB_PATH="$HOME/cofestory/data/cofestory.db
 - **튜토리얼**: 처음 접속하면 5단계 안내가 열립니다. `건너뛰기`로 바로 닫을 수 있습니다.
 - **사용 매뉴얼**: `?` 버튼을 누르면 기능별 요약이 열립니다. PC에서는 왼쪽 메뉴 아래의 `도움말 (?)`입니다.
 - **자동 갱신**: 다른 기기나 AI(MCP)가 바꾼 내용이 `F5` 없이 몇 초 안에 화면에 반영됩니다. 서버가 변경 사항을 실시간으로 알리고(SSE), 연결이 끊기면 화면이 주기적으로 직접 확인합니다.
+
+![왼쪽 메뉴, 등록 현황과 기능 바로가기가 있는 PC 홈 화면](../crates/cofestory-ui/assets/manual/home.png)
+
+*PC 홈 화면. 위쪽 카드에서 레시피, 브루잉 노트, 활성 원두, 기물 수를 확인합니다.*
 
 ---
 
@@ -159,6 +169,10 @@ COFESTORY_BIND=0.0.0.0:8080 COFESTORY_DB_PATH="$HOME/cofestory/data/cofestory.db
 
 변환값은 기준점 사이를 직선으로 이은 **추정치**입니다.
 
+![Comandante C40 그라인더의 클릭과 마이크론 변환 창](../crates/cofestory-ui/assets/manual/equipment-calibration.png)
+
+*그라인더 자세히 보기 창. 클릭 수나 마이크론 중 하나를 입력하면 나머지가 계산됩니다.*
+
 ---
 
 ## 5. 원두 관리와 번호 아카이빙
@@ -182,6 +196,10 @@ COFESTORY_BIND=0.0.0.0:8080 COFESTORY_DB_PATH="$HOME/cofestory/data/cofestory.db
 **원두 소진**: 다 마신 원두는 삭제하는 대신 `원두 소진`을 체크하세요. 기록은 남고 브루잉 노트의 원두 선택 목록에서만 빠집니다.
 
 **원두 선택 목록 순서**: 번호가 큰 원두부터 표시됩니다. 번호가 없는 원두는 그 뒤에 최근 등록순으로 나옵니다.
+
+![#1부터 #3까지 번호가 붙은 원두 카드 목록](../crates/cofestory-ui/assets/manual/beans.png)
+
+*원두 관리 화면. 카드에서 번호, 로스터리, 로스팅 날짜와 경과일, 향미를 확인합니다.*
 
 ---
 
@@ -213,6 +231,10 @@ COFESTORY_BIND=0.0.0.0:8080 COFESTORY_DB_PATH="$HOME/cofestory/data/cofestory.db
 - **필터**: 추출 방식, **레시피 분류**(일반 · 바리에이션), **드리퍼**, **드리퍼 종류**(콘 · 플랫바텀 · 하이브리드 · 스위치)로 좁힐 수 있습니다. 선택한 조건은 저장되며, `초기화`로 한 번에 지웁니다.
 - 드리퍼 종류는 기물 관리에 등록한 타입을 따르고, 등록된 타입이 없으면 드리퍼 이름으로 추정합니다.
 
+![우유 재료와 추출 단계가 표시된 카페오레 바리에이션 레시피](../crates/cofestory-ui/assets/manual/recipes.png)
+
+*카페오레 바리에이션 레시피. 더할 재료와 비율, 차수별 푸어와 대기 단계가 표시됩니다.*
+
 ### 타이머
 
 - **드립 트랙**은 붓는 구간(파랑)과 기다리는 구간(주황)을, **스위치 트랙**은 밸브를 열고 닫는 구간을 함께 보여줍니다.
@@ -220,6 +242,10 @@ COFESTORY_BIND=0.0.0.0:8080 COFESTORY_DB_PATH="$HOME/cofestory/data/cofestory.db
 - 바리에이션 레시피는 `차수별 가이드`의 처음과 끝에 준비할 재료와 마지막에 더할 재료를 보여줍니다.
 - 스위치를 조작하기 **10초 전**부터 화면에 카운트다운이 표시됩니다.
 - 추출이 끝나면 `이 추출로 브루잉 노트 작성 →`을 눌러 기록을 이어갑니다.
+
+![드립 트랙, 스위치 트랙과 시각 눈금이 있는 브루잉 타이머](../crates/cofestory-ui/assets/manual/timer.png)
+
+*스위치 레시피의 타이머. 두 트랙이 같은 시간축을 쓰며, 00:35에 밸브가 열립니다.*
 
 ### 브루잉 노트
 
@@ -236,12 +262,20 @@ COFESTORY_BIND=0.0.0.0:8080 COFESTORY_DB_PATH="$HOME/cofestory/data/cofestory.db
 | 기존 (Standard) | 아로마·산미·단맛·쓴맛·바디감 각 1~5점, 종합 점수 0~100점 직접 입력 |
 | CoE | 8개 항목 각 0~8점, 기본 36점을 더해 100점 만점으로 자동 합산 |
 
+![TDS, 수율, 점수와 레이더 차트가 있는 브루잉 노트 목록](../crates/cofestory-ui/assets/manual/notes.png)
+
+*브루잉 노트 목록. 카드에서 TDS, 수율, 종합 점수와 5축 맛 차트를 확인합니다.*
+
 ---
 
 ## 7. 유틸 · AI 어시스턴트 · MCP 연동
 
 - **플레이버 휠**: 향미를 누르면 WCR(World Coffee Research) 향미 사전의 정의와 기준 시료를 볼 수 있습니다.
 - **커피 품종**: 아라비카와 로부스타의 계통도를 살펴보고 WCR 공식 페이지로 이동합니다.
+
+![장미 향미의 WCR 사전 설명과 플레이버 휠](../crates/cofestory-ui/assets/manual/flavor-wheel.png)
+
+*장미를 고른 화면. 휠 위쪽에 기준 시료, 강도, 준비 방법이 표시됩니다.*
 
 ### AI 어시스턴트
 
@@ -285,6 +319,10 @@ COFESTORY_BIND=0.0.0.0:8080 COFESTORY_DB_PATH="$HOME/cofestory/data/cofestory.db
 | WebDAV | 주소, 사용자 이름, 비밀번호 |
 
 같은 기록이 양쪽에 있으면 **나중에 수정한 내용**이 남습니다.
+
+![동기화 시점, 저장소 방식, 연결 방식이 있는 동기화 설정 화면](../crates/cofestory-ui/assets/manual/sync-settings.png)
+
+*Google Drive와 동기화 폴더 지정을 고른 화면. 감지된 폴더가 경로 입력란 아래에 표시됩니다.*
 
 ### Google Drive · OneDrive · Dropbox 연결
 
