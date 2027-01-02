@@ -74,8 +74,15 @@ pub fn matches_recipe_query(recipe: &Recipe, query: &str) -> bool {
         recipe.description.as_deref(),
         water.as_deref(),
         recipe.memo.as_deref(),
+        Some(recipe.recipe_category.label_ko()),
     ]
     .into_iter()
+    .chain(
+        recipe
+            .additives
+            .iter()
+            .flat_map(|a| [Some(a.name.as_str()), a.note.as_deref()]),
+    )
     .flatten()
     .collect::<Vec<_>>()
     .join(" ");
@@ -151,7 +158,7 @@ pub fn sort_beans_for_picker(beans: &mut [Bean]) {
 mod tests {
     use super::*;
     use crate::bean::CreateBeanRequest;
-    use crate::recipe::WaterRecommendationKind;
+    use crate::recipe::{AdditiveTiming, RecipeAdditive, RecipeCategory, WaterRecommendationKind};
     use chrono::{DateTime, Duration, Utc};
     use uuid::Uuid;
 
@@ -172,6 +179,8 @@ mod tests {
             dripper: dripper.to_string(),
             filter: None,
             brew_style: Default::default(),
+            recipe_category: Default::default(),
+            additives: Vec::new(),
             ice_g: None,
             is_switch_dripper: false,
             grind: Default::default(),
@@ -292,6 +301,45 @@ mod tests {
             assert!(matches_recipe_query(&r, query), "{query}");
         }
         assert!(!matches_recipe_query(&r, "오리가미"));
+    }
+
+    #[test]
+    fn recipe_query_searches_category_and_additives() {
+        let mut r = recipe("V60");
+        assert!(matches_recipe_query(&r, "브루잉"));
+        assert!(!matches_recipe_query(&r, "바리에이션"));
+
+        r.recipe_category = RecipeCategory::Variation;
+        r.additives = vec![
+            RecipeAdditive {
+                name: "오트 우유".to_string(),
+                amount: 120.0,
+                unit: "ml".to_string(),
+                temp_c: Some(60.0),
+                timing: AdditiveTiming::AfterBrew,
+                note: Some("스팀 밀크".to_string()),
+            },
+            RecipeAdditive {
+                name: "Vanilla Syrup".to_string(),
+                amount: 10.0,
+                unit: "g".to_string(),
+                temp_c: None,
+                timing: AdditiveTiming::BeforeBrew,
+                note: None,
+            },
+        ];
+        for query in [
+            "바리에이션",
+            "ㅂㄹㅇㅇㅅ",
+            "우유",
+            "ㅇㅌㅇㅇ",
+            "스팀",
+            "ㅅㅌ",
+            "vanilla v60",
+        ] {
+            assert!(matches_recipe_query(&r, query), "{query}");
+        }
+        assert!(!matches_recipe_query(&r, "초콜릿"));
     }
 
     #[test]

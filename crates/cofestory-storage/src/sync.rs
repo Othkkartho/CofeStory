@@ -1,22 +1,20 @@
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use chrono::{Local, Utc};
 use cofestory_core::{
-    CloudBackendConfig, GoogleDriveAuthStatus, QuotaOverrideRequest, SaveGoogleCredentialsRequest,
-    SyncOverviewDto, SyncResultDto, SyncSettings, SyncSnapshot, SyncTriggerMode,
+    CloudBackendConfig, CloudConnectionMode, DetectedCloudFolders, QuotaOverrideRequest,
+    SyncOverviewDto, SyncResultDto, SyncSecretStatus, SyncSettings, SyncSnapshot, SyncTriggerMode,
     UpdateSyncSettingsRequest, merge_lww,
 };
 use opendal::{ErrorKind, Operator, services};
 use tokio::sync::Mutex;
 
 use crate::error::StorageError;
-use crate::gdrive::{
-    GoogleOAuthEndpoints, build_google_auth_status, check_quota_error,
-    connect_google_drive_loopback, delete_google_credentials, disconnect_google_tokens,
-    ensure_valid_access_token, sync_google_drive_appdata,
-};
 use crate::repository::StorageRepository;
-use crate::secrets::{KEY_DROPBOX_TOKEN, KEY_ONEDRIVE_TOKEN, KEY_WEBDAV_PASSWORD, SecretStore};
+use crate::secrets::{
+    KEY_DROPBOX_TOKEN, KEY_GOOGLE_DRIVE_TOKEN, KEY_ONEDRIVE_TOKEN, KEY_WEBDAV_PASSWORD, SecretStore,
+};
 use crate::sqlite::SqliteRepository;
 
 /// Default remote snapshot path inside the configured OpenDAL root.
@@ -34,10 +32,30 @@ impl CloudSyncService {
     /// Builds an OpenDAL [`Operator`] from a [`CloudBackendConfig`].
     pub fn build_operator(config: &CloudBackendConfig) -> Result<Operator, StorageError> {
         let operator = match config {
-            CloudBackendConfig::LocalFs { root } => {
+            CloudBackendConfig::LocalFs { root }
+            | CloudBackendConfig::GoogleDrive {
+                mode: CloudConnectionMode::SyncedFolder,
+                root,
+                ..
+            }
+            | CloudBackendConfig::OneDrive {
+                mode: CloudConnectionMode::SyncedFolder,
+                root,
+                ..
+            }
+            | CloudBackendConfig::Dropbox {
+                mode: CloudConnectionMode::SyncedFolder,
+                root,
+                ..
+            } => {
+                let root = root.trim();
+                if root.is_empty() {
+                    return Err(StorageError::SyncNotConfigured(
+                        "동기화 폴더 경로가 비어 있습니다.".to_string(),
+                    ));
+                }
                 std::fs::create_dir_all(root)?;
-                let builder = services::Fs::default().root(root);
-                Operator::new(builder)?.finish()
+                Operator::new(services::Fs::default().root(root))?.finish()
             }
             CloudBackendConfig::WebDav {
                 endpoint,
@@ -54,22 +72,34 @@ impl CloudSyncService {
                 }
                 Operator::new(builder)?.finish()
             }
-            CloudBackendConfig::GoogleDrive { root, access_token } => {
+            CloudBackendConfig::GoogleDrive {
+                mode: CloudConnectionMode::ApiKey,
+                root,
+                api_key,
+            } => {
                 let builder = services::Gdrive::default()
-                    .root(root)
-                    .access_token(access_token);
+                    .root(remote_root(root))
+                    .access_token(require_api_key("Google Drive", api_key)?);
                 Operator::new(builder)?.finish()
             }
-            CloudBackendConfig::OneDrive { root, access_token } => {
+            CloudBackendConfig::OneDrive {
+                mode: CloudConnectionMode::ApiKey,
+                root,
+                api_key,
+            } => {
                 let builder = services::Onedrive::default()
-                    .root(root)
-                    .access_token(access_token);
+                    .root(remote_root(root))
+                    .access_token(require_api_key("OneDrive", api_key)?);
                 Operator::new(builder)?.finish()
             }
-            CloudBackendConfig::Dropbox { root, access_token } => {
+            CloudBackendConfig::Dropbox {
+                mode: CloudConnectionMode::ApiKey,
+                root,
+                api_key,
+            } => {
                 let builder = services::Dropbox::default()
-                    .root(root)
-                    .access_token(access_token);
+                    .root(remote_root(root))
+                    .access_token(require_api_key("Dropbox", api_key)?);
                 Operator::new(builder)?.finish()
             }
         };
@@ -113,6 +143,23 @@ impl CloudSyncService {
     }
 }
 
+/// Returns the trimmed remote root, defaulting to the drive root.
+fn remote_root(root: &str) -> &str {
+    match root.trim() {
+        "" => "/",
+        trimmed => trimmed,
+    }
+}
+
+fn require_api_key<'a>(provider: &str, api_key: &'a str) -> Result<&'a str, StorageError> {
+    match api_key.trim() {
+        "" => Err(StorageError::SyncNotConfigured(format!(
+            "{provider} API 키가 비어 있습니다."
+        ))),
+        key => Ok(key),
+    }
+}
+
 fn classify_opendal_error(err: opendal::Error) -> StorageError {
     let msg = err.to_string();
     let lower = msg.to_ascii_lowercase();
@@ -136,30 +183,23 @@ fn classify_opendal_error(err: opendal::Error) -> StorageError {
             message: msg,
         };
     }
-    let _ = check_quota_error(reqwest::StatusCode::OK, "");
     StorageError::from(err)
 }
 
 /// High-level sync coordinator managing trigger modes, daily 403/429 quota guard,
-/// explicit cost-warning override, secret vault storage, and Google Drive `drive.appdata` OAuth.
+/// explicit cost-warning override, and secret vault storage.
 #[derive(Clone)]
 pub struct SyncManager {
     repo: Arc<SqliteRepository>,
     secrets: Arc<dyn SecretStore>,
-    endpoints: GoogleOAuthEndpoints,
     sync_lock: Arc<Mutex<()>>,
 }
 
 impl SyncManager {
-    pub fn new(
-        repo: Arc<SqliteRepository>,
-        secrets: Arc<dyn SecretStore>,
-        endpoints: GoogleOAuthEndpoints,
-    ) -> Self {
+    pub fn new(repo: Arc<SqliteRepository>, secrets: Arc<dyn SecretStore>) -> Self {
         Self {
             repo,
             secrets,
-            endpoints,
             sync_lock: Arc::new(Mutex::new(())),
         }
     }
@@ -176,13 +216,12 @@ impl SyncManager {
             settings.updated_at = Utc::now();
             self.repo.save_sync_settings(&settings).await?;
         }
-        let google_drive = build_google_auth_status(self.secrets.as_ref());
         let quota_blocked_today = settings.quota.is_blocked_for_date(today);
         let quota_override_active_today = settings.quota.is_override_active_for_date(today);
 
         Ok(SyncOverviewDto {
             settings,
-            google_drive,
+            secrets: self.secret_status(),
             today_date: today.to_string(),
             quota_blocked_today,
             quota_override_active_today,
@@ -219,50 +258,42 @@ impl SyncManager {
         self.overview().await
     }
 
-    pub async fn save_google_credentials(
+    /// Deletes the stored secret of `provider` (`google_drive`, `one_drive`, `dropbox`, `webdav`).
+    pub async fn delete_provider_secret(
         &self,
-        req: SaveGoogleCredentialsRequest,
-    ) -> Result<GoogleDriveAuthStatus, StorageError> {
-        save_google_credentials_and_clear_stale(self.secrets.as_ref(), &req)?;
-        Ok(build_google_auth_status(self.secrets.as_ref()))
-    }
-
-    pub async fn delete_google_credentials(&self) -> Result<GoogleDriveAuthStatus, StorageError> {
-        delete_google_credentials(self.secrets.as_ref())?;
-        let mut settings = self.repo.load_sync_settings().await?;
-        if settings.active_provider.as_deref() == Some("google_drive") {
-            settings.active_provider = None;
-            settings.updated_at = Utc::now();
-            self.repo.save_sync_settings(&settings).await?;
-        }
-        Ok(build_google_auth_status(self.secrets.as_ref()))
-    }
-
-    pub async fn connect_google_drive(
-        &self,
-        open_browser: impl FnOnce(&str) -> Result<(), String>,
+        provider: &str,
     ) -> Result<SyncOverviewDto, StorageError> {
-        let _status =
-            connect_google_drive_loopback(self.secrets.as_ref(), &self.endpoints, open_browser)
-                .await?;
-        let mut settings = self.repo.load_sync_settings().await?;
-        settings.active_provider = Some("google_drive".to_string());
-        settings.backend_config_json = None;
-        settings.last_sync_error = None;
-        settings.updated_at = Utc::now();
-        self.repo.save_sync_settings(&settings).await?;
+        let key = match provider {
+            "google_drive" => KEY_GOOGLE_DRIVE_TOKEN,
+            "one_drive" => KEY_ONEDRIVE_TOKEN,
+            "dropbox" => KEY_DROPBOX_TOKEN,
+            "webdav" => KEY_WEBDAV_PASSWORD,
+            other => {
+                return Err(StorageError::SyncNotConfigured(format!(
+                    "알 수 없는 클라우드 제공자 '{other}'"
+                )));
+            }
+        };
+        self.secrets.delete(key)?;
         self.overview().await
     }
 
-    pub async fn disconnect_google_drive(&self) -> Result<SyncOverviewDto, StorageError> {
-        disconnect_google_tokens(self.secrets.as_ref())?;
-        let mut settings = self.repo.load_sync_settings().await?;
-        if settings.active_provider.as_deref() == Some("google_drive") {
-            settings.active_provider = None;
-            settings.updated_at = Utc::now();
-            self.repo.save_sync_settings(&settings).await?;
+    fn secret_status(&self) -> SyncSecretStatus {
+        let has = |key: &str| match self.secrets.get(key) {
+            Ok(value) => value.is_some_and(|v| !v.trim().is_empty()),
+            Err(err) => {
+                // Settings must stay reachable so that the secret can be re-entered.
+                tracing::warn!("failed to read sync secret '{key}': {err}");
+                false
+            }
+        };
+        SyncSecretStatus {
+            secret_storage_backend: self.secrets.backend_label().to_string(),
+            has_google_drive_key: has(KEY_GOOGLE_DRIVE_TOKEN),
+            has_one_drive_key: has(KEY_ONEDRIVE_TOKEN),
+            has_dropbox_key: has(KEY_DROPBOX_TOKEN),
+            has_webdav_password: has(KEY_WEBDAV_PASSWORD),
         }
-        self.overview().await
     }
 
     pub async fn approve_quota_override(
@@ -291,6 +322,8 @@ impl SyncManager {
     }
 
     /// Runs a sync using an explicit backend configuration (persisting non-secret config as active).
+    ///
+    /// Blank secrets in `config` are filled from the secret store.
     pub async fn sync_with_config(
         &self,
         config: &CloudBackendConfig,
@@ -307,29 +340,15 @@ impl SyncManager {
         let _guard = self.sync_lock.lock().await;
         let mut settings = self.ensure_quota_allowed(today).await?;
 
-        let result = match config {
-            CloudBackendConfig::GoogleDrive { .. } => {
-                // If connected via personal OAuth loopback flow, always use drive.appdata REST API.
-                let auth = build_google_auth_status(self.secrets.as_ref());
-                if auth.connected {
-                    sync_google_drive_appdata(
-                        self.repo.as_ref(),
-                        self.secrets.as_ref(),
-                        &self.endpoints,
-                    )
-                    .await
-                } else {
-                    CloudSyncService::sync(self.repo.as_ref(), config).await
-                }
-            }
-            _ => CloudSyncService::sync(self.repo.as_ref(), config).await,
-        };
+        let mut hydrated = config.clone();
+        self.hydrate_config_secrets(&mut hydrated)?;
+        let result = CloudSyncService::sync(self.repo.as_ref(), &hydrated).await;
 
         self.finalize_sync_result(&mut settings, result, Some(config), today)
             .await
     }
 
-    /// Runs sync using the currently configured active provider (Google Drive `drive.appdata` or OpenDAL).
+    /// Runs sync using the currently configured active backend.
     pub async fn sync_configured(&self) -> Result<SyncResultDto, StorageError> {
         self.sync_configured_for_date(&today_local_date_str()).await
     }
@@ -341,49 +360,26 @@ impl SyncManager {
         let _guard = self.sync_lock.lock().await;
         let mut settings = self.ensure_quota_allowed(today).await?;
 
-        let provider = settings.active_provider.as_deref();
-        let result = if provider == Some("google_drive") {
-            sync_google_drive_appdata(self.repo.as_ref(), self.secrets.as_ref(), &self.endpoints)
-                .await
-        } else if let Some(ref raw) = settings.backend_config_json {
-            let mut cfg: CloudBackendConfig = serde_json::from_str(raw)?;
-            self.hydrate_config_secrets(&mut cfg)?;
-            CloudSyncService::sync(self.repo.as_ref(), &cfg).await
-        } else if build_google_auth_status(self.secrets.as_ref()).connected {
-            settings.active_provider = Some("google_drive".to_string());
-            sync_google_drive_appdata(self.repo.as_ref(), self.secrets.as_ref(), &self.endpoints)
-                .await
-        } else {
-            return Err(StorageError::OAuthNotConnected);
-        };
+        let config = self.load_backend_config(&settings)?.ok_or_else(|| {
+            StorageError::SyncNotConfigured("설정에서 저장소를 먼저 연결해 주세요.".to_string())
+        })?;
+        let result = CloudSyncService::sync(self.repo.as_ref(), &config).await;
 
         self.finalize_sync_result(&mut settings, result, None, today)
             .await
     }
 
-    /// Silently refreshes an expired Google OAuth access token in the background on app launch.
-    pub async fn warm_google_token_in_background(&self) {
-        let today = today_local_date_str();
-        let Ok(settings) = self.repo.load_sync_settings().await else {
-            return;
+    /// Loads the persisted backend config with its secrets filled in.
+    fn load_backend_config(
+        &self,
+        settings: &SyncSettings,
+    ) -> Result<Option<CloudBackendConfig>, StorageError> {
+        let Some(raw) = settings.backend_config_json.as_deref() else {
+            return Ok(None);
         };
-        if settings.quota.is_blocked_for_date(&today) {
-            return;
-        }
-        let status = build_google_auth_status(self.secrets.as_ref());
-        if !status.configured || !status.connected {
-            return;
-        }
-        if let Err(StorageError::QuotaExceeded {
-            status: code,
-            message,
-        }) = ensure_valid_access_token(self.secrets.as_ref(), &self.endpoints, false).await
-        {
-            let mut s = settings;
-            s.quota.record_quota_exceeded(&today, code, message);
-            s.updated_at = Utc::now();
-            let _ = self.repo.save_sync_settings(&s).await;
-        }
+        let mut config: CloudBackendConfig = serde_json::from_str(raw)?;
+        self.hydrate_config_secrets(&mut config)?;
+        Ok(Some(config))
     }
 
     /// Fires a background sync after a local save when `trigger_mode == SyncTriggerMode::OnSave`.
@@ -424,12 +420,19 @@ impl SyncManager {
         }
     }
 
+    /// Returns true if a backend is configured with everything needed to attempt a sync.
     fn has_active_backend(&self, settings: &SyncSettings) -> bool {
-        if settings.active_provider.as_deref() == Some("google_drive") {
-            return build_google_auth_status(self.secrets.as_ref()).connected;
+        match self.load_backend_config(settings) {
+            Ok(Some(mut config)) => match cloud_drive_secret(&mut config) {
+                Some((CloudConnectionMode::ApiKey, api_key, _)) => !api_key.trim().is_empty(),
+                _ => true,
+            },
+            Ok(None) => false,
+            Err(err) => {
+                tracing::warn!("ignoring unreadable cloud sync config: {err}");
+                false
+            }
         }
-        settings.backend_config_json.is_some()
-            || build_google_auth_status(self.secrets.as_ref()).connected
     }
 
     async fn ensure_quota_allowed(&self, today: &str) -> Result<SyncSettings, StorageError> {
@@ -468,10 +471,7 @@ impl SyncManager {
                 if let Some(cfg) = persisted_cfg {
                     let sanitized = self.strip_and_store_config_secrets(cfg)?;
                     settings.active_provider = Some(provider_name(&sanitized).to_string());
-                    settings.backend_config_json = match sanitized {
-                        CloudBackendConfig::GoogleDrive { .. } => None,
-                        other => Some(serde_json::to_string(&other)?),
-                    };
+                    settings.backend_config_json = Some(serde_json::to_string(&sanitized)?);
                 }
                 settings.updated_at = Utc::now();
                 self.repo.save_sync_settings(settings).await?;
@@ -495,90 +495,64 @@ impl SyncManager {
         }
     }
 
+    /// Moves secrets from `config` into the secret store and returns the config without them.
+    /// Blank secrets leave the stored value untouched.
     fn strip_and_store_config_secrets(
         &self,
         config: &CloudBackendConfig,
     ) -> Result<CloudBackendConfig, StorageError> {
-        Ok(match config {
-            CloudBackendConfig::LocalFs { root } => {
-                CloudBackendConfig::LocalFs { root: root.clone() }
+        let mut sanitized = config.clone();
+        if let CloudBackendConfig::WebDav { password, .. } = &mut sanitized {
+            if let Some(pass) = password.take().filter(|s| !s.is_empty()) {
+                self.secrets.set(KEY_WEBDAV_PASSWORD, &pass)?;
             }
-            CloudBackendConfig::WebDav {
-                endpoint,
-                root,
-                username,
-                password,
-            } => {
-                if let Some(pass) = password.as_deref().filter(|s| !s.is_empty()) {
-                    self.secrets.set(KEY_WEBDAV_PASSWORD, pass)?;
-                }
-                CloudBackendConfig::WebDav {
-                    endpoint: endpoint.clone(),
-                    root: root.clone(),
-                    username: username.clone(),
-                    password: None,
-                }
+        } else if let Some((mode, api_key, secret_key)) = cloud_drive_secret(&mut sanitized) {
+            if mode == CloudConnectionMode::ApiKey && !api_key.trim().is_empty() {
+                self.secrets.set(secret_key, api_key.trim())?;
             }
-            CloudBackendConfig::GoogleDrive { root, .. } => CloudBackendConfig::GoogleDrive {
-                root: root.clone(),
-                access_token: String::new(),
-            },
-            CloudBackendConfig::OneDrive { root, access_token } => {
-                if !access_token.trim().is_empty() {
-                    self.secrets.set(KEY_ONEDRIVE_TOKEN, access_token.trim())?;
-                }
-                CloudBackendConfig::OneDrive {
-                    root: root.clone(),
-                    access_token: String::new(),
-                }
-            }
-            CloudBackendConfig::Dropbox { root, access_token } => {
-                if !access_token.trim().is_empty() {
-                    self.secrets.set(KEY_DROPBOX_TOKEN, access_token.trim())?;
-                }
-                CloudBackendConfig::Dropbox {
-                    root: root.clone(),
-                    access_token: String::new(),
-                }
-            }
-        })
+            api_key.clear();
+        }
+        Ok(sanitized)
     }
 
+    /// Fills blank secrets in `config` from the secret store.
     fn hydrate_config_secrets(&self, config: &mut CloudBackendConfig) -> Result<(), StorageError> {
-        match config {
-            CloudBackendConfig::WebDav { password, .. } => {
-                if password.is_none() {
-                    *password = self
-                        .secrets
-                        .get(KEY_WEBDAV_PASSWORD)?
-                        .map(|z| z.to_string());
-                }
+        if let CloudBackendConfig::WebDav { password, .. } = config {
+            if password.as_deref().is_none_or(str::is_empty) {
+                *password = self
+                    .secrets
+                    .get(KEY_WEBDAV_PASSWORD)?
+                    .map(|z| z.to_string());
             }
-            CloudBackendConfig::OneDrive { access_token, .. } => {
-                if access_token.trim().is_empty()
-                    && let Some(tok) = self.secrets.get(KEY_ONEDRIVE_TOKEN)?
-                {
-                    *access_token = tok.to_string();
-                }
+        } else if let Some((mode, api_key, secret_key)) = cloud_drive_secret(config) {
+            if mode == CloudConnectionMode::SyncedFolder {
+                api_key.clear();
+            } else if api_key.trim().is_empty()
+                && let Some(stored) = self.secrets.get(secret_key)?
+            {
+                *api_key = stored.to_string();
             }
-            CloudBackendConfig::Dropbox { access_token, .. } => {
-                if access_token.trim().is_empty()
-                    && let Some(tok) = self.secrets.get(KEY_DROPBOX_TOKEN)?
-                {
-                    *access_token = tok.to_string();
-                }
-            }
-            _ => {}
         }
         Ok(())
     }
 }
 
-fn save_google_credentials_and_clear_stale(
-    secrets: &dyn SecretStore,
-    req: &SaveGoogleCredentialsRequest,
-) -> Result<(), StorageError> {
-    crate::gdrive::save_google_credentials(secrets, &req.client_id, &req.client_secret)
+/// Returns the connection mode, API key field, and secret store key of a consumer cloud drive.
+fn cloud_drive_secret(
+    config: &mut CloudBackendConfig,
+) -> Option<(CloudConnectionMode, &mut String, &'static str)> {
+    match config {
+        CloudBackendConfig::GoogleDrive { mode, api_key, .. } => {
+            Some((*mode, api_key, KEY_GOOGLE_DRIVE_TOKEN))
+        }
+        CloudBackendConfig::OneDrive { mode, api_key, .. } => {
+            Some((*mode, api_key, KEY_ONEDRIVE_TOKEN))
+        }
+        CloudBackendConfig::Dropbox { mode, api_key, .. } => {
+            Some((*mode, api_key, KEY_DROPBOX_TOKEN))
+        }
+        CloudBackendConfig::LocalFs { .. } | CloudBackendConfig::WebDav { .. } => None,
+    }
 }
 
 fn provider_name(config: &CloudBackendConfig) -> &'static str {
@@ -588,5 +562,202 @@ fn provider_name(config: &CloudBackendConfig) -> &'static str {
         CloudBackendConfig::GoogleDrive { .. } => "google_drive",
         CloudBackendConfig::OneDrive { .. } => "one_drive",
         CloudBackendConfig::Dropbox { .. } => "dropbox",
+    }
+}
+
+/// Finds locally synced cloud drive folders and suggests a `CofeStory` subfolder in each.
+///
+/// Only existing drive folders are reported; the `CofeStory` subfolder itself may not exist yet.
+pub fn detect_cloud_sync_folders() -> DetectedCloudFolders {
+    detect_folders(std::env::consts::OS, |key| {
+        std::env::var_os(key)
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+    })
+}
+
+fn detect_folders(os: &str, env: impl Fn(&str) -> Option<PathBuf>) -> DetectedCloudFolders {
+    let mut google_drive: Vec<PathBuf> = Vec::new();
+    let mut one_drive: Vec<PathBuf> = Vec::new();
+    let mut dropbox: Vec<PathBuf> = Vec::new();
+
+    if os == "windows" {
+        google_drive.extend(
+            [
+                r"G:\내 드라이브",
+                r"G:\My Drive",
+                r"H:\내 드라이브",
+                r"H:\My Drive",
+            ]
+            .map(PathBuf::from),
+        );
+        one_drive.extend(
+            ["OneDrive", "OneDriveConsumer", "OneDriveCommercial"]
+                .into_iter()
+                .filter_map(&env),
+        );
+        if let Some(home) = env("USERPROFILE") {
+            google_drive.extend(
+                ["Google Drive", "Google 드라이브", "내 드라이브"].map(|name| home.join(name)),
+            );
+            one_drive.push(home.join("OneDrive"));
+            dropbox.push(home.join("Dropbox"));
+        }
+        for base in ["APPDATA", "LOCALAPPDATA"].into_iter().filter_map(&env) {
+            dropbox.extend(dropbox_info_paths(&base.join("Dropbox").join("info.json")));
+        }
+    } else if let Some(home) = env("HOME") {
+        if os == "macos" {
+            let cloud_storage = home.join("Library").join("CloudStorage");
+            for account in dirs_with_prefix(&cloud_storage, "GoogleDrive-") {
+                google_drive.extend(["My Drive", "내 드라이브"].map(|name| account.join(name)));
+            }
+            one_drive.extend(dirs_with_prefix(&cloud_storage, "OneDrive-"));
+            dropbox.push(cloud_storage.join("Dropbox"));
+        }
+        google_drive.push(home.join("Google Drive"));
+        one_drive.push(home.join("OneDrive"));
+        dropbox.push(home.join("Dropbox"));
+    }
+
+    let ignore_case = os == "windows";
+    DetectedCloudFolders {
+        google_drive: suggest_app_folders(google_drive, ignore_case),
+        one_drive: suggest_app_folders(one_drive, ignore_case),
+        dropbox: suggest_app_folders(dropbox, ignore_case),
+    }
+}
+
+/// Keeps existing directories, appends `CofeStory`, and removes duplicates preserving order.
+fn suggest_app_folders(candidates: Vec<PathBuf>, ignore_case: bool) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    candidates
+        .into_iter()
+        .filter(|dir| dir.is_dir())
+        .map(|dir| dir.join("CofeStory").to_string_lossy().into_owned())
+        .filter(|path| {
+            seen.insert(if ignore_case {
+                path.to_lowercase()
+            } else {
+                path.clone()
+            })
+        })
+        .collect()
+}
+
+/// Lists entries of `parent` whose name starts with `prefix`, sorted by path.
+fn dirs_with_prefix(parent: &Path, prefix: &str) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(parent) else {
+        return Vec::new();
+    };
+    let mut dirs: Vec<PathBuf> = entries
+        .flatten()
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with(prefix))
+        .map(|entry| entry.path())
+        .collect();
+    dirs.sort();
+    dirs
+}
+
+/// Reads the account folder paths recorded in the Dropbox client's `info.json`.
+fn dropbox_info_paths(info_json: &Path) -> Vec<PathBuf> {
+    let Some(info) = std::fs::read(info_json)
+        .ok()
+        .and_then(|raw| serde_json::from_slice::<serde_json::Value>(&raw).ok())
+    else {
+        return Vec::new();
+    };
+    ["personal", "business"]
+        .into_iter()
+        .filter_map(|account| info.get(account)?.get("path")?.as_str())
+        .map(PathBuf::from)
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Creates each directory below `home` and runs detection with only `vars` set.
+    fn detect(os: &str, home: &Path, dirs: &[&str], vars: &[(&str, &str)]) -> DetectedCloudFolders {
+        for dir in dirs {
+            std::fs::create_dir_all(home.join(dir)).unwrap();
+        }
+        detect_folders(os, |key| {
+            vars.iter()
+                .find(|(name, _)| *name == key)
+                .map(|(_, rel)| home.join(rel))
+        })
+    }
+
+    fn app_folder(home: &Path, dir: &str) -> String {
+        home.join(dir)
+            .join("CofeStory")
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    #[test]
+    fn windows_detection_reads_dropbox_info_and_removes_duplicates() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        std::fs::create_dir_all(home.join("AppData/Dropbox")).unwrap();
+        std::fs::create_dir_all(home.join("Work")).unwrap();
+        let info = serde_json::json!({
+            "personal": { "path": home.join("Dropbox") },
+            "business": { "path": home.join("Work") }
+        });
+        std::fs::write(home.join("AppData/Dropbox/info.json"), info.to_string()).unwrap();
+
+        let found = detect(
+            "windows",
+            home,
+            &["내 드라이브", "OneDrive", "Dropbox"],
+            &[
+                ("USERPROFILE", ""),
+                ("OneDrive", "OneDrive"),
+                ("OneDriveConsumer", "OneDrive"),
+                ("OneDriveCommercial", "missing"),
+                ("APPDATA", "AppData"),
+                ("LOCALAPPDATA", "missing"),
+            ],
+        );
+        // Real G:/H: drives on the test machine may also be reported.
+        assert!(
+            found
+                .google_drive
+                .contains(&app_folder(home, "내 드라이브"))
+        );
+        assert_eq!(found.one_drive, [app_folder(home, "OneDrive")]);
+        assert_eq!(
+            found.dropbox,
+            [app_folder(home, "Dropbox"), app_folder(home, "Work")]
+        );
+    }
+
+    #[test]
+    fn macos_and_linux_detection() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        let cloud = Path::new("Library").join("CloudStorage");
+        let gdrive = cloud.join("GoogleDrive-me").join("My Drive");
+        let gdrive = gdrive.to_str().unwrap();
+        let onedrive = cloud.join("OneDrive-Personal");
+        let onedrive = onedrive.to_str().unwrap();
+        let vars = [("HOME", "")];
+
+        let found = detect("macos", home, &[gdrive, onedrive, "Dropbox"], &vars);
+        assert_eq!(found.google_drive, [app_folder(home, gdrive)]);
+        assert_eq!(found.one_drive, [app_folder(home, onedrive)]);
+        assert_eq!(found.dropbox, [app_folder(home, "Dropbox")]);
+
+        let found = detect("linux", home, &[], &vars);
+        assert!(found.google_drive.is_empty() && found.one_drive.is_empty());
+        assert_eq!(found.dropbox, [app_folder(home, "Dropbox")]);
+
+        assert_eq!(
+            detect("linux", home, &[], &[]),
+            DetectedCloudFolders::default()
+        );
     }
 }

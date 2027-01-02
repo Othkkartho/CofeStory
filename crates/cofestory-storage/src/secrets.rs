@@ -9,11 +9,7 @@ use zeroize::Zeroizing;
 
 use crate::error::StorageError;
 
-pub const KEY_GOOGLE_CLIENT_ID: &str = "google_client_id";
-pub const KEY_GOOGLE_CLIENT_SECRET: &str = "google_client_secret";
-pub const KEY_GOOGLE_ACCESS_TOKEN: &str = "google_access_token";
-pub const KEY_GOOGLE_REFRESH_TOKEN: &str = "google_refresh_token";
-pub const KEY_GOOGLE_TOKEN_EXPIRES_AT: &str = "google_token_expires_at";
+pub const KEY_GOOGLE_DRIVE_TOKEN: &str = "google_drive_api_key";
 pub const KEY_WEBDAV_PASSWORD: &str = "webdav_password";
 pub const KEY_ONEDRIVE_TOKEN: &str = "one_drive_access_token";
 pub const KEY_DROPBOX_TOKEN: &str = "dropbox_access_token";
@@ -30,28 +26,6 @@ pub trait SecretStore: Send + Sync {
     fn set(&self, key: &str, value: &str) -> Result<(), StorageError>;
     fn delete(&self, key: &str) -> Result<(), StorageError>;
     fn backend_label(&self) -> &'static str;
-}
-
-/// Masks a Google OAuth Client ID for safe UI display (never reveals the full identifier).
-pub fn mask_client_id(id: &str) -> String {
-    let trimmed = id.trim();
-    if trimmed.is_empty() {
-        return String::new();
-    }
-    let chars: Vec<char> = trimmed.chars().collect();
-    if chars.len() <= 12 {
-        return "••••••••".to_string();
-    }
-    let prefix: String = chars.iter().take(6).collect();
-    let suffix: String = chars
-        .iter()
-        .rev()
-        .take(6)
-        .collect::<Vec<_>>()
-        .into_iter()
-        .rev()
-        .collect();
-    format!("{prefix}••••{suffix}")
 }
 
 /// In-memory secret store used for automated tests.

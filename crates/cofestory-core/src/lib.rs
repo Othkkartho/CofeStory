@@ -41,9 +41,11 @@ pub use preferences::{
     RecipeSortBy, UserPreferences, reorder_custom_ids, sort_beans, sort_recipes,
 };
 pub use recipe::{
-    BrewPhase, BrewPhaseSegment, BrewStyle, BrewTimerPlan, CreateRecipeRequest, GrindSpec,
-    PourMethod, PourSchedulePoint, PourStep, Recipe, SwitchInterval, SwitchPreAlert, SwitchState,
-    SwitchTransitionEvent, UpdateRecipeRequest, WaterRecommendation, WaterRecommendationKind,
+    AdditiveTiming, BrewPhase, BrewPhaseSegment, BrewStyle, BrewTimerPlan, CreateRecipeRequest,
+    GrindSpec, PourMethod, PourSchedulePoint, PourStep, Recipe, RecipeAdditive, RecipeCategory,
+    SwitchInterval, SwitchPreAlert, SwitchState, SwitchTransitionEvent, TimerAxisLayout,
+    TimerAxisTick, TimerTickKind, UpdateRecipeRequest, WaterRecommendation,
+    WaterRecommendationKind,
 };
 pub use roastery::{CreateRoasteryRequest, Roastery, UpdateRoasteryRequest};
 pub use search::{
@@ -51,9 +53,9 @@ pub use search::{
     sort_beans_for_picker,
 };
 pub use sync::{
-    CloudBackendConfig, DbImportMode, DbImportRequest, DbImportResultDto, DbSnapshotCounts,
-    GoogleDriveAuthStatus, HealthStatus, QuotaOverrideRequest, SaveGoogleCredentialsRequest,
-    SyncMergeReport, SyncOverviewDto, SyncQuotaState, SyncResultDto, SyncSettings, SyncSnapshot,
+    CloudBackendConfig, CloudConnectionMode, DbImportMode, DbImportRequest, DbImportResultDto,
+    DbSnapshotCounts, DetectedCloudFolders, HealthStatus, QuotaOverrideRequest, SyncMergeReport,
+    SyncOverviewDto, SyncQuotaState, SyncResultDto, SyncSecretStatus, SyncSettings, SyncSnapshot,
     SyncTriggerMode, UpdateSyncSettingsRequest, merge_lww,
 };
 
@@ -91,6 +93,8 @@ mod tests {
                 dripper: "Hario Switch".to_string(),
                 filter: None,
                 brew_style: BrewStyle::Hot,
+                recipe_category: RecipeCategory::Filter,
+                additives: Vec::new(),
                 ice_g: None,
                 is_switch_dripper: true,
                 grind: GrindSpec {
@@ -171,6 +175,8 @@ mod tests {
                 dripper: "Origami".to_string(),
                 filter: Some("Cafec Abaca".to_string()),
                 brew_style: BrewStyle::Hot,
+                recipe_category: RecipeCategory::Filter,
+                additives: Vec::new(),
                 ice_g: None,
                 is_switch_dripper: false,
                 grind: GrindSpec::default(),
@@ -203,6 +209,8 @@ mod tests {
                 dripper: "V60".to_string(),
                 filter: None,
                 brew_style: BrewStyle::Hot,
+                recipe_category: RecipeCategory::Filter,
+                additives: Vec::new(),
                 ice_g: None,
                 is_switch_dripper: false,
                 grind: GrindSpec {
@@ -239,6 +247,8 @@ mod tests {
                 dripper: "V60".to_string(),
                 filter: None,
                 brew_style: BrewStyle::Hot,
+                recipe_category: RecipeCategory::Filter,
+                additives: Vec::new(),
                 ice_g: None,
                 is_switch_dripper: false,
                 grind: GrindSpec::default(),
@@ -270,6 +280,8 @@ mod tests {
                 dripper: "V60".to_string(),
                 filter: None,
                 brew_style: BrewStyle::Hot,
+                recipe_category: RecipeCategory::Filter,
+                additives: Vec::new(),
                 ice_g: None,
                 is_switch_dripper: false,
                 grind: GrindSpec::default(),
@@ -765,6 +777,8 @@ mod tests {
                 dripper: "V60".to_string(),
                 filter: None,
                 brew_style: BrewStyle::Hot,
+                recipe_category: RecipeCategory::Filter,
+                additives: Vec::new(),
                 ice_g: None,
                 is_switch_dripper: false,
                 grind: GrindSpec::default(),
@@ -850,6 +864,8 @@ mod tests {
                 dripper: "V60".to_string(),
                 filter: None,
                 brew_style: BrewStyle::Hot,
+                recipe_category: RecipeCategory::Filter,
+                additives: Vec::new(),
                 ice_g: None,
                 is_switch_dripper: false,
                 grind: GrindSpec::default(),
@@ -881,6 +897,8 @@ mod tests {
                 dripper: "V60".to_string(),
                 filter: None,
                 brew_style: BrewStyle::Hot,
+                recipe_category: RecipeCategory::Filter,
+                additives: Vec::new(),
                 ice_g: None,
                 is_switch_dripper: false,
                 grind: GrindSpec::default(),
@@ -922,6 +940,8 @@ mod tests {
             dripper: "V60".to_string(),
             filter: None,
             brew_style: BrewStyle::Hot,
+            recipe_category: RecipeCategory::Filter,
+            additives: Vec::new(),
             ice_g: None,
             is_switch_dripper: false,
             grind: GrindSpec::default(),
@@ -982,6 +1002,8 @@ mod tests {
             dripper: "V60".to_string(),
             filter: None,
             brew_style,
+            recipe_category: RecipeCategory::Filter,
+            additives: Vec::new(),
             ice_g,
             is_switch_dripper: false,
             grind: GrindSpec::default(),
@@ -1080,6 +1102,8 @@ mod tests {
                     dripper: "V60".to_string(),
                     filter: None,
                     brew_style: BrewStyle::Hot,
+                    recipe_category: RecipeCategory::Filter,
+                    additives: Vec::new(),
                     ice_g: None,
                     is_switch_dripper: false,
                     grind: GrindSpec::default(),
@@ -1433,6 +1457,8 @@ mod tests {
                 dripper: "Hario Switch".to_string(),
                 filter: Some("Cafec T-90".to_string()),
                 brew_style: BrewStyle::Hot,
+                recipe_category: RecipeCategory::Filter,
+                additives: Vec::new(),
                 ice_g: None,
                 is_switch_dripper: true,
                 grind: GrindSpec::default(),
@@ -1606,6 +1632,8 @@ mod tests {
                     dripper: "V60".to_string(),
                     filter: None,
                     brew_style: BrewStyle::Hot,
+                    recipe_category: RecipeCategory::Filter,
+                    additives: Vec::new(),
                     ice_g: None,
                     is_switch_dripper: false,
                     grind: GrindSpec::default(),
@@ -2188,5 +2216,342 @@ mod tests {
             size_bytes: MAX_AI_ATTACHMENT_BYTES + 1,
         };
         assert!(too_big.validate().is_err());
+    }
+
+    #[test]
+    fn cloud_backend_config_modes_and_legacy_json() {
+        let parse = |json: &str| serde_json::from_str::<CloudBackendConfig>(json).unwrap();
+
+        for mode in CloudConnectionMode::all() {
+            assert_eq!(
+                serde_json::to_string(&mode).unwrap(),
+                format!("\"{}\"", mode.as_str())
+            );
+            for config in [
+                CloudBackendConfig::GoogleDrive {
+                    mode,
+                    root: "r".to_string(),
+                    api_key: "k".to_string(),
+                },
+                CloudBackendConfig::OneDrive {
+                    mode,
+                    root: "r".to_string(),
+                    api_key: "k".to_string(),
+                },
+                CloudBackendConfig::Dropbox {
+                    mode,
+                    root: "r".to_string(),
+                    api_key: "k".to_string(),
+                },
+            ] {
+                assert_eq!(parse(&serde_json::to_string(&config).unwrap()), config);
+            }
+        }
+
+        assert_eq!(
+            parse(r#"{"provider":"one_drive","root":"/coffee","access_token":"tok"}"#),
+            CloudBackendConfig::OneDrive {
+                mode: CloudConnectionMode::ApiKey,
+                root: "/coffee".to_string(),
+                api_key: "tok".to_string(),
+            }
+        );
+        assert_eq!(
+            parse(r#"{"provider":"dropbox","root":"/","access_token":""}"#),
+            CloudBackendConfig::Dropbox {
+                mode: CloudConnectionMode::ApiKey,
+                root: "/".to_string(),
+                api_key: String::new(),
+            }
+        );
+        assert_eq!(
+            parse(r#"{"provider":"google_drive","mode":"synced_folder","root":"G:\\My Drive"}"#),
+            CloudBackendConfig::GoogleDrive {
+                mode: CloudConnectionMode::SyncedFolder,
+                root: r"G:\My Drive".to_string(),
+                api_key: String::new(),
+            }
+        );
+    }
+
+    fn additive(name: &str, timing: AdditiveTiming) -> RecipeAdditive {
+        RecipeAdditive {
+            name: name.to_string(),
+            amount: 120.0,
+            unit: "ml".to_string(),
+            temp_c: None,
+            timing,
+            note: None,
+        }
+    }
+
+    /// Converts a recipe into an equivalent request payload via JSON.
+    fn recipe_request<T: serde::de::DeserializeOwned>(recipe: &Recipe) -> T {
+        serde_json::from_value(serde_json::to_value(recipe).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn recipe_category_and_additive_timing_round_trip() {
+        for c in RecipeCategory::all() {
+            assert_eq!(c.to_string().parse(), Ok(c));
+            assert_eq!(c.label_ko().parse(), Ok(c));
+        }
+        for t in AdditiveTiming::all() {
+            assert_eq!(t.to_string().parse(), Ok(t));
+            assert_eq!(t.label_ko().parse(), Ok(t));
+        }
+        assert!(matches!(
+            "tea".parse::<RecipeCategory>(),
+            Err(CoreError::InvalidRecipeCategory { .. })
+        ));
+        assert!(matches!(
+            "later".parse::<AdditiveTiming>(),
+            Err(CoreError::InvalidAdditiveTiming { .. })
+        ));
+
+        let parsed: RecipeAdditive = serde_json::from_str(r#"{"name":"꿀","amount":5}"#).unwrap();
+        assert_eq!(parsed.unit, "g");
+        assert_eq!(parsed.timing, AdditiveTiming::AfterBrew);
+    }
+
+    #[test]
+    fn recipe_additives_normalize_format_and_promote_to_variation() {
+        let now = sample_time();
+        let mut req: CreateRecipeRequest = recipe_request(&sample_recipe(now));
+        let plain = Recipe::from_create_request(req.clone(), now).unwrap();
+        assert!(!plain.is_variation());
+        assert_eq!(plain.additives_summary(), None);
+
+        req.additives = vec![
+            RecipeAdditive {
+                unit: "  ".to_string(),
+                note: Some("  ".to_string()),
+                ..additive("  시럽 ", AdditiveTiming::BeforeBrew)
+            },
+            RecipeAdditive {
+                temp_c: Some(60.0),
+                note: Some(" 스팀 ".to_string()),
+                ..additive("우유", AdditiveTiming::AfterBrew)
+            },
+        ];
+        let recipe = Recipe::from_create_request(req, now).unwrap();
+        assert_eq!(recipe.recipe_category, RecipeCategory::Variation);
+        assert!(recipe.is_variation());
+        assert_eq!(recipe.before_brew_additives(), [&recipe.additives[0]]);
+        assert_eq!(recipe.after_brew_additives(), [&recipe.additives[1]]);
+        assert_eq!(
+            recipe.additives_summary().as_deref(),
+            Some("시럽 120g, 우유 120ml (60°C · 스팀)")
+        );
+        let mut warm = recipe.additives[1].clone();
+        warm.note = None;
+        warm.amount = 0.25;
+        assert_eq!(warm.formatted(), "우유 0.25ml (60°C)");
+
+        // Updates promote too, and removing every additive allows going back to filter.
+        let mut updated = plain.clone();
+        let mut update: UpdateRecipeRequest = recipe_request(&plain);
+        update.additives = recipe.additives.clone();
+        updated.apply_update(update.clone(), now).unwrap();
+        assert_eq!(updated.recipe_category, RecipeCategory::Variation);
+        update.additives.clear();
+        updated.apply_update(update, now).unwrap();
+        assert!(!updated.is_variation());
+    }
+
+    #[test]
+    fn recipe_additive_validation() {
+        let now = sample_time();
+        let base = additive("우유", AdditiveTiming::AfterBrew);
+        assert_eq!(base.validate(), Ok(()));
+        let create = |a: RecipeAdditive| {
+            let mut req: CreateRecipeRequest = recipe_request(&sample_recipe(now));
+            req.additives = vec![a];
+            Recipe::from_create_request(req, now)
+        };
+        assert!(matches!(
+            create(RecipeAdditive {
+                name: " ".to_string(),
+                ..base.clone()
+            }),
+            Err(CoreError::EmptyField {
+                field: "additives.name"
+            })
+        ));
+        for amount in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert!(matches!(
+                create(RecipeAdditive {
+                    amount,
+                    ..base.clone()
+                }),
+                Err(CoreError::NonPositiveValue {
+                    field: "additives.amount",
+                    ..
+                })
+            ));
+        }
+        for (temp, ok) in [(0.0, true), (100.0, true), (-0.1, false), (100.1, false)] {
+            let result = create(RecipeAdditive {
+                temp_c: Some(temp),
+                ..base.clone()
+            });
+            assert_eq!(result.is_ok(), ok, "{temp}");
+        }
+    }
+
+    fn timer_plan(is_switch: bool, pours: Vec<PourStep>) -> BrewTimerPlan {
+        let now = sample_time();
+        let mut req: CreateRecipeRequest = recipe_request(&sample_recipe(now));
+        req.is_switch_dripper = is_switch;
+        req.total_time_min_sec = None;
+        req.pours = pours;
+        Recipe::from_create_request(req, now)
+            .unwrap()
+            .build_timer_plan()
+    }
+
+    fn flow_pour(step_order: u8, water_g: f64, interval_sec: u32) -> PourStep {
+        PourStep {
+            flow_rate_g_per_sec: Some(5.0),
+            ..simple_pour(step_order, water_g, interval_sec)
+        }
+    }
+
+    /// Smallest distance between neighboring ticks that share a lane.
+    fn min_same_lane_gap(layout: &TimerAxisLayout) -> f64 {
+        let mut min = f64::INFINITY;
+        for (i, a) in layout.ticks.iter().enumerate() {
+            for b in &layout.ticks[i + 1..] {
+                if a.lane == b.lane {
+                    min = min.min(b.pct - a.pct);
+                }
+            }
+        }
+        min
+    }
+
+    #[test]
+    fn axis_layout_three_pours_staggers_pour_ends() {
+        let layout = timer_plan(
+            false,
+            vec![
+                flow_pour(1, 45.0, 40),
+                flow_pour(2, 60.0, 40),
+                flow_pour(3, 60.0, 60),
+            ],
+        )
+        .build_axis_layout(11.0);
+
+        let actual: Vec<_> = layout
+            .ticks
+            .iter()
+            .map(|t| {
+                (
+                    t.time_label.as_str(),
+                    t.short_label.as_str(),
+                    t.kind,
+                    t.lane,
+                )
+            })
+            .collect();
+        assert_eq!(
+            actual,
+            [
+                ("00:00", "시작", TimerTickKind::Start, 0),
+                ("00:09", "1차 완료", TimerTickKind::PourEnd, 1),
+                ("00:40", "2차 시작", TimerTickKind::StepStart, 0),
+                ("00:52", "2차 완료", TimerTickKind::PourEnd, 1),
+                ("01:20", "3차 시작", TimerTickKind::StepStart, 0),
+                ("01:32", "3차 완료", TimerTickKind::PourEnd, 1),
+                ("02:20", "목표", TimerTickKind::End, 0),
+            ]
+        );
+        assert_eq!(layout.ticks[0].detail_label, "시작 00:00");
+        assert_eq!(layout.ticks[1].detail_label, "1차 푸어 완료 00:09");
+        assert_eq!(layout.ticks[6].detail_label, "목표 완료 02:20");
+        assert_eq!(layout.ticks[6].pct, 100.0);
+        assert_eq!(layout.lane_count, 2);
+        assert!(min_same_lane_gap(&layout) >= 11.0);
+        assert_eq!(layout.recommended_min_width_px, 0);
+    }
+
+    #[test]
+    fn axis_layout_dense_pours_use_extra_lane_and_request_width() {
+        let pours = (1..=6)
+            .map(|i| flow_pour(i, 20.0, if i == 6 { 60 } else { 12 }))
+            .collect();
+        let layout = timer_plan(false, pours).build_axis_layout(11.0);
+        assert_eq!(layout.ticks.len(), 13);
+        assert_eq!(layout.lane_count, 3);
+        // Some step starts no longer fit in their preferred lane.
+        assert!(
+            layout
+                .ticks
+                .iter()
+                .any(|t| t.kind == TimerTickKind::StepStart && t.lane != 0)
+        );
+        let expected = (54.0 / (min_same_lane_gap(&layout) / 100.0)).ceil() as u32;
+        assert!(expected > 320);
+        assert_eq!(layout.recommended_min_width_px, expected.min(1200));
+    }
+
+    #[test]
+    fn axis_layout_without_flow_rates_stays_on_one_lane() {
+        let layout = timer_plan(
+            false,
+            vec![
+                simple_pour(1, 60.0, 45),
+                simple_pour(2, 60.0, 45),
+                simple_pour(3, 60.0, 60),
+            ],
+        )
+        .build_axis_layout(11.0);
+        assert_eq!(
+            layout.ticks.iter().map(|t| t.sec).collect::<Vec<_>>(),
+            [0, 45, 90, 150]
+        );
+        assert!(layout.ticks.iter().all(|t| t.lane == 0));
+        assert_eq!(layout.lane_count, 1);
+        assert_eq!(layout.recommended_min_width_px, 0);
+    }
+
+    #[test]
+    fn axis_layout_includes_and_merges_switch_transitions() {
+        let layout = timer_plan(
+            true,
+            vec![
+                // Pouring for the whole interval makes its end coincide with step 2.
+                PourStep {
+                    switch_state: Some(SwitchState::Open),
+                    ..flow_pour(1, 200.0, 40)
+                },
+                PourStep {
+                    switch_state: Some(SwitchState::Closed),
+                    switch_open_after_sec: Some(50),
+                    ..flow_pour(2, 50.0, 80)
+                },
+            ],
+        )
+        .build_axis_layout(11.0);
+        let actual: Vec<_> = layout
+            .ticks
+            .iter()
+            .map(|t| (t.sec, t.kind, t.short_label.as_str(), t.lane))
+            .collect();
+        assert_eq!(
+            actual,
+            [
+                (0, TimerTickKind::Start, "시작", 0),
+                (40, TimerTickKind::StepStart, "2차·닫힘", 0),
+                (50, TimerTickKind::PourEnd, "2차 완료", 1),
+                (90, TimerTickKind::SwitchTransition, "밸브 열림", 1),
+                (120, TimerTickKind::End, "목표", 0),
+            ]
+        );
+        assert_eq!(
+            layout.ticks[1].detail_label,
+            "2차 시작 00:40 · 스위치 닫힘 00:40 · 1차 푸어 완료 00:40"
+        );
+        assert_eq!(layout.ticks[3].detail_label, "스위치 열림 01:30");
     }
 }

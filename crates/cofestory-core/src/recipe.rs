@@ -5,6 +5,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::cupping_note::format_duration_mmss;
 use crate::error::CoreError;
 
 /// Serving temperature style for a brewing recipe.
@@ -54,6 +55,174 @@ impl FromStr for BrewStyle {
             }),
         }
     }
+}
+
+/// Beverage category of a recipe.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecipeCategory {
+    #[default]
+    Filter,
+    Variation,
+}
+
+impl RecipeCategory {
+    pub const fn all() -> [Self; 2] {
+        [Self::Filter, Self::Variation]
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Filter => "filter",
+            Self::Variation => "variation",
+        }
+    }
+
+    pub const fn label_ko(self) -> &'static str {
+        match self {
+            Self::Filter => "브루잉",
+            Self::Variation => "바리에이션",
+        }
+    }
+}
+
+impl fmt::Display for RecipeCategory {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for RecipeCategory {
+    type Err = CoreError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "filter" | "브루잉" => Ok(Self::Filter),
+            "variation" | "바리에이션" => Ok(Self::Variation),
+            other => Err(CoreError::InvalidRecipeCategory {
+                value: other.to_string(),
+            }),
+        }
+    }
+}
+
+/// When an additive goes into the beverage, relative to brewing.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AdditiveTiming {
+    BeforeBrew,
+    #[default]
+    AfterBrew,
+}
+
+impl AdditiveTiming {
+    pub const fn all() -> [Self; 2] {
+        [Self::BeforeBrew, Self::AfterBrew]
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::BeforeBrew => "before_brew",
+            Self::AfterBrew => "after_brew",
+        }
+    }
+
+    pub const fn label_ko(self) -> &'static str {
+        match self {
+            Self::BeforeBrew => "추출 전",
+            Self::AfterBrew => "추출 후",
+        }
+    }
+}
+
+impl fmt::Display for AdditiveTiming {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for AdditiveTiming {
+    type Err = CoreError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "before_brew" | "추출 전" => Ok(Self::BeforeBrew),
+            "after_brew" | "추출 후" => Ok(Self::AfterBrew),
+            other => Err(CoreError::InvalidAdditiveTiming {
+                value: other.to_string(),
+            }),
+        }
+    }
+}
+
+fn default_additive_unit() -> String {
+    "g".to_string()
+}
+
+/// Extra ingredient (milk, syrup, tonic, ...) used by a variation beverage.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RecipeAdditive {
+    pub name: String,
+    pub amount: f64,
+    #[serde(default = "default_additive_unit")]
+    pub unit: String,
+    #[serde(default)]
+    pub temp_c: Option<f64>,
+    #[serde(default)]
+    pub timing: AdditiveTiming,
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+impl RecipeAdditive {
+    /// Trims text fields and falls back to grams when the unit is blank.
+    pub fn normalize(&mut self) {
+        self.name = self.name.trim().to_string();
+        self.unit = self.unit.trim().to_string();
+        if self.unit.is_empty() {
+            self.unit = default_additive_unit();
+        }
+        self.note = normalize_optional(self.note.take());
+    }
+
+    pub fn validate(&self) -> Result<(), CoreError> {
+        validate_non_empty("additives.name", &self.name)?;
+        validate_positive("additives.amount", self.amount)?;
+        if let Some(t) = self.temp_c {
+            validate_water_temp(t)?;
+        }
+        Ok(())
+    }
+
+    /// Compact display label, e.g. `"우유 120ml (60°C · 스팀)"`.
+    pub fn formatted(&self) -> String {
+        let base = format!("{} {}{}", self.name, self.amount, self.unit);
+        let details: Vec<String> = self
+            .temp_c
+            .map(|t| format!("{}°C", format_weight(t)))
+            .into_iter()
+            .chain(self.note.clone())
+            .collect();
+        if details.is_empty() {
+            base
+        } else {
+            format!("{base} ({})", details.join(" · "))
+        }
+    }
+}
+
+/// Normalizes additives and promotes the category to `Variation` when any are present.
+fn normalize_additives(
+    category: RecipeCategory,
+    mut additives: Vec<RecipeAdditive>,
+) -> (RecipeCategory, Vec<RecipeAdditive>) {
+    additives.iter_mut().for_each(RecipeAdditive::normalize);
+    let category = if additives.is_empty() {
+        category
+    } else {
+        RecipeCategory::Variation
+    };
+    (category, additives)
 }
 
 /// Valve state for immersion / switch drippers (e.g., Hario Switch, Clever).
@@ -424,7 +593,188 @@ pub struct BrewTimerPlan {
     pub switch_events: Vec<SwitchTransitionEvent>,
 }
 
+/// Event category of a [`TimerAxisTick`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TimerTickKind {
+    Start,
+    PourEnd,
+    StepStart,
+    SwitchTransition,
+    End,
+}
+
+impl TimerTickKind {
+    /// Rank used when several events share one timestamp (lower wins).
+    const fn merge_rank(self) -> u8 {
+        match self {
+            Self::Start | Self::End => 0,
+            Self::StepStart => 1,
+            Self::SwitchTransition => 2,
+            Self::PourEnd => 3,
+        }
+    }
+}
+
+/// A labeled timestamp on the brew timer axis.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TimerAxisTick {
+    pub sec: u32,
+    /// Horizontal position in percent of the total duration (`0.0..=100.0`).
+    pub pct: f64,
+    pub kind: TimerTickKind,
+    pub time_label: String,
+    pub short_label: String,
+    pub detail_label: String,
+    /// Zero-based label row that keeps neighboring labels from overlapping.
+    pub lane: u8,
+}
+
+/// Brew timer axis ticks with label lanes assigned.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TimerAxisLayout {
+    pub ticks: Vec<TimerAxisTick>,
+    pub lane_count: u8,
+    /// Minimum axis width needed to keep labels legible, or `0` if any width works.
+    pub recommended_min_width_px: u32,
+}
+
+/// Maximum number of label lanes on the brew timer axis.
+const AXIS_LANES: usize = 3;
+/// Approximate rendered width of one axis label.
+const AXIS_LABEL_WIDTH_PX: f64 = 54.0;
+/// Axis widths up to this size fit every supported screen without scrolling.
+const AXIS_BASE_WIDTH_PX: u32 = 320;
+const AXIS_MAX_WIDTH_PX: u32 = 1200;
+
 impl BrewTimerPlan {
+    /// Builds axis ticks and assigns label lanes so that labels in the same lane stay at least
+    /// `min_gap_pct` apart whenever the available lanes allow it.
+    pub fn build_axis_layout(&self, min_gap_pct: f64) -> TimerAxisLayout {
+        let mut ticks = self.collect_axis_ticks();
+        let lane_count = self.assign_axis_lanes(&mut ticks, min_gap_pct);
+        TimerAxisLayout {
+            recommended_min_width_px: recommended_axis_width_px(&ticks),
+            ticks,
+            lane_count,
+        }
+    }
+
+    /// Collects axis events in ascending time order, merging those that share a timestamp.
+    fn collect_axis_ticks(&self) -> Vec<TimerAxisTick> {
+        let total = self.total_duration_sec.max(1);
+        let inside = |sec: u32| 0 < sec && sec < total;
+        let tick = |sec: u32, kind, short_label: String, detail: String| {
+            let time_label = format_duration_mmss(sec);
+            TimerAxisTick {
+                sec,
+                pct: f64::from(sec) / f64::from(total) * 100.0,
+                kind,
+                detail_label: format!("{detail} {time_label}"),
+                time_label,
+                short_label,
+                lane: 0,
+            }
+        };
+
+        let mut raw = vec![tick(
+            0,
+            TimerTickKind::Start,
+            "시작".to_string(),
+            "시작".to_string(),
+        )];
+        for seg in &self.segments {
+            let step = seg.step_order;
+            if seg.phase == BrewPhase::Pour && inside(seg.end_sec) {
+                raw.push(tick(
+                    seg.end_sec,
+                    TimerTickKind::PourEnd,
+                    format!("{step}차 완료"),
+                    format!("{step}차 푸어 완료"),
+                ));
+            }
+            if step >= 2 && seg.phase != BrewPhase::Wait && inside(seg.start_sec) {
+                let mut label = format!("{step}차 시작");
+                let detail = label.clone();
+                if self.is_switch_dripper
+                    && let Some(ev) = self
+                        .switch_events
+                        .iter()
+                        .find(|ev| ev.at_sec == seg.start_sec)
+                {
+                    label = format!("{step}차·{}", ev.to_state.label_ko());
+                }
+                raw.push(tick(seg.start_sec, TimerTickKind::StepStart, label, detail));
+            }
+        }
+        if self.is_switch_dripper {
+            for ev in self.switch_events.iter().filter(|ev| inside(ev.at_sec)) {
+                let state = ev.to_state.label_ko();
+                raw.push(tick(
+                    ev.at_sec,
+                    TimerTickKind::SwitchTransition,
+                    format!("밸브 {state}"),
+                    format!("스위치 {state}"),
+                ));
+            }
+        }
+        raw.push(tick(
+            total,
+            TimerTickKind::End,
+            "목표".to_string(),
+            "목표 완료".to_string(),
+        ));
+
+        raw.sort_by_key(|t| (t.sec, t.kind.merge_rank()));
+        let mut ticks: Vec<TimerAxisTick> = Vec::with_capacity(raw.len());
+        for next in raw {
+            match ticks.last_mut() {
+                Some(last) if last.sec == next.sec => {
+                    last.detail_label.push_str(" · ");
+                    last.detail_label.push_str(&next.detail_label);
+                }
+                _ => ticks.push(next),
+            }
+        }
+        ticks
+    }
+
+    /// Assigns a lane to every tick (sorted by `pct`) and returns the number of lanes used.
+    fn assign_axis_lanes(&self, ticks: &mut [TimerAxisTick], min_gap_pct: f64) -> u8 {
+        let staggered = self.has_flow_rates || !self.switch_events.is_empty();
+        let mut last_pct: [Option<f64>; AXIS_LANES] = [None; AXIS_LANES];
+
+        for tick in ticks.iter_mut() {
+            let preferred = match tick.kind {
+                TimerTickKind::PourEnd | TimerTickKind::SwitchTransition if staggered => 1,
+                _ => 0,
+            };
+            // An empty lane has an infinite gap, so it always fits.
+            let gap = |lane: usize| last_pct[lane].map_or(f64::INFINITY, |last| tick.pct - last);
+            let candidates = || (preferred..AXIS_LANES).chain(0..preferred);
+            let lane = candidates()
+                .find(|&lane| gap(lane) >= min_gap_pct)
+                .or_else(|| candidates().max_by(|&a, &b| gap(a).total_cmp(&gap(b))))
+                .unwrap_or(preferred);
+            last_pct[lane] = Some(tick.pct);
+            tick.lane = lane as u8;
+        }
+
+        // Renumber the lanes in use so that they are contiguous.
+        let mut compact = [0u8; AXIS_LANES];
+        let mut lane_count = 0u8;
+        for (slot, last) in compact.iter_mut().zip(&last_pct) {
+            if last.is_some() {
+                *slot = lane_count;
+                lane_count += 1;
+            }
+        }
+        for tick in ticks.iter_mut() {
+            tick.lane = compact[usize::from(tick.lane)];
+        }
+        lane_count
+    }
+
     pub fn current_segment(&self, elapsed_sec: u32) -> Option<&BrewPhaseSegment> {
         if self.segments.is_empty() {
             return None;
@@ -469,6 +819,31 @@ impl BrewTimerPlan {
     }
 }
 
+/// Axis width at which the closest pair of same-lane labels no longer overlaps.
+fn recommended_axis_width_px(ticks: &[TimerAxisTick]) -> u32 {
+    let min_gap_pct = (0..AXIS_LANES)
+        .flat_map(|lane| {
+            let pcts: Vec<f64> = ticks
+                .iter()
+                .filter(|t| usize::from(t.lane) == lane)
+                .map(|t| t.pct)
+                .collect();
+            pcts.windows(2).map(|w| w[1] - w[0]).collect::<Vec<_>>()
+        })
+        .filter(|gap| *gap > 0.0)
+        .min_by(f64::total_cmp);
+
+    let Some(gap) = min_gap_pct else {
+        return 0;
+    };
+    let width = (AXIS_LABEL_WIDTH_PX / (gap / 100.0)).ceil() as u32;
+    if width <= AXIS_BASE_WIDTH_PX {
+        0
+    } else {
+        width.min(AXIS_MAX_WIDTH_PX)
+    }
+}
+
 /// Fixed pour-over brewing recipe.
 ///
 /// `grinder` and `filter` are optional because users may swap them per cupping note.
@@ -483,6 +858,10 @@ pub struct Recipe {
     pub filter: Option<String>,
     #[serde(default)]
     pub brew_style: BrewStyle,
+    #[serde(default)]
+    pub recipe_category: RecipeCategory,
+    #[serde(default)]
+    pub additives: Vec<RecipeAdditive>,
     #[serde(default)]
     pub ice_g: Option<f64>,
     #[serde(default)]
@@ -527,6 +906,10 @@ pub struct CreateRecipeRequest {
     #[serde(default)]
     pub brew_style: BrewStyle,
     #[serde(default)]
+    pub recipe_category: RecipeCategory,
+    #[serde(default)]
+    pub additives: Vec<RecipeAdditive>,
+    #[serde(default)]
     pub ice_g: Option<f64>,
     #[serde(default)]
     pub is_switch_dripper: bool,
@@ -564,6 +947,10 @@ pub struct UpdateRecipeRequest {
     pub filter: Option<String>,
     #[serde(default)]
     pub brew_style: BrewStyle,
+    #[serde(default)]
+    pub recipe_category: RecipeCategory,
+    #[serde(default)]
+    pub additives: Vec<RecipeAdditive>,
     #[serde(default)]
     pub ice_g: Option<f64>,
     #[serde(default)]
@@ -617,6 +1004,8 @@ impl Recipe {
             None
         };
 
+        let (recipe_category, additives) = normalize_additives(req.recipe_category, req.additives);
+
         let mut recipe = Self {
             id: Uuid::new_v4(),
             name: req.name.trim().to_string(),
@@ -624,6 +1013,8 @@ impl Recipe {
             dripper: req.dripper.trim().to_string(),
             filter: normalize_optional(req.filter),
             brew_style: req.brew_style,
+            recipe_category,
+            additives,
             ice_g,
             is_switch_dripper: req.is_switch_dripper,
             grind,
@@ -661,6 +1052,8 @@ impl Recipe {
         candidate.dripper = req.dripper.trim().to_string();
         candidate.filter = normalize_optional(req.filter);
         candidate.brew_style = req.brew_style;
+        (candidate.recipe_category, candidate.additives) =
+            normalize_additives(req.recipe_category, req.additives);
         candidate.ice_g = if req.brew_style == BrewStyle::Iced {
             req.ice_g
         } else {
@@ -802,6 +1195,9 @@ impl Recipe {
         if let Some(ref wr) = self.water_recommendation {
             wr.validate()?;
         }
+        for additive in &self.additives {
+            additive.validate()?;
+        }
 
         if let Some(min_total) = self.total_time_min_sec.or(self.total_time_max_sec)
             && let Some((_, rest)) = self.pours.split_last()
@@ -820,6 +1216,41 @@ impl Recipe {
         }
 
         Ok(())
+    }
+
+    /// Returns true for variation beverages (explicit category or any additive).
+    pub fn is_variation(&self) -> bool {
+        self.recipe_category == RecipeCategory::Variation || !self.additives.is_empty()
+    }
+
+    /// Additives prepared before brewing starts.
+    pub fn before_brew_additives(&self) -> Vec<&RecipeAdditive> {
+        self.additives_with_timing(AdditiveTiming::BeforeBrew)
+    }
+
+    /// Additives combined after brewing finishes.
+    pub fn after_brew_additives(&self) -> Vec<&RecipeAdditive> {
+        self.additives_with_timing(AdditiveTiming::AfterBrew)
+    }
+
+    fn additives_with_timing(&self, timing: AdditiveTiming) -> Vec<&RecipeAdditive> {
+        self.additives
+            .iter()
+            .filter(|a| a.timing == timing)
+            .collect()
+    }
+
+    /// Comma-separated additive labels, or `None` when the recipe has no additives.
+    pub fn additives_summary(&self) -> Option<String> {
+        if self.additives.is_empty() {
+            return None;
+        }
+        let labels: Vec<String> = self
+            .additives
+            .iter()
+            .map(RecipeAdditive::formatted)
+            .collect();
+        Some(labels.join(", "))
     }
 
     /// Total reference water weight across all pour steps (g).
@@ -922,7 +1353,6 @@ impl Recipe {
 
     /// Human-readable total brew time, e.g. `"02:30"` or `"02:20~02:45"`.
     pub fn total_time_formatted(&self) -> Option<String> {
-        use crate::cupping_note::format_duration_mmss;
         match (self.total_time_min_sec, self.total_time_max_sec) {
             (Some(a), Some(b)) if a == b => Some(format_duration_mmss(a)),
             (Some(a), Some(b)) => Some(format!(
