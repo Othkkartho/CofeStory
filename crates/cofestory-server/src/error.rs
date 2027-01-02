@@ -45,10 +45,9 @@ impl From<StorageError> for ApiError {
             StorageError::QuotaExceeded { .. } | StorageError::QuotaPausedForToday { .. } => {
                 StatusCode::TOO_MANY_REQUESTS
             }
-            StorageError::QuotaOverrideNotAcknowledged
-            | StorageError::OAuthNotConfigured
-            | StorageError::OAuthNotConnected
-            | StorageError::OAuthFailed(_) => StatusCode::BAD_REQUEST,
+            StorageError::QuotaOverrideNotAcknowledged | StorageError::SyncNotConfigured(_) => {
+                StatusCode::BAD_REQUEST
+            }
             StorageError::AiReadOnly(_) => StatusCode::FORBIDDEN,
             StorageError::Ai(_) => StatusCode::BAD_GATEWAY,
             _ => StatusCode::INTERNAL_SERVER_ERROR,

@@ -11,12 +11,12 @@ use cofestory_core::{
     AiChatRequest, AiChatResponse, AiConfigDto, AiModelsRequest, AiModelsResponse, AiProvider,
     AiRuntimeInfoDto, AiTokenGenerateResponse, Bean, CloudBackendConfig, CreateBeanRequest,
     CreateCuppingNoteRequest, CreateEquipmentRequest, CreateRecipeRequest, CreateRoasteryRequest,
-    CuppingNote, DbImportRequest, DbImportResultDto, EquipmentItem, EquipmentKind,
-    GoogleDriveAuthStatus, HealthStatus, LocalLlmProbeRequest, LocalLlmProbeResponse, NoteFilter,
-    QuotaOverrideRequest, Recipe, RoastLevel, Roastery, SaveGoogleCredentialsRequest,
-    SyncOverviewDto, SyncResultDto, SyncSnapshot, UpdateAiConfigRequest, UpdateBeanRequest,
-    UpdateCuppingNoteRequest, UpdateEquipmentRequest, UpdateRecipeRequest, UpdateRoasteryRequest,
-    UpdateSyncSettingsRequest, UserPreferences, parse_archive_number_query,
+    CuppingNote, DbImportRequest, DbImportResultDto, DetectedCloudFolders, EquipmentItem,
+    EquipmentKind, HealthStatus, LocalLlmProbeRequest, LocalLlmProbeResponse, NoteFilter,
+    QuotaOverrideRequest, Recipe, RoastLevel, Roastery, SyncOverviewDto, SyncResultDto,
+    SyncSnapshot, UpdateAiConfigRequest, UpdateBeanRequest, UpdateCuppingNoteRequest,
+    UpdateEquipmentRequest, UpdateRecipeRequest, UpdateRoasteryRequest, UpdateSyncSettingsRequest,
+    UserPreferences, parse_archive_number_query,
 };
 use cofestory_storage::{
     AiService, SqliteRepository, StorageRepository, SyncManager, build_openapi_spec,
@@ -455,34 +455,23 @@ pub async fn update_sync_settings(
     Ok(Json(state.sync.update_settings(req).await?))
 }
 
-pub async fn save_google_credentials(
-    State(state): State<AppState>,
-    Json(req): Json<SaveGoogleCredentialsRequest>,
-) -> Result<Json<GoogleDriveAuthStatus>, ApiError> {
-    Ok(Json(state.sync.save_google_credentials(req).await?))
+/// Suggests synced cloud drive folders found on the machine running the server.
+pub async fn detect_cloud_folders() -> Json<DetectedCloudFolders> {
+    Json(cofestory_storage::detect_cloud_sync_folders())
 }
 
-pub async fn delete_google_credentials(
-    State(state): State<AppState>,
-) -> Result<Json<GoogleDriveAuthStatus>, ApiError> {
-    Ok(Json(state.sync.delete_google_credentials().await?))
+#[derive(Debug, Deserialize)]
+pub struct ProviderQuery {
+    pub provider: String,
 }
 
-pub async fn connect_google_drive(
+pub async fn delete_sync_secret(
     State(state): State<AppState>,
+    Query(params): Query<ProviderQuery>,
 ) -> Result<Json<SyncOverviewDto>, ApiError> {
     Ok(Json(
-        state
-            .sync
-            .connect_google_drive(|url| open::that_detached(url).map_err(|e| e.to_string()))
-            .await?,
+        state.sync.delete_provider_secret(&params.provider).await?,
     ))
-}
-
-pub async fn disconnect_google_drive(
-    State(state): State<AppState>,
-) -> Result<Json<SyncOverviewDto>, ApiError> {
-    Ok(Json(state.sync.disconnect_google_drive().await?))
 }
 
 pub async fn approve_quota_override(
